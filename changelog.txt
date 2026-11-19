@@ -1,5 +1,5 @@
 TBD
-* Send the embedded webview owner's bundle identifier in the Sec-MS-AppId header, with a disable flight, for all embedded authorization requests.
+* Send the authorize request's OAuth client ID in the Sec-MS-AppId header, with a disable flight, for all embedded authorization requests, including Broker and SSO extension requests.
 * Forward webauthn=1 and switch_browser=1 together to Intune enrollment and compliance redirects only when both capabilities are enabled on the existing request or authorize URL, instead of unconditionally adding webauthn=1 to enrollment.
 * Propagate bound app refresh token requests through SSO extension broker token operations and cover the request flag's JSON serialization in tests.
 * Preserve a nonempty onboarding mode when a journey later enters Broker, while supplying `brokered` only as a fallback for legacy seeds without a usable mode.
