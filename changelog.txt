@@ -1,5 +1,5 @@
 TBD
-* Send Sec-MS-AppId on embedded authorize requests for the session's original OAuth client ID, including retries after remediation and Broker/SSO extension authorization, with a disable flight. Do not add it to nested authorization for other clients such as Intune.
+* Send the initial authorize request's OAuth client ID in the Sec-MS-AppId header, with a disable flight, when starting an embedded webview session, including Broker and SSO extension requests. Do not reattach it to subsequent retries or nested authentication requests.
 * Forward webauthn=1 and switch_browser=1 together to Intune enrollment and compliance redirects only when both capabilities are enabled on the existing request or authorize URL, instead of unconditionally adding webauthn=1 to enrollment.
 * Propagate bound app refresh token requests through SSO extension broker token operations and cover the request flag's JSON serialization in tests.
 * Preserve a nonempty onboarding mode when a journey later enters Broker, while supplying `brokered` only as a fallback for legacy seeds without a usable mode.
