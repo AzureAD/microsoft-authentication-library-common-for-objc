@@ -191,7 +191,6 @@
 
     // Add enrollment-specific parameters.
     allQueryParams[MSID_IN_APP_KEY] = @"true";
-    allQueryParams[@"webauthn"] = @"1";
 
     // Copy additional params from the original msauth URL (excluding intuneUrl itself).
     for (NSString *key in params)
@@ -201,6 +200,9 @@
             allQueryParams[key] = params[key];
         }
     }
+
+    [self appendBrowserCapabilitiesToParameters:allQueryParams
+                    embeddedWebviewController:embeddedWebviewController];
 
     // Re-attach intuneDeviceId from keychain if it was captured during a prior
     // profile download complete redirect and is not already present in the URL.
@@ -462,6 +464,9 @@
         }
     }
 
+    [self appendBrowserCapabilitiesToParameters:allQueryParams
+                    embeddedWebviewController:embeddedWebviewController];
+
     // Build the final request with all query params.
     NSURLRequest *request = [self buildRequestForURL:decodedIntuneURL
                                         extraHeaders:nil  // TODO: Add compliance-specific headers if needed.
@@ -491,6 +496,22 @@
 }
 
 #pragma mark - Helper Methods
+
+- (void)appendBrowserCapabilitiesToParameters:(NSMutableDictionary *)params
+                   embeddedWebviewController:(MSIDOAuth2EmbeddedWebviewController *)embeddedWebviewController
+{
+    NSDictionary *authorizeParams = [embeddedWebviewController.startURL msidQueryParameters];
+    NSString *webAuthn = params[@"webauthn"] ?: authorizeParams[@"webauthn"];
+    NSString *switchBrowser = params[MSID_BROWSER_RESPONSE_SWITCH_BROWSER]
+        ?: authorizeParams[MSID_BROWSER_RESPONSE_SWITCH_BROWSER];
+    BOOL supportsWebAuthn = [webAuthn isEqualToString:@"1"];
+    BOOL supportsSwitchBrowser = [switchBrowser isEqualToString:@"1"];
+    if (supportsWebAuthn && supportsSwitchBrowser)
+    {
+        params[@"webauthn"] = @"1";
+        params[MSID_BROWSER_RESPONSE_SWITCH_BROWSER] = @"1";
+    }
+}
 
 - (NSURLRequest * _Nullable)externallyOverriddenRequestForRequest:(NSURLRequest *)request
                                        embeddedWebviewController:(MSIDOAuth2EmbeddedWebviewController * _Nullable)embeddedWebviewController

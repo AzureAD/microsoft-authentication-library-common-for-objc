@@ -307,6 +307,9 @@ extern NSString * _Nonnull const MSID_FLIGHT_DISABLE_OPEN_NEW_WINDOW_IN_BROWSER;
 /// Default: OFF
 extern NSString * _Nonnull const MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING;
 
+/// Kill switch for the embedded webview owner's Sec-MS-AppId header. Default: OFF.
+extern NSString * _Nonnull const MSID_FLIGHT_DISABLE_EMBEDDED_WEBVIEW_APP_ID_HEADER;
+
 /// Kill switch for the app-hosted WebCP onboarding-readiness WebKit bridge. Default: OFF.
 extern NSString * _Nonnull const MSID_FLIGHT_DISABLE_WEBCP_ONBOARDING_READINESS;
 

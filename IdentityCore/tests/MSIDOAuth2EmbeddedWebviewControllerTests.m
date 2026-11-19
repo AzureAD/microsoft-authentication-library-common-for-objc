@@ -41,8 +41,18 @@
 #import "MSIDOAuth2Constants.h"
 #import "MSIDAadAuthorityCache.h"
 #import "MSIDOnboardingBlobBuilder.h"
+#import "MSIDDIContainer.h"
 
 #if !MSID_EXCLUDE_WEBKIT
+
+@interface MSIDEmbeddedWebviewOwnerBundleMock : NSObject
+
+@property (nonatomic, copy) NSString *bundleIdentifier;
+
+@end
+
+@implementation MSIDEmbeddedWebviewOwnerBundleMock
+@end
 
 // Expose private methods for testing
 @interface MSIDOAuth2EmbeddedWebviewController (Testing)
@@ -94,6 +104,8 @@
 
 @interface MSIDOAuth2EmbeddedWebviewControllerTests : XCTestCase
 
+@property (nonatomic) MSIDEmbeddedWebviewOwnerBundleMock *ownerBundle;
+
 @end
 
 @implementation MSIDOAuth2EmbeddedWebviewControllerTests
@@ -104,10 +116,17 @@
     MSIDFlightManagerMockProvider *flightProvider = [MSIDFlightManagerMockProvider new];
     flightProvider.boolForKeyContainer = @{MSID_FLIGHT_DISABLE_OPEN_NEW_WINDOW_IN_BROWSER: @NO};
     MSIDFlightManager.sharedInstance.flightProvider = flightProvider;
+    self.ownerBundle = [MSIDEmbeddedWebviewOwnerBundleMock new];
+    self.ownerBundle.bundleIdentifier = @"com.contoso.webviewowner";
+    MSIDEmbeddedWebviewOwnerBundleMock *ownerBundle = self.ownerBundle;
+    [[MSIDDIContainer sharedInstance] registerClass:[NSBundle class]
+                                          lifetime:MSIDDIContainerLifetimeSingleton
+                                           factory:^id { return ownerBundle; }];
 }
 
 - (void)tearDown {
     MSIDFlightManager.sharedInstance.flightProvider = nil;
+    [[MSIDDIContainer sharedInstance] reset];
     [super tearDown];
 }
 
@@ -162,6 +181,46 @@
                                                            context:nil];
     XCTAssertNotNil(webVC);
     
+}
+
+- (void)testInitWithStartURL_whenNotOnboarding_shouldIncludeWebviewOwnerAppId
+{
+    NSDictionary *headers = @{@"Sec-MS-AppId": @"caller-supplied",
+                              @"sec-ms-appid": @"another-caller-value",
+                              @"Existing-Header": @"preserved"};
+    MSIDOAuth2EmbeddedWebviewController *controller =
+        [[MSIDOAuth2EmbeddedWebviewController alloc]
+            initWithStartURL:[NSURL URLWithString:@"https://contoso.com/oauth/authorize?client_id=originating-client"]
+                      endURL:[NSURL URLWithString:@"endurl://host"]
+                     webview:nil
+               customHeaders:headers
+              platfromParams:nil
+                     context:nil];
+
+    XCTAssertEqualObjects(controller.customHeaders[@"Sec-MS-AppId"], @"com.contoso.webviewowner");
+    XCTAssertNil(controller.customHeaders[@"sec-ms-appid"]);
+    XCTAssertEqualObjects(controller.customHeaders[@"Existing-Header"], @"preserved");
+    XCTAssertEqualObjects(headers[@"Sec-MS-AppId"], @"caller-supplied");
+}
+
+- (void)testInitWithStartURL_whenAppIdHeaderDisabled_shouldPreserveLegacyHeaders
+{
+    MSIDFlightManagerMockProvider *flightProvider = [MSIDFlightManagerMockProvider new];
+    flightProvider.boolForKeyContainer = @{MSID_FLIGHT_DISABLE_EMBEDDED_WEBVIEW_APP_ID_HEADER: @YES};
+    MSIDFlightManager.sharedInstance.flightProvider = flightProvider;
+
+    MSIDOAuth2EmbeddedWebviewController *controller = [self createTestWebviewController];
+
+    XCTAssertNil(controller.customHeaders[@"Sec-MS-AppId"]);
+}
+
+- (void)testInitWithStartURL_whenOwnerBundleIdMissing_shouldOmitAppIdHeader
+{
+    self.ownerBundle.bundleIdentifier = nil;
+
+    MSIDOAuth2EmbeddedWebviewController *controller = [self createTestWebviewController];
+
+    XCTAssertNil(controller.customHeaders[@"Sec-MS-AppId"]);
 }
 
 #pragma mark - shouldOpenURLInSystemBrowser tests

@@ -47,6 +47,7 @@
 #import "MSIDExecutionFlowConstants.h"
 #import "MSIDExecutionFlowLogger.h"
 #import "MSIDAADAuthority.h"
+#import "MSIDDIContainer.h"
 #if TARGET_OS_IPHONE && !MSID_EXCLUDE_WEBKIT
 #import "MSIDWebCPScriptMessageHandler.h"
 #import "MSIDWebCPOnboardingReadinessContract.h"
@@ -116,6 +117,26 @@ NSString *const SDM_CAMERA_CONSENT_PROMPT_SUPPRESS_KEY = @"Microsoft.Broker.Feat
         _startURL = startURL;
         _endURL = endURL;
         _customHeaders = customHeaders;
+        BOOL disableAppIdHeader = [[MSIDFlightManager sharedInstance] boolForKey:MSID_FLIGHT_DISABLE_EMBEDDED_WEBVIEW_APP_ID_HEADER];
+        if (!disableAppIdHeader)
+        {
+            NSBundle *ownerBundle = [[MSIDDIContainer sharedInstance] resolveClass:[NSBundle class]
+                                                                       orDefault:^id { return [NSBundle mainBundle]; }];
+            NSString *appId = ownerBundle.bundleIdentifier;
+            if (appId.length > 0)
+            {
+                NSMutableDictionary *headers = [customHeaders mutableCopy] ?: [NSMutableDictionary new];
+                for (NSString *key in headers.allKeys)
+                {
+                    if ([key caseInsensitiveCompare:@"Sec-MS-AppId"] == NSOrderedSame)
+                    {
+                        [headers removeObjectForKey:key];
+                    }
+                }
+                headers[@"Sec-MS-AppId"] = appId;
+                _customHeaders = headers;
+            }
+        }
         
         _completionLock = [[NSLock alloc] init];
 
