@@ -118,24 +118,6 @@ NSString *const SDM_CAMERA_CONSENT_PROMPT_SUPPRESS_KEY = @"Microsoft.Broker.Feat
         _startURL = startURL;
         _endURL = endURL;
         _customHeaders = customHeaders;
-        BOOL disableAppIdHeader = [[MSIDFlightManager sharedInstance] boolForKey:MSID_FLIGHT_DISABLE_EMBEDDED_WEBVIEW_APP_ID_HEADER];
-        if (!disableAppIdHeader)
-        {
-            NSString *clientId = [startURL msidQueryParameters][MSID_OAUTH2_CLIENT_ID];
-            if (clientId.length > 0)
-            {
-                NSMutableDictionary *headers = [customHeaders mutableCopy] ?: [NSMutableDictionary new];
-                for (NSString *key in headers.allKeys)
-                {
-                    if ([key caseInsensitiveCompare:@"Sec-MS-AppId"] == NSOrderedSame)
-                    {
-                        [headers removeObjectForKey:key];
-                    }
-                }
-                headers[@"Sec-MS-AppId"] = clientId;
-                _customHeaders = headers;
-            }
-        }
         
         _completionLock = [[NSLock alloc] init];
 
@@ -192,6 +174,17 @@ NSString *const SDM_CAMERA_CONSENT_PROMPT_SUPPRESS_KEY = @"Microsoft.Broker.Feat
         NSMutableURLRequest *request = [[NSMutableURLRequest alloc] initWithURL:self.startURL];
         for (NSString *headerKey in self.customHeaders)
             [request addValue:self.customHeaders[headerKey] forHTTPHeaderField:headerKey];
+
+        // Keep this out of customHeaders, which are reused for authentication challenges.
+        BOOL disableAppIdHeader = [[MSIDFlightManager sharedInstance] boolForKey:MSID_FLIGHT_DISABLE_EMBEDDED_WEBVIEW_APP_ID_HEADER];
+        if (!disableAppIdHeader)
+        {
+            NSString *clientId = [self.startURL msidQueryParameters][MSID_OAUTH2_CLIENT_ID];
+            if (clientId.length > 0)
+            {
+                [request setValue:clientId forHTTPHeaderField:@"Sec-MS-AppId"];
+            }
+        }
         
         [self startRequest:request];
         

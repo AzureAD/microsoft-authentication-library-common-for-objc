@@ -80,10 +80,22 @@
 @interface MSIDCustomHeaderCapturingWebviewController : MSIDOAuth2EmbeddedWebviewController
 
 @property (nonatomic) NSURLRequest *capturedLoadRequest;
+@property (nonatomic) XCTestExpectation *startRequestExpectation;
 
 @end
 
 @implementation MSIDCustomHeaderCapturingWebviewController
+
+- (BOOL)loadView:(__unused NSError *__autoreleasing *)error
+{
+    return YES;
+}
+
+- (void)startRequest:(NSURLRequest *)request
+{
+    self.capturedLoadRequest = request;
+    [self.startRequestExpectation fulfill];
+}
 
 - (void)loadRequest:(NSURLRequest *)request
 {
@@ -164,13 +176,22 @@
     
 }
 
-- (void)testInitWithStartURL_whenNotOnboarding_shouldIncludeAuthorizeClientId
+- (NSURLRequest *)startAndCaptureRequestForController:(MSIDCustomHeaderCapturingWebviewController *)controller
+{
+    XCTestExpectation *expectation = [self expectationWithDescription:@"Initial request started"];
+    controller.startRequestExpectation = expectation;
+    [controller startWithCompletionHandler:^(__unused NSURL *url, __unused NSError *error) {}];
+    [self waitForExpectations:@[expectation] timeout:5.0];
+    return controller.capturedLoadRequest;
+}
+
+- (void)testStartWithCompletionHandler_whenNotOnboarding_shouldIncludeAuthorizeClientId
 {
     NSDictionary *headers = @{@"Sec-MS-AppId": @"caller-supplied",
                               @"sec-ms-appid": @"another-caller-value",
                               @"Existing-Header": @"preserved"};
-    MSIDOAuth2EmbeddedWebviewController *controller =
-        [[MSIDOAuth2EmbeddedWebviewController alloc]
+    MSIDCustomHeaderCapturingWebviewController *controller =
+        [[MSIDCustomHeaderCapturingWebviewController alloc]
             initWithStartURL:[NSURL URLWithString:@"https://contoso.com/oauth/authorize?client_id=originating-client"]
                       endURL:[NSURL URLWithString:@"endurl://host"]
                      webview:nil
@@ -178,20 +199,22 @@
               platfromParams:nil
                      context:nil];
 
-    XCTAssertEqualObjects(controller.customHeaders[@"Sec-MS-AppId"], @"originating-client");
-    XCTAssertNil(controller.customHeaders[@"sec-ms-appid"]);
-    XCTAssertEqualObjects(controller.customHeaders[@"Existing-Header"], @"preserved");
+    NSURLRequest *request = [self startAndCaptureRequestForController:controller];
+
+    XCTAssertEqualObjects([request valueForHTTPHeaderField:@"Sec-MS-AppId"], @"originating-client");
+    XCTAssertEqualObjects([request valueForHTTPHeaderField:@"Existing-Header"], @"preserved");
+    XCTAssertEqualObjects(controller.customHeaders, headers);
     XCTAssertEqualObjects(headers[@"Sec-MS-AppId"], @"caller-supplied");
 }
 
-- (void)testInitWithStartURL_whenAppIdHeaderDisabled_shouldPreserveLegacyHeaders
+- (void)testStartWithCompletionHandler_whenAppIdHeaderDisabled_shouldPreserveLegacyHeaders
 {
     MSIDFlightManagerMockProvider *flightProvider = [MSIDFlightManagerMockProvider new];
     flightProvider.boolForKeyContainer = @{MSID_FLIGHT_DISABLE_EMBEDDED_WEBVIEW_APP_ID_HEADER: @YES};
     MSIDFlightManager.sharedInstance.flightProvider = flightProvider;
 
-    MSIDOAuth2EmbeddedWebviewController *controller =
-        [[MSIDOAuth2EmbeddedWebviewController alloc]
+    MSIDCustomHeaderCapturingWebviewController *controller =
+        [[MSIDCustomHeaderCapturingWebviewController alloc]
             initWithStartURL:[NSURL URLWithString:@"https://contoso.com/oauth/authorize?client_id=originating-client"]
                       endURL:[NSURL URLWithString:@"endurl://host"]
                      webview:nil
@@ -199,25 +222,63 @@
               platfromParams:nil
                      context:nil];
 
-    XCTAssertNil(controller.customHeaders[@"Sec-MS-AppId"]);
+    NSURLRequest *request = [self startAndCaptureRequestForController:controller];
+
+    XCTAssertNil([request valueForHTTPHeaderField:@"Sec-MS-AppId"]);
 }
 
-- (void)testInitWithStartURL_whenClientIdMissingOrEmpty_shouldOmitAppIdHeader
+- (void)testStartWithCompletionHandler_whenClientIdMissingOrEmpty_shouldOmitAppIdHeader
 {
     for (NSString *query in @[@"", @"?client_id="])
     {
         NSURL *startURL = [NSURL URLWithString:
             [@"https://contoso.com/oauth/authorize" stringByAppendingString:query]];
-        MSIDOAuth2EmbeddedWebviewController *controller =
-            [[MSIDOAuth2EmbeddedWebviewController alloc] initWithStartURL:startURL
+        MSIDCustomHeaderCapturingWebviewController *controller =
+            [[MSIDCustomHeaderCapturingWebviewController alloc] initWithStartURL:startURL
                                                                  endURL:[NSURL URLWithString:@"endurl://host"]
                                                                 webview:nil
                                                           customHeaders:nil
                                                          platfromParams:nil
                                                                 context:nil];
 
-        XCTAssertNil(controller.customHeaders[@"Sec-MS-AppId"]);
+        NSURLRequest *request = [self startAndCaptureRequestForController:controller];
+
+        XCTAssertNil([request valueForHTTPHeaderField:@"Sec-MS-AppId"]);
     }
+}
+
+- (void)testDecidePolicyForNavigationAction_whenNestedAuthorizeReattachesPRT_shouldNotAttachAppIdHeader
+{
+    MSIDCustomHeaderCapturingWebviewController *controller =
+        [[MSIDCustomHeaderCapturingWebviewController alloc]
+            initWithStartURL:[NSURL URLWithString:@"https://contoso.com/oauth/authorize?client_id=originating-client"]
+                      endURL:[NSURL URLWithString:@"endurl://host"]
+                     webview:nil
+               customHeaders:nil
+              platfromParams:nil
+                     context:nil];
+    NSURLRequest *initialRequest = [self startAndCaptureRequestForController:controller];
+    XCTAssertEqualObjects([initialRequest valueForHTTPHeaderField:@"Sec-MS-AppId"], @"originating-client");
+    XCTAssertNil(controller.customHeaders[@"Sec-MS-AppId"]);
+
+    MSIDTestCustomHeaderProvider *provider = [MSIDTestCustomHeaderProvider new];
+    provider.headersToReturn = @{MSID_REFRESH_TOKEN_CREDENTIAL: @"FakeHeaderValue"};
+    controller.customHeaderProvider = provider;
+    NSURLRequest *nestedRequest = [NSURLRequest requestWithURL:
+        [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/authorize?client_id=intune-client"]];
+    MSIDWKNavigationActionMock *action = [[MSIDWKNavigationActionMock alloc] initWithRequest:nestedRequest];
+    XCTestExpectation *expectation = [self expectationWithDescription:@"Nested authorize navigation"];
+    [controller decidePolicyForNavigationAction:action webview:nil decisionHandler:^(WKNavigationActionPolicy decision)
+    {
+        XCTAssertEqual(decision, WKNavigationActionPolicyCancel);
+        [expectation fulfill];
+    }];
+    [self waitForExpectations:@[expectation] timeout:5.0];
+
+    XCTAssertTrue(provider.wasCalled);
+    XCTAssertEqualObjects([controller.capturedLoadRequest valueForHTTPHeaderField:MSID_REFRESH_TOKEN_CREDENTIAL],
+                          @"FakeHeaderValue");
+    XCTAssertNil([controller.capturedLoadRequest valueForHTTPHeaderField:@"Sec-MS-AppId"]);
 }
 
 #pragma mark - shouldOpenURLInSystemBrowser tests
