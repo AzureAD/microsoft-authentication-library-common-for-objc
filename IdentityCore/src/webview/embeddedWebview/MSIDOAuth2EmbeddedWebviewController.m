@@ -175,15 +175,10 @@ NSString *const SDM_CAMERA_CONSENT_PROMPT_SUPPRESS_KEY = @"Microsoft.Broker.Feat
         for (NSString *headerKey in self.customHeaders)
             [request addValue:self.customHeaders[headerKey] forHTTPHeaderField:headerKey];
 
-        // Keep this out of customHeaders, which are reused for authentication challenges.
-        BOOL disableAppIdHeader = [[MSIDFlightManager sharedInstance] boolForKey:MSID_FLIGHT_DISABLE_EMBEDDED_WEBVIEW_APP_ID_HEADER];
-        if (!disableAppIdHeader)
+        NSString *appIdHeader = [self appIdHeaderForRequest:request];
+        if (appIdHeader)
         {
-            NSString *clientId = [self.startURL msidQueryParameters][MSID_OAUTH2_CLIENT_ID];
-            if (clientId.length > 0)
-            {
-                [request setValue:clientId forHTTPHeaderField:@"Sec-MS-AppId"];
-            }
+            [request setValue:appIdHeader forHTTPHeaderField:@"Sec-MS-AppId"];
         }
         
         [self startRequest:request];
@@ -522,6 +517,37 @@ NSString *const SDM_CAMERA_CONSENT_PROMPT_SUPPRESS_KEY = @"Microsoft.Broker.Feat
 
 #pragma mark - URL scheme helpers
 
+- (NSString *)appIdHeaderForRequest:(NSURLRequest *)request
+{
+    NSURL *url = request.URL;
+    BOOL isAuthorizeRequest = [url.lastPathComponent.lowercaseString isEqualToString:@"authorize"];
+    BOOL isHTTPS = [url.scheme.lowercaseString isEqualToString:@"https"];
+    BOOL disableAppIdHeader = [[MSIDFlightManager sharedInstance] boolForKey:MSID_FLIGHT_DISABLE_EMBEDDED_WEBVIEW_APP_ID_HEADER];
+    if (!isAuthorizeRequest || !isHTTPS || disableAppIdHeader)
+    {
+        return nil;
+    }
+
+    // Remediation can authorize other clients in this webview; only stamp the original client.
+    NSString *clientId = [self.startURL msidQueryParameters][MSID_OAUTH2_CLIENT_ID];
+    NSString *requestClientId = [url msidQueryParameters][MSID_OAUTH2_CLIENT_ID];
+    if (!clientId.length || ![clientId isEqualToString:requestClientId])
+    {
+        return nil;
+    }
+
+    NSString *host = url.host.lowercaseString;
+    BOOL isStartHost = [host isEqualToString:self.startURL.host.lowercaseString];
+    BOOL isTrustedHost = isStartHost || (host.length > 0 && [MSIDAADAuthority isRecognizedAADHost:host]);
+    BOOL hasAppIdHeader = [[request valueForHTTPHeaderField:@"Sec-MS-AppId"] isEqualToString:clientId];
+    if (!isTrustedHost || hasAppIdHeader)
+    {
+        return nil;
+    }
+
+    return clientId;
+}
+
 - (BOOL)shouldOpenURLInSystemBrowser:(NSURL *)url targetFrame:(WKFrameInfo *)targetFrame
 {
     NSString *scheme = url.scheme.lowercaseString;
@@ -584,6 +610,16 @@ NSString *const SDM_CAMERA_CONSENT_PROMPT_SUPPRESS_KEY = @"Microsoft.Broker.Feat
         return;
     }
     
+    NSString *appIdHeader = [self appIdHeaderForRequest:navigationAction.request];
+    if (appIdHeader)
+    {
+        NSMutableURLRequest *request = [navigationAction.request mutableCopy];
+        [request setValue:appIdHeader forHTTPHeaderField:@"Sec-MS-AppId"];
+        decisionHandler(WKNavigationActionPolicyCancel);
+        [self loadRequest:request];
+        return;
+    }
+
     if (self.customHeaderProvider)
     {
         // Only forward custom headers to a recognized AAD host (known static cloud or a cloud

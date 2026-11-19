@@ -185,6 +185,22 @@
     return controller.capturedLoadRequest;
 }
 
+- (WKNavigationActionPolicy)navigationPolicyForRequest:(NSURLRequest *)request
+                                          controller:(MSIDCustomHeaderCapturingWebviewController *)controller
+{
+    controller.capturedLoadRequest = nil;
+    MSIDWKNavigationActionMock *action = [[MSIDWKNavigationActionMock alloc] initWithRequest:request];
+    XCTestExpectation *expectation = [self expectationWithDescription:@"Navigation policy"];
+    __block WKNavigationActionPolicy policy = WKNavigationActionPolicyAllow;
+    [controller decidePolicyForNavigationAction:action webview:nil decisionHandler:^(WKNavigationActionPolicy decision)
+    {
+        policy = decision;
+        [expectation fulfill];
+    }];
+    [self waitForExpectations:@[expectation] timeout:5.0];
+    return policy;
+}
+
 - (void)testStartWithCompletionHandler_whenNotOnboarding_shouldIncludeAuthorizeClientId
 {
     NSDictionary *headers = @{@"Sec-MS-AppId": @"caller-supplied",
@@ -279,6 +295,135 @@
     XCTAssertEqualObjects([controller.capturedLoadRequest valueForHTTPHeaderField:MSID_REFRESH_TOKEN_CREDENTIAL],
                           @"FakeHeaderValue");
     XCTAssertNil([controller.capturedLoadRequest valueForHTTPHeaderField:@"Sec-MS-AppId"]);
+}
+
+- (void)testDecidePolicyForNavigationAction_whenOriginalClientRetriesAfterRemediation_shouldRestoreAppIdHeader
+{
+    NSArray<NSDictionary *> *cases = @[
+        @{@"clientId": @"teams-client",
+          @"startURL": @"https://contoso.com/common/oauth2/authorize?client_id=teams-client",
+          @"retryURL": @"https://contoso.com/organizations/oauth2/v2.0/authorize?client_id=teams-client&prompt=login"},
+        @{@"clientId": @"broker-client",
+          @"startURL": @"https://login.microsoftonline.com/common/oauth2/authorize?client_id=broker-client",
+          @"retryURL": @"https://LOGIN.windows.net/organizations/oauth2/v2.0/authorize?client_id=broker-client&prompt=login"}
+    ];
+    for (NSDictionary *testCase in cases)
+    {
+        MSIDCustomHeaderCapturingWebviewController *controller =
+            [[MSIDCustomHeaderCapturingWebviewController alloc]
+                initWithStartURL:[NSURL URLWithString:testCase[@"startURL"]]
+                          endURL:[NSURL URLWithString:@"endurl://host"]
+                         webview:nil
+                   customHeaders:nil
+                  platfromParams:nil
+                         context:nil];
+        NSURLRequest *initialRequest = [self startAndCaptureRequestForController:controller];
+        XCTAssertEqualObjects([initialRequest valueForHTTPHeaderField:@"Sec-MS-AppId"], testCase[@"clientId"]);
+
+        NSURLRequest *intuneRequest = [NSURLRequest requestWithURL:
+            [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/authorize?client_id=intune-client"]];
+        XCTAssertEqual([self navigationPolicyForRequest:intuneRequest controller:controller], WKNavigationActionPolicyAllow);
+        XCTAssertNil(controller.capturedLoadRequest);
+
+        NSMutableURLRequest *retry = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:testCase[@"retryURL"]]];
+        retry.HTTPMethod = @"POST";
+        retry.HTTPBody = [@"retry=true" dataUsingEncoding:NSUTF8StringEncoding];
+        [retry setValue:@"preserved" forHTTPHeaderField:@"Existing-Header"];
+        [retry setValue:@"stale-client" forHTTPHeaderField:@"sec-ms-appid"];
+        XCTAssertEqual([self navigationPolicyForRequest:retry controller:controller], WKNavigationActionPolicyCancel);
+
+        NSURLRequest *reloadedRequest = controller.capturedLoadRequest;
+        XCTAssertEqualObjects([reloadedRequest valueForHTTPHeaderField:@"Sec-MS-AppId"], testCase[@"clientId"]);
+        XCTAssertEqualObjects([reloadedRequest valueForHTTPHeaderField:@"Existing-Header"], @"preserved");
+        XCTAssertEqualObjects(reloadedRequest.URL, retry.URL);
+        XCTAssertEqualObjects(reloadedRequest.HTTPMethod, retry.HTTPMethod);
+        XCTAssertEqualObjects(reloadedRequest.HTTPBody, retry.HTTPBody);
+        XCTAssertEqualObjects([retry valueForHTTPHeaderField:@"Sec-MS-AppId"], @"stale-client");
+        XCTAssertNil(controller.customHeaders[@"Sec-MS-AppId"]);
+
+        XCTAssertEqual([self navigationPolicyForRequest:reloadedRequest controller:controller], WKNavigationActionPolicyAllow);
+        XCTAssertNil(controller.capturedLoadRequest);
+    }
+}
+
+- (void)testDecidePolicyForNavigationAction_whenNotOriginalClientAuthorize_shouldNotAddAppIdHeader
+{
+    MSIDCustomHeaderCapturingWebviewController *controller =
+        [[MSIDCustomHeaderCapturingWebviewController alloc]
+            initWithStartURL:[NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/authorize?client_id=teams-client"]
+                      endURL:[NSURL URLWithString:@"endurl://host"]
+                     webview:nil
+               customHeaders:nil
+              platfromParams:nil
+                     context:nil];
+    NSArray<NSString *> *urls = @[
+        @"https://login.microsoftonline.com/common/oauth2/authorize?client_id=intune-client",
+        @"https://login.microsoftonline.com/common/oauth2/authorize",
+        @"https://login.microsoftonline.com/common/oauth2/authorize?client_id=",
+        @"https://login.microsoftonline.com/common/oauth2/token?client_id=teams-client",
+        @"https://login.microsoftonline.com/common/oauth2/authorize/other?client_id=teams-client",
+        @"https://login.microsoftonline.com.untrusted.com/common/oauth2/authorize?client_id=teams-client",
+        @"https:///common/oauth2/authorize?client_id=teams-client"
+    ];
+    for (NSString *url in urls)
+    {
+        NSURLRequest *request = [NSURLRequest requestWithURL:[NSURL URLWithString:url]];
+        XCTAssertEqual([self navigationPolicyForRequest:request controller:controller], WKNavigationActionPolicyAllow, @"%@", url);
+        XCTAssertNil(controller.capturedLoadRequest, @"%@", url);
+    }
+}
+
+- (void)testDecidePolicyForNavigationAction_whenAppIdHeaderDisabled_shouldNotStampRetry
+{
+    MSIDFlightManagerMockProvider *flightProvider = [MSIDFlightManagerMockProvider new];
+    flightProvider.boolForKeyContainer = @{MSID_FLIGHT_DISABLE_EMBEDDED_WEBVIEW_APP_ID_HEADER: @YES};
+    MSIDFlightManager.sharedInstance.flightProvider = flightProvider;
+    MSIDCustomHeaderCapturingWebviewController *controller =
+        [[MSIDCustomHeaderCapturingWebviewController alloc]
+            initWithStartURL:[NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/authorize?client_id=teams-client"]
+                      endURL:[NSURL URLWithString:@"endurl://host"]
+                     webview:nil
+               customHeaders:nil
+              platfromParams:nil
+                     context:nil];
+    NSURLRequest *initialRequest = [self startAndCaptureRequestForController:controller];
+    XCTAssertNil([initialRequest valueForHTTPHeaderField:@"Sec-MS-AppId"]);
+
+    NSURLRequest *retry = [NSURLRequest requestWithURL:controller.startURL];
+    XCTAssertEqual([self navigationPolicyForRequest:retry controller:controller], WKNavigationActionPolicyAllow);
+    XCTAssertNil(controller.capturedLoadRequest);
+}
+
+- (void)testDecidePolicyForNavigationAction_whenOriginalClientRetriesWithPRTProvider_shouldPreserveBothHeaders
+{
+    MSIDCustomHeaderCapturingWebviewController *controller =
+        [[MSIDCustomHeaderCapturingWebviewController alloc]
+            initWithStartURL:[NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/authorize?client_id=broker-client"]
+                      endURL:[NSURL URLWithString:@"endurl://host"]
+                     webview:nil
+               customHeaders:nil
+              platfromParams:nil
+                     context:nil];
+    [self startAndCaptureRequestForController:controller];
+    MSIDTestCustomHeaderProvider *provider = [MSIDTestCustomHeaderProvider new];
+    provider.headersToReturn = @{MSID_REFRESH_TOKEN_CREDENTIAL: @"FakeHeaderValue"};
+    controller.customHeaderProvider = provider;
+
+    NSURLRequest *retry = [NSURLRequest requestWithURL:controller.startURL];
+    XCTAssertEqual([self navigationPolicyForRequest:retry controller:controller], WKNavigationActionPolicyCancel);
+    NSURLRequest *appIdRequest = controller.capturedLoadRequest;
+    XCTAssertEqualObjects([appIdRequest valueForHTTPHeaderField:@"Sec-MS-AppId"], @"broker-client");
+    XCTAssertFalse(provider.wasCalled);
+
+    XCTAssertEqual([self navigationPolicyForRequest:appIdRequest controller:controller], WKNavigationActionPolicyCancel);
+    NSURLRequest *prtRequest = controller.capturedLoadRequest;
+    XCTAssertTrue(provider.wasCalled);
+    XCTAssertEqualObjects([prtRequest valueForHTTPHeaderField:@"Sec-MS-AppId"], @"broker-client");
+    XCTAssertEqualObjects([prtRequest valueForHTTPHeaderField:MSID_REFRESH_TOKEN_CREDENTIAL], @"FakeHeaderValue");
+
+    provider.headersToReturn = nil;
+    XCTAssertEqual([self navigationPolicyForRequest:prtRequest controller:controller], WKNavigationActionPolicyAllow);
+    XCTAssertNil(controller.capturedLoadRequest);
 }
 
 #pragma mark - shouldOpenURLInSystemBrowser tests

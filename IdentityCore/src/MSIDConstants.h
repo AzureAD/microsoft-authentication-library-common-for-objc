@@ -307,7 +307,7 @@ extern NSString * _Nonnull const MSID_FLIGHT_DISABLE_OPEN_NEW_WINDOW_IN_BROWSER;
 /// Default: OFF
 extern NSString * _Nonnull const MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING;
 
-/// Kill switch for sending the OAuth client ID in the initial embedded authorize request's Sec-MS-AppId header. Default: OFF.
+/// Kill switch for sending the original OAuth client ID in embedded authorize requests, including retries. Default: OFF.
 extern NSString * _Nonnull const MSID_FLIGHT_DISABLE_EMBEDDED_WEBVIEW_APP_ID_HEADER;
 
 /// Kill switch for the app-hosted WebCP onboarding-readiness WebKit bridge. Default: OFF.
