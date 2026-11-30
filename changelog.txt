@@ -1,3 +1,6 @@
+Version 2.19.1
+* Rename the WebCP script handler constant to avoid a duplicate-symbol collision with OneAuth.
+
 Version 2.19.0
 * Preserve additionalProperties arrays in typed claims requests, including broker reconstruction.
 
