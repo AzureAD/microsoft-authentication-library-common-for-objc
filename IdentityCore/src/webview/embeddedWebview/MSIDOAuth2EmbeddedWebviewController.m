@@ -338,7 +338,12 @@ NSString *const SDM_CAMERA_CONSENT_PROMPT_SUPPRESS_KEY = @"Microsoft.Broker.Feat
 {
     NSURL *url = webView.URL;
 #if MSAL_JS_AUTOMATION
-    [webView evaluateJavaScript:self.clientAutomationScript completionHandler:nil];
+    if (self.clientAutomationScript.length)
+    {
+        [webView evaluateJavaScript:self.clientAutomationScript completionHandler:^(__unused id result, NSError *error) {
+            NSLog(@"BROKER_JS_AUTOMATION_EXECUTED success=%d", error == nil);
+        }];
+    }
 #endif
     
     [self notifyFinishedNavigation:url webView:webView];
