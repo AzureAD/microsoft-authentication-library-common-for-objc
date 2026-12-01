@@ -1,4 +1,4 @@
-## [TBD]
+Version 2.20.0
 * (iOS) Resume pending broker requests in Authenticator after installation instead of reopening the App Store when the calling app returns to the foreground. (AzureAD/microsoft-authentication-library-for-objc#3160)
 
 Version 2.19.1
