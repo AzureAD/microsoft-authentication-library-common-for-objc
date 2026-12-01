@@ -419,6 +419,15 @@
     query.applicationIdentifier = configuration.applicationIdentifier;
     query.credentialType = configuration.authScheme.credentialType;
     query.tokenType = configuration.authScheme.tokenType;
+    if (query.credentialType == MSIDAccessTokenDPoPType)
+    {
+        query.kid = configuration.authScheme.accessToken.kid;
+        if ([NSString msidIsStringNilOrBlank:query.kid])
+        {
+            MSIDFillAndLogError(error, MSIDErrorInvalidInternalParameter, @"DPoP cache lookup requires a key association.", context.correlationId);
+            return nil;
+        }
+    }
 
     __auto_type accessToken = (MSIDAccessToken *)[self getTokenWithEnvironment:configuration.authority.environment
                                                                     cacheQuery:query
@@ -1020,6 +1029,15 @@
     query.credentialType = accessToken.credentialType;
     query.applicationIdentifier = accessToken.applicationIdentifier;
     query.tokenType = accessToken.tokenType;
+    if (accessToken.credentialType == MSIDAccessTokenDPoPType)
+    {
+        query.kid = accessToken.kid;
+        if ([NSString msidIsStringNilOrBlank:query.kid])
+        {
+            MSIDFillAndLogError(error, MSIDErrorInvalidInternalParameter, @"DPoP cache replacement requires a key association.", context.correlationId);
+            return NO;
+        }
+    }
 
     BOOL result = [_accountCredentialCache removeCredentialsWithQuery:query context:context error:error];
 

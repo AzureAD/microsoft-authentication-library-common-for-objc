@@ -249,18 +249,26 @@
     XCTAssertNil(error);
 }
 
-- (void)testInitWithGroup_whenLoginKeychainEmptyKeySet_shouldReturnNilFillError
+- (void)testInitWithGroup_whenLegacyEmptyFlagSet_shouldAllowDPoPAccessWithoutRevivingLegacyReads
 {
-    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"LoginKeychainEmpty"];
-    
     NSError *error = nil;
-    MSIDMacKeychainTokenCache *keychainTokenCache = [[MSIDMacKeychainTokenCache alloc] initWithGroup:nil trustedApplications:nil error:&error];
+    [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"LoginKeychainEmpty"];
+    MSIDCredentialCacheItem *bearer = [self createTestAccessTokenCacheItem];
+    XCTAssertTrue([_cache saveCredential:bearer context:nil error:&error]);
+    XCTAssertNil(error);
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"LoginKeychainEmpty"];
 
-    XCTAssertNil(keychainTokenCache);
-    XCTAssertNotNil(error);
-    XCTAssertEqualObjects(error.domain, MSIDErrorDomain);
-    XCTAssertEqual(error.code, MSIDErrorInternal);
-    XCTAssertEqualObjects(error.userInfo[MSIDErrorDescriptionKey], @"Not creating login keychain for performance optimization on macOS 10.15, because no items where previously found in it");
+    MSIDMacKeychainTokenCache *keychainTokenCache = [[MSIDMacKeychainTokenCache alloc] initWithGroup:_dataSource.keychainGroup
+                                                                            trustedApplications:nil
+                                                                                          error:&error];
+    XCTAssertNotNil(keychainTokenCache);
+    XCTAssertNil(error);
+    MSIDCredentialCacheItem *skipped = [keychainTokenCache tokenWithKey:[bearer generateCacheKey]
+                                                           serializer:_serializer
+                                                              context:nil
+                                                                error:&error];
+    XCTAssertNil(skipped);
+    XCTAssertNil(error);
 }
 
 - (void)testMacKeychainCache_whenAccountWritten_writesAccountToKeychain
@@ -902,6 +910,98 @@
     XCTAssertEqualObjects(appMetadataItems[0], appMetadata1);
 }
 #pragma mark - Helpers
+
+- (void)testDPoPCredentials_whenParentBlobIsRewritten_shouldSurviveReopenAndAccountCleanup
+{
+    NSError *error = nil;
+    for (NSString *kid in @[@"Key-X", @"key-x"])
+    {
+        MSIDCredentialCacheItem *item = [self createTestAccessTokenCacheItem];
+        item.credentialType = MSIDAccessTokenDPoPType;
+        item.tokenType = @"DPoP";
+        item.kid = kid;
+        XCTAssertTrue([_cache saveCredential:item context:nil error:&error]);
+        XCTAssertNil(error);
+    }
+
+    MSIDCredentialCacheItem *bearer = [self createTestAccessTokenCacheItem];
+    XCTAssertTrue([_cache saveCredential:bearer context:nil error:&error]);
+    XCTAssertNil(error);
+    [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"LoginKeychainEmpty"];
+    MSIDMacKeychainTokenCache *reopened = [MSIDMacKeychainTokenCache new];
+    XCTAssertNotNil(reopened);
+    MSIDDefaultCredentialCacheQuery *query = [MSIDDefaultCredentialCacheQuery new];
+    query.homeAccountId = DEFAULT_TEST_HOME_ACCOUNT_ID;
+    query.environment = @"login.microsoftonline.com";
+    query.matchAnyCredentialType = YES;
+    NSArray<MSIDCredentialCacheItem *> *items = [reopened tokensWithKey:query serializer:_serializer context:nil error:&error];
+    XCTAssertNil(error);
+    XCTAssertEqual(items.count, 3U);
+    NSMutableSet *bindings = [NSMutableSet new];
+    for (MSIDCredentialCacheItem *item in items)
+    {
+        if (item.credentialType == MSIDAccessTokenDPoPType)
+        {
+            [bindings addObject:item.kid];
+        }
+    }
+    NSSet *expectedBindings = [NSSet setWithObjects:@"Key-X", @"key-x", nil];
+    XCTAssertEqualObjects(bindings, expectedBindings);
+    XCTAssertTrue([reopened removeTokensWithKey:query context:nil error:&error]);
+    XCTAssertNil(error);
+    XCTAssertEqual([reopened tokensWithKey:query serializer:_serializer context:nil error:&error].count, 0U);
+    XCTAssertNil(error);
+    [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"LoginKeychainEmpty"];
+}
+
+- (void)testDPoPCredentials_whenLegacySharedBlobIsMarkedEmpty_shouldStillCreateAndReadNamespace
+{
+    NSError *error = nil;
+    [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"LoginKeychainEmpty"];
+    MSIDMacKeychainTokenCache *dataSource = [MSIDMacKeychainTokenCache new];
+    XCTAssertNotNil(dataSource);
+    MSIDAccountCredentialCache *cache = [[MSIDAccountCredentialCache alloc] initWithDataSource:dataSource];
+    MSIDCredentialCacheItem *item = [self createTestAccessTokenCacheItem];
+    item.credentialType = MSIDAccessTokenDPoPType;
+    item.tokenType = @"DPoP";
+    item.kid = @"Key-X";
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"LoginKeychainEmpty"];
+    BOOL saved = [cache saveCredential:item context:nil error:&error];
+    [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"LoginKeychainEmpty"];
+    XCTAssertTrue(saved);
+    XCTAssertNil(error);
+    MSIDMacKeychainTokenCache *reopened = [MSIDMacKeychainTokenCache new];
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"LoginKeychainEmpty"];
+    MSIDCredentialCacheItem *restored = [reopened tokenWithKey:[item generateCacheKey] serializer:_serializer context:nil error:&error];
+    [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"LoginKeychainEmpty"];
+    XCTAssertEqualObjects(restored.kid, @"Key-X");
+    XCTAssertNil(error);
+}
+
+- (void)testDPoPCredentials_whenLegacyEmptyFlagPersistsAcrossReopen_shouldRemainReadable
+{
+    NSError *error = nil;
+    MSIDCredentialCacheItem *item = [self createTestAccessTokenCacheItem];
+    item.credentialType = MSIDAccessTokenDPoPType;
+    item.tokenType = @"DPoP";
+    item.kid = @"Key-X";
+    XCTAssertTrue([_cache saveCredential:item context:nil error:&error]);
+    XCTAssertNil(error);
+
+    MSIDDefaultCredentialCacheQuery *query = [MSIDDefaultCredentialCacheQuery new];
+    query.matchAnyCredentialType = YES;
+    NSArray *items = [_dataSource tokensWithKey:query serializer:_serializer context:nil error:&error];
+    XCTAssertEqual(items.count, 1U);
+    XCTAssertNil(error);
+    XCTAssertTrue([[NSUserDefaults standardUserDefaults] boolForKey:@"LoginKeychainEmpty"]);
+
+    MSIDMacKeychainTokenCache *reopened = [MSIDMacKeychainTokenCache new];
+    MSIDCredentialCacheItem *restored = [reopened tokenWithKey:[item generateCacheKey] serializer:_serializer context:nil error:&error];
+    [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"LoginKeychainEmpty"];
+    XCTAssertNotNil(reopened);
+    XCTAssertEqualObjects(restored.kid, @"Key-X");
+    XCTAssertNil(error);
+}
 
 - (MSIDCredentialCacheItem *)createTestAccessTokenCacheItem
 {

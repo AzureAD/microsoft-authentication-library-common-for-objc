@@ -69,6 +69,11 @@ static NSString *keyDelimiter = @"-";
         service  = [NSString stringWithFormat:@"%@|%@", service, requestedClaims.msidTokenHash];
     }
 
+    if (type == MSIDAccessTokenDPoPType && ![NSString msidIsStringNilOrBlank:self.kid])
+    {
+        service = [NSString stringWithFormat:@"%@|%@", service, self.kid.msidBase64UrlEncode];
+    }
+
     return service;
 }
 
@@ -181,6 +186,7 @@ static NSString *keyDelimiter = @"-";
     item->_applicationIdentifier = [_applicationIdentifier copyWithZone:zone];
     item->_credentialType = _credentialType;
     item->_tokenType = [_tokenType copyWithZone:zone];
+    item->_kid = [_kid copyWithZone:zone];
     item->_requestedClaims = [_requestedClaims copyWithZone:zone];
     return item;
 }

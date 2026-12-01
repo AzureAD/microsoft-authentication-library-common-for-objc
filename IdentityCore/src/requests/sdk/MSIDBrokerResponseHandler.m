@@ -39,6 +39,7 @@
 #import "MSIDDeviceInfo.h"
 #import "NSMutableDictionary+MSIDExtensions.h"
 #import "MSIDAuthenticationSchemePop.h"
+#import "MSIDAuthenticationSchemeDPoP.h"
 #import "MSIDAuthenticationScheme.h"
 #import "MSIDAuthScheme.h"
 #import "MSIDFlightManager.h"
@@ -138,6 +139,11 @@
     }
     
     MSIDAuthenticationScheme *authScheme = [self authSchemeFromResumeState:resumeState];
+    if (!authScheme && MSIDAuthSchemeTypeFromString([resumeState msidStringObjectForKey:MSID_OAUTH2_TOKEN_TYPE]) == MSIDAuthSchemeDPoP)
+    {
+        MSIDFillAndLogError(error, MSIDErrorInvalidInternalParameter, @"Invalid saved DPoP request.", correlationId);
+        return nil;
+    }
     
     // Get redirect uri from resume state
     NSString *redirectUri = resumeState[MSID_OAUTH2_REDIRECT_URI];
@@ -206,6 +212,10 @@
     [schemeParams msidSetNonEmptyString:tokenType forKey:MSID_OAUTH2_TOKEN_TYPE];
     [schemeParams msidSetNonEmptyString:requestConf forKey:MSID_OAUTH2_REQUEST_CONFIRMATION];
     [schemeParams msidSetNonEmptyString:externalKeyPop forKey:MSID_OAUTH2_EXTERNAL_KEY_POP];
+    if (MSIDAuthSchemeTypeFromString(tokenType) == MSIDAuthSchemeDPoP)
+    {
+        return [[MSIDAuthenticationSchemeDPoP alloc] initWithSchemeParameters:schemeParams];
+    }
     if (![NSString msidIsStringNilOrBlank:tokenType] && MSIDAuthSchemeTypeFromString(tokenType) == MSIDAuthSchemePop)
     {
         return [[MSIDAuthenticationSchemePop alloc] initWithSchemeParameters:schemeParams];

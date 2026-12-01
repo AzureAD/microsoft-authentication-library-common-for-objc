@@ -77,6 +77,8 @@ extern NSString * _Nonnull const MSID_MSAL_BROKER_MESSAGE_VERSION;
 extern NSString * _Nonnull const MSID_BROKER_SDK_CAPABILITIES_KEY;
 extern NSString * _Nonnull const MSID_BROKER_SDK_SSO_EXTENSION_CAPABILITY;
 extern NSString * _Nonnull const MSID_BROKER_SDK_BROKER_XPC_CAPABILITY;
+// Receiver metadata: comma-separated supported routes ("url", "sso_extension").
+extern NSString * _Nonnull const MSID_BROKER_CALLER_KEY_DPOP_CAPABILITY;
 extern NSString * _Nonnull const MSID_BROKER_SSO_URL;
 extern NSString * _Nonnull const MSID_BROKER_ACCOUNT_IDENTIFIER;
 extern NSString * _Nonnull const MSID_BROKER_TYPES_OF_HEADER;

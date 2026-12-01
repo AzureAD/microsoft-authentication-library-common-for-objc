@@ -22,6 +22,7 @@
 // THE SOFTWARE.
 
 #import "MSIDSilentController+Internal.h"
+#import "MSIDAuthenticationScheme.h"
 #import "MSIDSilentTokenRequest.h"
 #import "MSIDAccountIdentifier.h"
 #import "MSIDTelemetry+Internal.h"
@@ -142,7 +143,11 @@
         return;
     }
     
-    if (result || !self.fallbackController)
+    BOOL terminalDPoPError = self.requestParameters.authScheme.authScheme == MSIDAuthSchemeDPoP &&
+        [error.domain isEqualToString:MSIDErrorDomain] &&
+        (error.code == MSIDErrorServerInvalidResponse || error.code == MSIDErrorUnsupportedFunctionality ||
+         error.code == MSIDErrorInvalidInternalParameter);
+    if (result || !self.fallbackController || terminalDPoPError)
     {
 #if !EXCLUDE_FROM_MSALCPP
         MSIDTelemetryAPIEvent *telemetryEvent = [self telemetryAPIEvent];

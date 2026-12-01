@@ -30,6 +30,7 @@ extern NSString *const MSID_OAUTH2_AUTHORIZATION_URI;
 extern NSString *const MSID_OAUTH2_AUTHORITY;
 extern NSString *const MSID_OAUTH2_BEARER;
 extern NSString *const MSID_OAUTH2_POP;
+extern NSString *const MSID_OAUTH2_DPOP;
 extern NSString *const MSID_OAUTH2_SSH_CERT;
 extern NSString *const MSID_OAUTH2_CLIENT_ID;
 extern NSString *const MSID_OAUTH2_CLAIMS;
@@ -154,6 +155,7 @@ extern NSString *const MSID_REQUESTED_CLAIMS_CACHE_KEY;
 
 extern NSString *const MSID_ACCESS_TOKEN_CACHE_TYPE;
 extern NSString *const MSID_ACCESS_TOKEN_WITH_AUTH_SCHEME_CACHE_TYPE;
+extern NSString *const MSID_DPOP_ACCESS_TOKEN_CACHE_TYPE;
 extern NSString *const MSID_ACCOUNT_CACHE_TYPE;
 extern NSString *const MSID_REFRESH_TOKEN_CACHE_TYPE;
 extern NSString *const MSID_APPLICATION_METADATA_CACHE_TYPE;
