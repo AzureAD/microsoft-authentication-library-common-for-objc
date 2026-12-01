@@ -34,7 +34,7 @@
 #import "MSIDFlightManager.h"
 #import "MSIDConstants.h"
 
-NSString * const MSIDWebCPScriptMessageHandlerName = @"msidWebCP";
+NSString *const MSIDWebCPScriptMsgHandlerName = @"msidWebCP";
 static NSString * const MSIDWebCPJavaScriptAPI =
     @"(function() {"
     @"if (window.msidWebCP) { return; }"
@@ -103,7 +103,7 @@ static NSString * const MSIDWebCPJavaScriptAPI =
         {
             [contentController addScriptMessageHandlerWithReply:handler
                                                    contentWorld:WKContentWorld.pageWorld
-                                                           name:MSIDWebCPScriptMessageHandlerName];
+                                                           name:MSIDWebCPScriptMsgHandlerName];
         }
         @catch (NSException *exception)
         {
@@ -151,7 +151,7 @@ static NSString * const MSIDWebCPJavaScriptAPI =
     [self.webViews removeObject:webView];
     if (self.webViews.count == 0)
     {
-        [contentController removeScriptMessageHandlerForName:MSIDWebCPScriptMessageHandlerName
+        [contentController removeScriptMessageHandlerForName:MSIDWebCPScriptMsgHandlerName
                                                 contentWorld:WKContentWorld.pageWorld];
         [handlers removeObjectForKey:contentController];
     }
@@ -235,7 +235,7 @@ contentController:(WKUserContentController *)contentController
 
     if (contentController != self.contentController
         || ![self.webViews containsObject:webView]
-        || ![messageName isEqualToString:MSIDWebCPScriptMessageHandlerName]
+        || ![messageName isEqualToString:MSIDWebCPScriptMsgHandlerName]
         || !fromMainFrame)
     {
         return NO;
