@@ -1,4 +1,7 @@
 Version 2.20.0
+* Bind ID-token age-assurance receipts to immutable requested target sets before accepting network, cache, or broker results, preserving malformed and null ID-token values for fail-closed validation.
+* Keep age-assurance receipt mismatches terminal without automatic reacquisition or interaction-required remapping.
+* Preserve opaque xms_cc additional info when adding client capabilities; serialize cleared property-only claims as default claims.
 * (iOS) Resume pending broker requests in Authenticator after installation instead of reopening the App Store when the calling app returns to the foreground. (AzureAD/microsoft-authentication-library-for-objc#3160)
 
 Version 2.19.1
