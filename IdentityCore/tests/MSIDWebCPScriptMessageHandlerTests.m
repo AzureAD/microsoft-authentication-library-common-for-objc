@@ -126,7 +126,7 @@ contentController:(WKUserContentController *)contentController
               fromMainFrame:mainFrame
                    webView:webView
           contentController:self.webView.configuration.userContentController
-                messageName:MSIDWebCPScriptMessageHandlerName
+                messageName:MSIDWebCPScriptMsgHandlerName
                replyHandler:completion];
 }
 
