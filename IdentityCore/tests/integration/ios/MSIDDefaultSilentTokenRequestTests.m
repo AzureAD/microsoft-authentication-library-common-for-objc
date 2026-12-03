@@ -61,6 +61,7 @@
 #import "MSIDLastRequestTelemetry.h"
 #import "MSIDExecutionFlowLogger.h"
 #import "MSIDExecutionFlowConstants.h"
+#import "MSIDTestCacheAccessorHelper.h"
 
 @interface MSIDDefaultSilentTokenRequestTests : XCTestCase
 
@@ -194,6 +195,100 @@
     }];
 
     [self waitForExpectationsWithTimeout:1.0 handler:nil];
+}
+
+- (void)testAcquireTokenSilent_whenCachedReceiptMismatches_shouldNotRedeemRefreshToken
+{
+    [self assertCachedReceiptMismatchWithExpiresIn:@"5000" refreshIn:nil serverUnavailable:NO];
+}
+
+- (void)testAcquireTokenSilent_whenProactiveRefreshFails_andCachedReceiptMismatches_shouldReturnMismatch
+{
+    [self assertCachedReceiptMismatchWithExpiresIn:@"5000" refreshIn:@"-1" serverUnavailable:YES];
+}
+
+- (void)testAcquireTokenSilent_whenExtendedLifetimeRecoveryHasMismatchingReceipt_shouldReturnMismatch
+{
+    [self assertCachedReceiptMismatchWithExpiresIn:@"1" refreshIn:nil serverUnavailable:YES];
+}
+
+- (void)assertCachedReceiptMismatchWithExpiresIn:(NSString *)expiresIn
+                                      refreshIn:(NSString *)refreshIn
+                              serverUnavailable:(BOOL)serverUnavailable
+{
+    MSIDRequestParameters *silentParameters = [self silentRequestParameters];
+    MSIDDefaultTokenCacheAccessor *tokenCache = self.tokenCache;
+    NSString *idToken = [MSIDTestIdTokenUtil idTokenWithName:@"Test user"
+                                                       upn:DEFAULT_TEST_ID_TOKEN_USERNAME
+                                                  tenantId:DEFAULT_TEST_UTID
+                                          additionalClaims:@{@"ver": @"2.0",
+                                                             @"preferred_username": DEFAULT_TEST_ID_TOKEN_USERNAME,
+                                                             @"xms_agvt": @"+other"}];
+    [self saveTokensInCache:tokenCache
+             configuration:silentParameters.msidConfiguration
+                     scope:nil
+                      foci:nil
+               accessToken:nil
+              refreshToken:nil
+                   idToken:idToken
+                clientInfo:nil
+                 expiresIn:expiresIn
+              extExpiresIn:@"3600000"
+                 refreshIn:refreshIn];
+    silentParameters.accountIdentifier = [[MSIDAccountIdentifier alloc] initWithDisplayableId:DEFAULT_TEST_ID_TOKEN_USERNAME
+                                                                              homeAccountId:DEFAULT_TEST_HOME_ACCOUNT_ID];
+
+    NSArray *accessTokens = [MSIDTestCacheAccessorHelper getAllDefaultAccessTokens:tokenCache];
+    NSArray *refreshTokens = [MSIDTestCacheAccessorHelper getAllDefaultRefreshTokens:tokenCache];
+    NSArray *idTokens = [MSIDTestCacheAccessorHelper getAllIdTokens:tokenCache];
+    XCTAssertEqual(accessTokens.count, 1);
+    XCTAssertEqual(refreshTokens.count, 1);
+    XCTAssertEqual(idTokens.count, 1);
+    MSIDAccessToken *accessToken = accessTokens.firstObject;
+    XCTAssertEqual(accessToken.refreshNeeded, refreshIn != nil);
+    XCTAssertEqual([accessToken isExpiredWithExpiryBuffer:silentParameters.tokenExpirationBuffer],
+                   [expiresIn isEqualToString:@"1"]);
+    XCTAssertTrue(accessToken.isExtendedLifetimeValid);
+
+    [MSIDTestURLSession addResponse:[MSIDTestURLResponse discoveryResponseForAuthority:DEFAULT_TEST_AUTHORITY_GUID]];
+    if (serverUnavailable)
+    {
+        [MSIDTestURLSession addResponse:[MSIDTestURLResponse oidcResponseForAuthority:DEFAULT_TEST_AUTHORITY_GUID]];
+        MSIDTestURLResponse *tokenResponse = [MSIDTestURLResponse refreshTokenGrantResponseWithRT:DEFAULT_TEST_REFRESH_TOKEN
+                                                                                  requestClaims:nil
+                                                                                  requestScopes:@"user.read tasks.read openid profile offline_access"
+                                                                                     responseAT:@"new at"
+                                                                                     responseRT:@"new rt"
+                                                                                     responseID:nil
+                                                                                  responseScope:@"user.read tasks.read"
+                                                                             responseClientInfo:nil
+                                                                                            url:DEFAULT_TEST_TOKEN_ENDPOINT_GUID
+                                                                                   responseCode:500
+                                                                                      expiresIn:nil];
+        [MSIDTestURLSession addResponse:tokenResponse];
+        [MSIDTestURLSession addResponse:tokenResponse];
+    }
+    // On an ordinary cache hit, the strict network mock permits discovery only, never RT redemption.
+    MSIDDefaultSilentTokenRequest *silentRequest = [[MSIDDefaultSilentTokenRequest alloc] initWithRequestParameters:silentParameters
+                                                                                                    forceRefresh:NO
+                                                                                                    oauthFactory:[MSIDAADV2Oauth2Factory new]
+                                                                                          tokenResponseValidator:[MSIDDefaultTokenResponseValidator new]
+                                                                                                      tokenCache:tokenCache
+                                                                                            accountMetadataCache:self.accountMetadataCache];
+    XCTestExpectation *expectation = [self expectationWithDescription:@"cached receipt mismatch"];
+    [silentRequest executeRequestWithCompletion:^(MSIDTokenResult * _Nullable result, NSError * _Nullable error)
+    {
+        XCTAssertNil(result);
+        XCTAssertEqualObjects(error.domain, MSIDOAuthErrorDomain);
+        XCTAssertEqual(error.code, MSIDErrorAgeAssuranceTargetMismatch);
+        [expectation fulfill];
+    }];
+    [self waitForExpectationsWithTimeout:5.0 handler:nil];
+
+    XCTAssertTrue([MSIDTestURLSession noResponsesLeft]);
+    XCTAssertEqualObjects([MSIDTestCacheAccessorHelper getAllDefaultAccessTokens:tokenCache], accessTokens);
+    XCTAssertEqualObjects([MSIDTestCacheAccessorHelper getAllDefaultRefreshTokens:tokenCache], refreshTokens);
+    XCTAssertEqualObjects([MSIDTestCacheAccessorHelper getAllIdTokens:tokenCache], idTokens);
 }
 
 - (void)testAcquireTokenSilent_whenAccessAndRefreshTokensInCache_andNestedAuthAndMatchRedirectUri_shouldReturnATAndRT
