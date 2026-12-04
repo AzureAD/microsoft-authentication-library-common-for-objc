@@ -27,6 +27,8 @@
 @interface MSIDJsonSerializer : NSObject <MSIDJsonSerializing>
 
 @property (nonatomic) BOOL normalizeJSON;
+// Top-level keys whose explicit JSON null values must survive normalization.
+@property (nonatomic, copy) NSSet<NSString *> *keysPreservingNull;
 
 - (NSString *)serializeToJsonString:(NSDictionary *)jsonDictionary error:(NSError *__autoreleasing *)error;
 

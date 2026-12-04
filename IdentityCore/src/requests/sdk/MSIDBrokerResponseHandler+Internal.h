@@ -27,6 +27,15 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface MSIDBrokerResponseHandler (Internal)
 
+- (nullable NSData *)brokerKeyWithKeychainGroup:(nullable NSString *)keychainGroup
+                                         error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
+- (nullable id<MSIDCacheAccessor>)cacheAccessorWithKeychainGroup:(nullable NSString *)keychainGroup
+                                                         error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
+- (nullable MSIDAccountMetadataCacheAccessor *)accountMetadataCacheWithKeychainGroup:(nullable NSString *)keychainGroup
+                                                                             error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
 - (BOOL)canHandleBrokerResponse:(NSURL *)response
              hasCompletionBlock:(BOOL)hasCompletionBlock
                 protocolVersion:(NSString *)protocolVersion

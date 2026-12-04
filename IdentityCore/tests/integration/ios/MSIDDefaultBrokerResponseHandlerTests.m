@@ -50,6 +50,331 @@
 #import "MSIDOnboardingBlobFieldKeys.h"
 #import "MSIDFlightManager.h"
 #import "MSIDFlightManagerMockProvider.h"
+#import "MSIDTestCacheDataSource.h"
+#import "MSIDTestSwizzle.h"
+#import "MSIDBrokerResponseHandler+Internal.h"
+#import "MSIDLegacyBrokerResponseHandler.h"
+#import "MSIDAADV1Oauth2Factory.h"
+#import "MSIDLegacyTokenResponseValidator.h"
+#import "MSIDLegacyAccessToken.h"
+#import "MSIDLegacyRefreshToken.h"
+
+@interface MSIDAgeAssuranceBrokerReceiptTests : XCTestCase
+
+@property (nonatomic) MSIDDefaultTokenCacheAccessor *cacheAccessor;
+@property (nonatomic) MSIDLegacyTokenCacheAccessor *legacyCacheAccessor;
+@property (nonatomic) MSIDAccountMetadataCacheAccessor *accountMetadataCache;
+
+@end
+
+@implementation MSIDAgeAssuranceBrokerReceiptTests
+
+- (void)setUp
+{
+    [super setUp];
+    MSIDTestCacheDataSource *dataSource = [MSIDTestCacheDataSource new];
+    MSIDLegacyTokenCacheAccessor *legacyAccessor = [[MSIDLegacyTokenCacheAccessor alloc] initWithDataSource:dataSource otherCacheAccessors:nil];
+    self.cacheAccessor = [[MSIDDefaultTokenCacheAccessor alloc] initWithDataSource:dataSource otherCacheAccessors:@[legacyAccessor]];
+    MSIDDefaultTokenCacheAccessor *defaultAccessor = [[MSIDDefaultTokenCacheAccessor alloc] initWithDataSource:dataSource otherCacheAccessors:nil];
+    self.legacyCacheAccessor = [[MSIDLegacyTokenCacheAccessor alloc] initWithDataSource:dataSource otherCacheAccessors:@[defaultAccessor]];
+    self.accountMetadataCache = [[MSIDAccountMetadataCacheAccessor alloc] initWithDataSource:dataSource];
+
+    [MSIDTestSwizzle instanceMethod:@selector(brokerKeyWithKeychainGroup:error:) class:MSIDBrokerResponseHandler.class
+                              block:^NSData *(__unused id handler, __unused NSString *group, __unused NSError **error)
+    {
+        return [NSData msidDataFromBase64UrlEncodedString:@"BU-bLN3zTfHmyhJ325A8dJJ1tzrnKMHEfsTlStdMo0U"];
+    }];
+    [MSIDTestSwizzle instanceMethod:@selector(cacheAccessorWithKeychainGroup:error:) class:MSIDDefaultBrokerResponseHandler.class
+                              block:^id(__unused id handler, __unused NSString *group, __unused NSError **error)
+    {
+        return self.cacheAccessor;
+    }];
+    [MSIDTestSwizzle instanceMethod:@selector(cacheAccessorWithKeychainGroup:error:) class:MSIDLegacyBrokerResponseHandler.class
+                              block:^id(__unused id handler, __unused NSString *group, __unused NSError **error)
+    {
+        return self.legacyCacheAccessor;
+    }];
+    [MSIDTestSwizzle instanceMethod:@selector(accountMetadataCacheWithKeychainGroup:error:) class:MSIDDefaultBrokerResponseHandler.class
+                              block:^id(__unused id handler, __unused NSString *group, __unused NSError **error)
+    {
+        return self.accountMetadataCache;
+    }];
+
+    NSMutableDictionary *defaults = [NSMutableDictionary new];
+    [MSIDTestSwizzle instanceMethod:@selector(objectForKey:) class:NSUserDefaults.class
+                              block:^id(__unused id receiver, NSString *key)
+    {
+        return defaults[key];
+    }];
+    [MSIDTestSwizzle instanceMethod:@selector(setObject:forKey:) class:NSUserDefaults.class
+                              block:^(__unused id receiver, id value, NSString *key)
+    {
+        defaults[key] = value;
+    }];
+    [MSIDTestSwizzle instanceMethod:@selector(removeObjectForKey:) class:NSUserDefaults.class
+                              block:^(__unused id receiver, NSString *key)
+    {
+        [defaults removeObjectForKey:key];
+    }];
+}
+
+- (void)tearDown
+{
+    [MSIDTestSwizzle reset];
+    [super tearDown];
+}
+
+- (void)saveResumeStateWithAuthority:(NSString *)authority
+{
+    [MSIDTestBrokerResponseHelper saveResumeStateWithAuthority:authority legacy:NO];
+}
+
+- (void)saveLegacyResumeStateWithAuthority:(NSString *)authority
+{
+    [MSIDTestBrokerResponseHelper saveResumeStateWithAuthority:authority legacy:YES];
+}
+
+- (void)testHandleBrokerResponse_whenResumeTargetsExist_shouldValidateReceiptBeforeCaching
+{
+    [self assertURLBrokerUsesResumeTargetsBeforeCaching:@[@"mc"] matchingReceipt:@"-MC"];
+}
+
+- (void)testHandleBrokerResponse_whenResumeTargetsAreAbsent_shouldValidateReceiptBeforeCaching
+{
+    [self assertURLBrokerUsesResumeTargetsBeforeCaching:nil matchingReceipt:@"-ALL"];
+}
+
+- (void)testHandleBrokerResponse_whenResumeTargetsAreEmpty_shouldValidateReceiptBeforeCaching
+{
+    [self assertURLBrokerUsesResumeTargetsBeforeCaching:@[] matchingReceipt:@"+all"];
+}
+
+- (void)assertURLBrokerUsesResumeTargetsBeforeCaching:(NSArray *)targets matchingReceipt:(NSString *)matchingReceipt
+{
+    for (NSString *receipt in @[@"+other", @"+mc,-MC", @"+all,-ALL", matchingReceipt])
+    {
+        [self saveResumeStateWithAuthority:@"https://login.microsoftonline.com/common"];
+        NSMutableDictionary *resume = [[[NSUserDefaults standardUserDefaults] objectForKey:MSID_BROKER_RESUME_DICTIONARY_KEY] mutableCopy];
+        resume[@"age_assurance_targets"] = targets;
+        [[NSUserDefaults standardUserDefaults] setObject:resume forKey:MSID_BROKER_RESUME_DICTIONARY_KEY];
+        NSString *idToken = [MSIDTestIdTokenUtil idTokenWithName:@"Test user"
+                                                          upn:@"user@contoso.com"
+                                                     tenantId:nil
+                                             additionalClaims:@{@"ver": @"2.0", @"preferred_username": @"user@contoso.com", @"xms_agvs": @0, @"xms_agvt": receipt}];
+        NSDictionary *response = @{
+            @"authority": @"https://login.microsoftonline.com/common",
+            @"scope": @"myscope1 myscope2",
+            @"client_id": @"my_client_id",
+            @"id_token": idToken,
+            @"client_info": [@{@"uid": @"1", @"utid": @"1234-5678-90abcdefg"} msidBase64UrlJson],
+            @"home_account_id": @"1.1234-5678-90abcdefg",
+            @"access_token": @"test-access-token",
+            @"refresh_token": @"test-refresh-token",
+            @"token_type": @"Bearer",
+            @"expires_on": [NSString stringWithFormat:@"%ld", (long)[NSDate dateWithTimeIntervalSinceNow:3600].timeIntervalSince1970],
+            @"correlation_id": NSUUID.UUID.UUIDString,
+            @"success": @YES,
+            @"broker_nonce": @"nonce"
+        };
+        NSMutableDictionary *responseWithAdditionalTokens = [response mutableCopy];
+        if (![receipt isEqualToString:matchingReceipt])
+        {
+            NSMutableDictionary *additional = [response mutableCopy];
+            additional[@"id_token"] = [MSIDTestIdTokenUtil idTokenWithName:@"Test user" upn:@"user@contoso.com" tenantId:nil
+                                                        additionalClaims:@{@"ver": @"2.0", @"preferred_username": @"user@contoso.com", @"xms_agvt": matchingReceipt}];
+            responseWithAdditionalTokens[@"additional_tokens"] = [additional msidJSONSerializeWithContext:nil];
+        }
+        NSURL *url = [MSIDTestBrokerResponseHelper createDefaultBrokerResponse:responseWithAdditionalTokens
+                                                                 redirectUri:@"x-msauth-test://com.microsoft.testapp"
+                                                               encryptionKey:[NSData msidDataFromBase64UrlEncodedString:@"BU-bLN3zTfHmyhJ325A8dJJ1tzrnKMHEfsTlStdMo0U"]];
+        MSIDDefaultBrokerResponseHandler *handler = [[MSIDDefaultBrokerResponseHandler alloc] initWithOauthFactory:[MSIDAADV2Oauth2Factory new]
+                                                                                          tokenResponseValidator:[MSIDDefaultTokenResponseValidator new]];
+        NSError *error = nil;
+        MSIDTokenResult *result = [handler handleBrokerResponseWithURL:url sourceApplication:MSID_BROKER_APP_BUNDLE_ID error:&error];
+        if ([receipt isEqualToString:matchingReceipt])
+        {
+            XCTAssertNotNil(result);
+            XCTAssertNil(error);
+            XCTAssertEqual([MSIDTestCacheAccessorHelper getAllDefaultAccessTokens:self.cacheAccessor].count, 1);
+        }
+        else
+        {
+            XCTAssertNil(result);
+            XCTAssertEqual(error.code, MSIDErrorAgeAssuranceTargetMismatch);
+            XCTAssertEqual([MSIDTestCacheAccessorHelper getAllDefaultAccessTokens:self.cacheAccessor].count, 0);
+            XCTAssertEqual([MSIDTestCacheAccessorHelper getAllDefaultRefreshTokens:self.cacheAccessor].count, 0);
+            XCTAssertEqual([MSIDTestCacheAccessorHelper getAllIdTokens:self.cacheAccessor].count, 0);
+        }
+    }
+}
+
+- (void)testHandleBrokerResponse_whenAdditionalReceiptMismatches_shouldRejectBeforeEitherCacheWrite
+{
+    for (NSArray *targets in @[@[], @[@"mc"]])
+    {
+        NSString *matchingToken = [MSIDTestIdTokenUtil idTokenWithName:@"Test user" upn:@"user@contoso.com" tenantId:nil
+                                                   additionalClaims:@{@"ver": @"2.0", @"preferred_username": @"user@contoso.com",
+                                                                      @"xms_agvt": targets.count ? @"-MC" : @"+all"}];
+        NSString *mismatchingToken = [MSIDTestIdTokenUtil idTokenWithName:@"Test user" upn:@"user@contoso.com" tenantId:nil
+                                                      additionalClaims:@{@"ver": @"2.0", @"preferred_username": @"user@contoso.com", @"xms_agvt": @"+other"}];
+        for (id additionalIdToken in @[mismatchingToken, @"", @" \t\n", @42, @YES, NSNull.null, @[], @{}])
+        {
+            for (NSNumber *primarySuccess in @[@YES, @NO])
+            {
+                [self saveResumeStateWithAuthority:@"https://login.microsoftonline.com/common"];
+                NSMutableDictionary *resume = [[[NSUserDefaults standardUserDefaults] objectForKey:MSID_BROKER_RESUME_DICTIONARY_KEY] mutableCopy];
+                resume[@"age_assurance_targets"] = targets;
+                [[NSUserDefaults standardUserDefaults] setObject:resume forKey:MSID_BROKER_RESUME_DICTIONARY_KEY];
+                NSMutableDictionary *response = [@{
+                    @"authority": @"https://login.microsoftonline.com/common",
+                    @"scope": @"myscope1 myscope2",
+                    @"client_id": @"my_client_id",
+                    @"id_token": matchingToken,
+                    @"client_info": [@{@"uid": @"1", @"utid": @"1234-5678-90abcdefg"} msidBase64UrlJson],
+                    @"home_account_id": @"1.1234-5678-90abcdefg",
+                    @"access_token": @"test-access-token",
+                    @"refresh_token": @"test-refresh-token",
+                    @"token_type": @"Bearer",
+                    @"expires_on": [NSString stringWithFormat:@"%ld", (long)[NSDate dateWithTimeIntervalSinceNow:3600].timeIntervalSince1970],
+                    @"correlation_id": NSUUID.UUID.UUIDString,
+                    @"success": @YES,
+                    @"broker_nonce": @"nonce"
+                } mutableCopy];
+                NSMutableDictionary *additional = [response mutableCopy];
+                additional[@"id_token"] = additionalIdToken;
+                response[@"additional_tokens"] = [additional msidJSONSerializeWithContext:nil];
+                if (!primarySuccess.boolValue)
+                {
+                    response[@"success"] = @NO;
+                    response[@"broker_error_domain"] = MSIDErrorDomain;
+                    response[@"broker_error_code"] = [@(MSIDErrorInteractionRequired) stringValue];
+                    response[@"error"] = @"interaction_required";
+                }
+                NSURL *url = [MSIDTestBrokerResponseHelper createDefaultBrokerResponse:response
+                                                                         redirectUri:@"x-msauth-test://com.microsoft.testapp"
+                                                                       encryptionKey:[NSData msidDataFromBase64UrlEncodedString:@"BU-bLN3zTfHmyhJ325A8dJJ1tzrnKMHEfsTlStdMo0U"]];
+                MSIDDefaultBrokerResponseHandler *handler = [[MSIDDefaultBrokerResponseHandler alloc] initWithOauthFactory:[MSIDAADV2Oauth2Factory new]
+                                                                                                  tokenResponseValidator:[MSIDDefaultTokenResponseValidator new]];
+                NSError *error = nil;
+                XCTAssertNil([handler handleBrokerResponseWithURL:url sourceApplication:MSID_BROKER_APP_BUNDLE_ID error:&error]);
+                XCTAssertEqual(error.code, MSIDErrorAgeAssuranceTargetMismatch);
+                XCTAssertEqualObjects(error.domain, MSIDOAuthErrorDomain);
+                XCTAssertEqual([MSIDTestCacheAccessorHelper getAllDefaultAccessTokens:self.cacheAccessor].count, 0);
+                XCTAssertEqual([MSIDTestCacheAccessorHelper getAllDefaultRefreshTokens:self.cacheAccessor].count, 0);
+                XCTAssertEqual([MSIDTestCacheAccessorHelper getAllIdTokens:self.cacheAccessor].count, 0);
+            }
+        }
+    }
+}
+
+- (void)testHandleBrokerResponse_whenBrokerIntuneErrorResponse_withAdditionalToken_shouldReturnNilResultAndError_andCacheMAMToken
+{
+    [self assertIntuneMAMTokenWithReceipt:nil shouldCache:YES];
+}
+
+- (void)testHandleBrokerResponse_whenBrokerIntuneErrorResponse_withInvalidReceipt_shouldNotCacheMAMToken
+{
+    for (id receipt in @[@"+mc", @"mc", @"+all,-ALL", @"+all,+other", @42, NSNull.null])
+    {
+        [self assertIntuneMAMTokenWithReceipt:receipt shouldCache:NO];
+    }
+}
+
+- (void)testHandleBrokerResponse_whenBrokerIntuneErrorResponse_withDefaultReceipt_shouldCacheMAMToken
+{
+    [self assertIntuneMAMTokenWithReceipt:@"-ALL" shouldCache:YES];
+}
+
+- (void)assertIntuneMAMTokenWithReceipt:(id)receipt shouldCache:(BOOL)shouldCache
+{
+    [self saveLegacyResumeStateWithAuthority:@"https://login.microsoftonline.com/common"];
+
+    NSString *correlationId = [[NSUUID UUID] UUIDString];
+
+    NSString *expiresOnString = [NSString stringWithFormat:@"%ld", (long)[[NSDate dateWithTimeIntervalSinceNow:3600] timeIntervalSince1970]];
+
+    NSString *idToken = [MSIDTestIdTokenUtil idTokenWithName:@"Contoso" upn:@"user@contoso.com" tenantId:@"contoso.com-guid"
+                                        additionalClaims:receipt ? @{@"xms_agvt": receipt} : @{}];
+
+    NSDictionary *intuneMAMTokenDictionary = @{@"authority":@"https://login.microsoftonline.de/common",
+                                               @"client_id": @"my_client_id",
+                                               @"resource": @"intune_resource",
+                                               @"user_id": @"user@contoso.com",
+                                               @"correlation_id": correlationId,
+                                               @"access_token": @"intune-mam-accesstoken",
+                                               @"refresh_token": @"intune-mam-refreshtoken",
+                                               @"expires_on": expiresOnString,
+                                               @"id_token": idToken,
+                                               @"x-broker-app-ver": @"1.0.0",
+                                               @"vt": @"YES"
+                                               };
+
+    NSDictionary *encryptedIntuneMAMToken = [MSIDTestBrokerResponseHelper createLegacyBrokerResponseDictionary:intuneMAMTokenDictionary encryptionKey:[NSData msidDataFromBase64UrlEncodedString:@"BU-bLN3zTfHmyhJ325A8dJJ1tzrnKMHEfsTlStdMo0U"]];
+
+    NSDictionary *brokerResponseParams =
+    @{
+      @"correlation_id": correlationId,
+      @"x-broker-app-ver": @"1.0.0",
+      @"error_code" : @"213", // AD_ERROR_SERVER_PROTECTION_POLICY_REQUIRED
+      @"error_description" : @"AADSTS53005: Application needs to enforce intune protection policies",
+      @"protocol_code" : @"unauthorized_client",
+      @"suberror" : @"protection_policies_required",
+      @"intune_mam_token": encryptedIntuneMAMToken[@"response"],
+      @"intune_mam_token_hash": encryptedIntuneMAMToken[@"hash"],
+      @"broker_nonce" : @"nonce"
+      };
+
+    NSURL *brokerResponseURL = [MSIDTestBrokerResponseHelper createLegacyBrokerErrorResponse:brokerResponseParams
+                                                                                 redirectUri:@"x-msauth-test://com.microsoft.testapp"];
+
+    MSIDLegacyBrokerResponseHandler *brokerResponseHandler = [[MSIDLegacyBrokerResponseHandler alloc] initWithOauthFactory:[MSIDAADV1Oauth2Factory new] tokenResponseValidator:[MSIDLegacyTokenResponseValidator new]];
+
+    NSError *error = nil;
+    MSIDTokenResult *result = [brokerResponseHandler handleBrokerResponseWithURL:brokerResponseURL sourceApplication:MSID_BROKER_APP_BUNDLE_ID error:&error];
+
+    XCTAssertNil(result);
+    XCTAssertNotNil(error);
+    if (!shouldCache)
+    {
+        XCTAssertEqual(error.code, MSIDErrorAgeAssuranceTargetMismatch);
+        XCTAssertEqualObjects(error.domain, MSIDOAuthErrorDomain);
+        XCTAssertEqual([MSIDTestCacheAccessorHelper getAllLegacyAccessTokens:self.legacyCacheAccessor].count, 0);
+        XCTAssertEqual([MSIDTestCacheAccessorHelper getAllLegacyRefreshTokens:self.legacyCacheAccessor].count, 0);
+        MSIDDefaultTokenCacheAccessor *defaultCache = self.cacheAccessor;
+        XCTAssertEqual([MSIDTestCacheAccessorHelper getAllDefaultAccessTokens:defaultCache].count, 0);
+        XCTAssertEqual([MSIDTestCacheAccessorHelper getAllDefaultRefreshTokens:defaultCache].count, 0);
+        XCTAssertEqual([MSIDTestCacheAccessorHelper getAllIdTokens:defaultCache].count, 0);
+        return;
+    }
+    XCTAssertEqual(error.code, 213);
+    XCTAssertEqualObjects(error.domain, @"MSIDErrorDomain");
+    XCTAssertEqualObjects(error.userInfo[MSIDOAuthErrorKey], @"unauthorized_client");
+    XCTAssertEqualObjects(error.userInfo[MSIDOAuthSubErrorKey], @"protection_policies_required");
+    XCTAssertEqualObjects(error.userInfo[MSIDErrorDescriptionKey], @"AADSTS53005: Application needs to enforce intune protection policies");
+    XCTAssertEqualObjects(error.userInfo[MSIDCorrelationIdKey], correlationId);
+    XCTAssertEqualObjects(error.userInfo[MSIDBrokerVersionKey], @"1.0.0");
+    XCTAssertEqualObjects(error.userInfo[MSIDUserDisplayableIdkey], @"user@contoso.com");
+
+    NSArray *accessTokens = [MSIDTestCacheAccessorHelper getAllLegacyAccessTokens:self.legacyCacheAccessor];
+    XCTAssertEqual([accessTokens count], 1);
+
+    MSIDLegacyAccessToken *accessToken = accessTokens[0];
+    XCTAssertEqualObjects(accessToken.accessToken, @"intune-mam-accesstoken");
+    XCTAssertEqualObjects(accessToken.idToken, idToken);
+    XCTAssertEqualObjects(accessToken.environment, @"login.microsoftonline.de");
+    XCTAssertEqualObjects(accessToken.realm, @"common");
+
+    NSArray *refreshTokens = [MSIDTestCacheAccessorHelper getAllLegacyRefreshTokens:self.legacyCacheAccessor];
+    XCTAssertEqual([refreshTokens count], 1);
+
+    MSIDLegacyRefreshToken *refreshToken = refreshTokens[0];
+    XCTAssertEqualObjects(refreshToken.refreshToken, @"intune-mam-refreshtoken");
+    XCTAssertEqualObjects(refreshToken.idToken, idToken);
+    XCTAssertEqualObjects(refreshToken.environment, @"login.microsoftonline.de");
+    XCTAssertEqualObjects(refreshToken.realm, @"common");
+}
+
+@end
 
 @interface MSIDDefaultBrokerResponseHandlerTests : XCTestCase
 
@@ -1476,8 +1801,24 @@
     MSIDTokenResult *result = [brokerResponseHandler handleBrokerResponseWithURL:brokerResponseURL sourceApplication:MSID_BROKER_APP_BUNDLE_ID error:&error];
     XCTAssertNotNil(error);
     XCTAssertNil(result);
-    NSString *authMismatchErrorDescription = @"Please update Microsoft Authenticator to the latest version. Pop tokens are not supported with this broker version.";
-    XCTAssertNotEqual(error.userInfo[MSIDErrorDescriptionKey], authMismatchErrorDescription);
+    XCTAssertEqualObjects(error.domain, @"MSALErrorDomain");
+    XCTAssertEqual(error.code, -50004);
+    XCTAssertEqualObjects(error.userInfo[MSIDErrorDescriptionKey], @"AADSTS53005: Application needs to enforce Intune protection policies");
+
+    MSIDTokenResult *additionalResult = error.userInfo[MSIDInvalidTokenResultKey];
+    XCTAssertNotNil(additionalResult);
+    XCTAssertEqualObjects(additionalResult.tokenResponse.tokenType, @"Bearer");
+    XCTAssertEqualObjects(additionalResult.accessToken.accessToken, @"access token");
+    XCTAssertEqualObjects(additionalResult.refreshToken.refreshToken, @"refreshtoken");
+    NSArray *accessTokens = [MSIDTestCacheAccessorHelper getAllDefaultAccessTokens:self.cacheAccessor];
+    XCTAssertEqual(accessTokens.count, 1);
+    MSIDAccessToken *cachedAccessToken = accessTokens.firstObject;
+    XCTAssertEqualObjects(cachedAccessToken.accessToken, additionalResult.accessToken.accessToken);
+    XCTAssertEqual([MSIDTestCacheAccessorHelper getAllDefaultRefreshTokens:self.cacheAccessor].count, 2);
+    NSArray *idTokens = [MSIDTestCacheAccessorHelper getAllIdTokens:self.cacheAccessor];
+    XCTAssertEqual(idTokens.count, 1);
+    MSIDIdToken *cachedIdToken = idTokens.firstObject;
+    XCTAssertEqualObjects(cachedIdToken.rawIdToken, additionalResult.rawIdToken);
 }
 
 
@@ -1485,16 +1826,7 @@
 
 - (void)saveResumeStateWithAuthority:(NSString *)authority
 {
-    NSDictionary *resumeState = @{@"authority" : authority,
-                                  @"scope" : @"myscope1 myscope2",
-                                  @"keychain_group" : @"com.microsoft.adalcache",
-                                  @"redirect_uri" : @"x-msauth-test://com.microsoft.testapp",
-                                  @"broker_nonce" : @"nonce",
-                                  @"instance_aware" : @"NO",
-                                  @"provided_authority_url" : authority,
-                                  };
-    
-    [[NSUserDefaults standardUserDefaults] setObject:resumeState forKey:MSID_BROKER_RESUME_DICTIONARY_KEY];
+    [MSIDTestBrokerResponseHelper saveResumeStateWithAuthority:authority legacy:NO];
 }
 
 - (void)saveResumeStateWithauthScheme:(NSString *)authScheme
@@ -1537,7 +1869,10 @@
         @"authority" : @"https://login.microsoftonline.com/common",
         @"scope" : @"myscope",
         @"client_id" : @"my_client_id",
-        @"id_token" : @"token_string",
+        @"id_token" : [MSIDTestIdTokenUtil idTokenWithName:@"Test user"
+                                      preferredUsername:@"user@contoso.com"
+                                                    oid:@"1"
+                                               tenantId:@"1234-5678-90abcdefg"],
         @"client_info" : rawClientInfo,
         @"home_account_id" : @"1.1234-5678-90abcdefg",
         @"access_token" : @"i-am-a-access-token",
@@ -1565,7 +1900,10 @@
         @"authority" : @"https://login.microsoftonline.com/common",
         @"scope" : @"myscope",
         @"client_id" : @"my_client_id",
-        @"id_token" : @"token_string",
+        @"id_token" : [MSIDTestIdTokenUtil idTokenWithName:@"Test user"
+                                      preferredUsername:@"user@contoso.com"
+                                                    oid:@"1"
+                                               tenantId:@"1234-5678-90abcdefg"],
         @"client_info" : rawClientInfo,
         @"home_account_id" : @"1.1234-5678-90abcdefg",
         @"access_token" : @"i-am-a-access-token",
@@ -1607,10 +1945,32 @@
 
 - (NSURL *)createFailureResponseFromBrokerWithAdditionalToken
 {
+    NSString *idToken = [MSIDTestIdTokenUtil idTokenWithName:@"Test user"
+                                        preferredUsername:@"user@contoso.com"
+                                                      oid:nil
+                                                 tenantId:@"f645ad92-e38d-4d1a-b510-d1b09a74a8ca"];
+    NSDictionary *additionalTokens = @{
+        @"client_info": @"eyJ1aWQiOiI1ODY4YWUzYS0wY2IwLTQwODUtYmI1ZC1mYzc3YzAwN2Q2ODQiLCJ1dGlkIjoiZjY0NWFkOTItZTM4ZC00ZDFhLWI1MTAtZDFiMDlhNzRhOGNhIn0",
+        @"authority": @"https://login.microsoftonline.com/f645ad92-e38d-4d1a-b510-d1b09a74a8ca",
+        @"token_type": @"Bearer",
+        @"x-broker-app-ver": @"1.0",
+        @"refresh_token": @"refreshtoken",
+        @"scope": @"https://msmamservice.api.application/user_impersonation https://msmamservice.api.application/.default",
+        @"ext_expires_on": @"1594853027",
+        @"foci": @"1",
+        @"application_token": @"app token",
+        @"expires_on": @"1594853027",
+        @"success": @YES,
+        @"correlation_id": @"0D74889A-AAC4-4D0C-9956-797E47AFACFB",
+        @"client_id": @"27922004-5251-4030-b22d-91ecd9a37ea4",
+        @"id_token": idToken,
+        @"vt": @"YES",
+        @"access_token": @"access token"
+    };
     NSDictionary *brokerResponseParams =
     @{
             
-        @"additional_tokens" :@"{\"client_info\":\"eyJ1aWQiOiI1ODY4YWUzYS0wY2IwLTQwODUtYmI1ZC1mYzc3YzAwN2Q2ODQiLCJ1dGlkIjoiZjY0NWFkOTItZTM4ZC00ZDFhLWI1MTAtZDFiMDlhNzRhOGNhIn0\",\"authority\":\"https://login.microsoftonline.com/f645ad92-e38d-4d1a-b510-d1b09a74a8ca\",\"token_type\":\"Bearer\",\"x-broker-app-ver\":\"1.0\",\"refresh_token\":\"refreshtoken\",\"scope\":\"https://msmamservice.api.application/user_impersonation https://msmamservice.api.application/.default\",\"ext_expires_on\":\"1594853027\",\"foci\":\"1\",\"application_token\":\"app token\",\"expires_on\":\"1594853027\",\"success\":true,\"correlation_id\":\"0D74889A-AAC4-4D0C-9956-797E47AFACFB\",\"client_id\":\"27922004-5251-4030-b22d-91ecd9a37ea4\",\"id_token\":\"idtoken\",\"vt\":\"YES\",\"access_token\":\"access token\"}",
+        @"additional_tokens": [additionalTokens msidJSONSerializeWithContext:nil],
         @"broker_error_code" : @"-50004",
         @"broker_error_domain" : @"MSALErrorDomain",
         @"broker_nonce" : @"nonce",

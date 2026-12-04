@@ -28,6 +28,26 @@
 
 @implementation MSIDTestBrokerResponseHelper
 
++ (void)saveResumeStateWithAuthority:(NSString *)authority legacy:(BOOL)legacy
+{
+    NSMutableDictionary *resumeState = [@{@"authority": authority,
+                                          @"keychain_group": @"com.microsoft.adalcache",
+                                          @"redirect_uri": @"x-msauth-test://com.microsoft.testapp",
+                                          @"broker_nonce": @"nonce"} mutableCopy];
+    if (legacy)
+    {
+        resumeState[@"resource"] = @"https://graph.windows.net";
+        resumeState[@"sdk_name"] = @"adal-objc";
+    }
+    else
+    {
+        resumeState[@"scope"] = @"myscope1 myscope2";
+        resumeState[@"instance_aware"] = @"NO";
+        resumeState[@"provided_authority_url"] = authority;
+    }
+    [[NSUserDefaults standardUserDefaults] setObject:resumeState forKey:MSID_BROKER_RESUME_DICTIONARY_KEY];
+}
+
 + (NSURL *)createLegacyBrokerResponse:(NSDictionary *)parameters
                           redirectUri:(NSString *)redirectUri
                         encryptionKey:(NSData *)encryptionKey

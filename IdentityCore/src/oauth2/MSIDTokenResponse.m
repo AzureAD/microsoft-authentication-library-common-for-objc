@@ -29,6 +29,7 @@
 #import "MSIDTokenResponse+Internal.h"
 #import "MSIDProviderType.h"
 #import "MSIDConstants.h"
+#import "MSIDClaimsRequest.h"
 
 @implementation MSIDTokenResponse
 
@@ -157,6 +158,14 @@
             return nil;
         }
         
+        id suppliedIdToken = json[MSID_OAUTH2_ID_TOKEN];
+        if (suppliedIdToken && [NSString msidIsStringNilOrBlank:suppliedIdToken])
+        {
+            // Reject malformed supplied values before normalization can turn them into absence.
+            [MSIDClaimsRequest validateAgeAssuranceIdToken:suppliedIdToken expectedTargets:nil correlationId:nil error:error];
+            return nil;
+        }
+
         _accessToken = [json msidStringObjectForKey:MSID_OAUTH2_ACCESS_TOKEN];
         _refreshToken = [json msidStringObjectForKey:MSID_OAUTH2_REFRESH_TOKEN];
         _expiresIn = [json msidIntegerObjectForKey:MSID_OAUTH2_EXPIRES_IN];

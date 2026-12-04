@@ -46,6 +46,33 @@
 
 @implementation MSIDTokenResponseTests
 
+- (void)testInitWithJSONDictionary_whenIdTokenIsBlankOrWrongType_shouldRejectBeforeNormalization
+{
+    for (id rawIdToken in @[@"", @" \t\n", @42, @YES, NSNull.null, @[], @{}])
+    {
+        NSError *error = nil;
+        MSIDTestTokenResponseStub *response = [[MSIDTestTokenResponseStub alloc] initWithJSONDictionary:@{@"id_token": rawIdToken} error:&error];
+        XCTAssertNil(response);
+        XCTAssertEqual(error.code, MSIDErrorAgeAssuranceTargetMismatch);
+        XCTAssertEqualObjects(error.domain, MSIDOAuthErrorDomain);
+    }
+}
+
+- (void)testIdToken_whenReplacedOrCleared_shouldSerializeCurrentValue
+{
+    MSIDTestTokenResponseStub *response = [[MSIDTestTokenResponseStub alloc] initWithJSONDictionary:@{} error:nil];
+    XCTAssertNotNil(response);
+    XCTAssertNil(response.idToken);
+    XCTAssertNil(response.jsonDictionary[@"id_token"]);
+    NSString *idToken = [MSIDTestIdTokenUtil defaultV2IdToken];
+    response.idToken = idToken;
+    XCTAssertEqualObjects(response.idToken, idToken);
+    XCTAssertEqualObjects(response.jsonDictionary[@"id_token"], idToken);
+    response.idToken = nil;
+    XCTAssertNil(response.idToken);
+    XCTAssertNil(response.jsonDictionary[@"id_token"]);
+}
+
 - (void)testExpiresIn_whenStringExpiresIn_shouldReturnValue
 {
     NSDictionary *jsonInput = @{@"access_token": @"at",

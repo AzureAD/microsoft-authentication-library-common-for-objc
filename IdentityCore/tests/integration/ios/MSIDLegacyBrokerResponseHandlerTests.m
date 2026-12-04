@@ -513,82 +513,6 @@
     XCTAssertEqualObjects(error.userInfo[MSIDUserDisplayableIdkey], @"user@contoso.com");
 }
 
-- (void)testHandleBrokerResponse_whenBrokerIntuneErrorResponse_withAdditionalToken_shouldReturnNilResultAndError_andCacheMAMToken
-{
-    [self saveResumeStateWithAuthority:@"https://login.microsoftonline.com/common"];
-
-    NSString *correlationId = [[NSUUID UUID] UUIDString];
-
-    NSString *expiresOnString = [NSString stringWithFormat:@"%ld", (long)[[NSDate dateWithTimeIntervalSinceNow:3600] timeIntervalSince1970]];
-
-    NSString *idToken = [MSIDTestIdTokenUtil idTokenWithName:@"Contoso" upn:@"user@contoso.com" oid:nil tenantId:@"contoso.com-guid"];
-
-    NSDictionary *intuneMAMTokenDictionary = @{@"authority":@"https://login.microsoftonline.de/common",
-                                               @"client_id": @"my_client_id",
-                                               @"resource": @"intune_resource",
-                                               @"user_id": @"user@contoso.com",
-                                               @"correlation_id": correlationId,
-                                               @"access_token": @"intune-mam-accesstoken",
-                                               @"refresh_token": @"intune-mam-refreshtoken",
-                                               @"expires_on": expiresOnString,
-                                               @"id_token": idToken,
-                                               @"x-broker-app-ver": @"1.0.0",
-                                               @"vt": @"YES"
-                                               };
-
-    NSDictionary *encryptedIntuneMAMToken = [MSIDTestBrokerResponseHelper createLegacyBrokerResponseDictionary:intuneMAMTokenDictionary encryptionKey:[NSData msidDataFromBase64UrlEncodedString:@"BU-bLN3zTfHmyhJ325A8dJJ1tzrnKMHEfsTlStdMo0U"]];
-
-    NSDictionary *brokerResponseParams =
-    @{
-      @"correlation_id": correlationId,
-      @"x-broker-app-ver": @"1.0.0",
-      @"error_code" : @"213", // AD_ERROR_SERVER_PROTECTION_POLICY_REQUIRED
-      @"error_description" : @"AADSTS53005: Application needs to enforce intune protection policies",
-      @"protocol_code" : @"unauthorized_client",
-      @"suberror" : @"protection_policies_required",
-      @"intune_mam_token": encryptedIntuneMAMToken[@"response"],
-      @"intune_mam_token_hash": encryptedIntuneMAMToken[@"hash"],
-      @"broker_nonce" : @"nonce"
-      };
-
-    NSURL *brokerResponseURL = [MSIDTestBrokerResponseHelper createLegacyBrokerErrorResponse:brokerResponseParams
-                                                                                 redirectUri:@"x-msauth-test://com.microsoft.testapp"];
-
-    MSIDLegacyBrokerResponseHandler *brokerResponseHandler = [[MSIDLegacyBrokerResponseHandler alloc] initWithOauthFactory:[MSIDAADV1Oauth2Factory new] tokenResponseValidator:[MSIDLegacyTokenResponseValidator new]];
-
-    NSError *error = nil;
-    MSIDTokenResult *result = [brokerResponseHandler handleBrokerResponseWithURL:brokerResponseURL sourceApplication:MSID_BROKER_APP_BUNDLE_ID error:&error];
-
-    XCTAssertNil(result);
-    XCTAssertNotNil(error);
-    XCTAssertEqual(error.code, 213);
-    XCTAssertEqualObjects(error.domain, @"MSIDErrorDomain");
-    XCTAssertEqualObjects(error.userInfo[MSIDOAuthErrorKey], @"unauthorized_client");
-    XCTAssertEqualObjects(error.userInfo[MSIDOAuthSubErrorKey], @"protection_policies_required");
-    XCTAssertEqualObjects(error.userInfo[MSIDErrorDescriptionKey], @"AADSTS53005: Application needs to enforce intune protection policies");
-    XCTAssertEqualObjects(error.userInfo[MSIDCorrelationIdKey], correlationId);
-    XCTAssertEqualObjects(error.userInfo[MSIDBrokerVersionKey], @"1.0.0");
-    XCTAssertEqualObjects(error.userInfo[MSIDUserDisplayableIdkey], @"user@contoso.com");
-
-    NSArray *accessTokens = [MSIDTestCacheAccessorHelper getAllLegacyAccessTokens:self.cacheAccessor];
-    XCTAssertEqual([accessTokens count], 1);
-
-    MSIDLegacyAccessToken *accessToken = accessTokens[0];
-    XCTAssertEqualObjects(accessToken.accessToken, @"intune-mam-accesstoken");
-    XCTAssertEqualObjects(accessToken.idToken, idToken);
-    XCTAssertEqualObjects(accessToken.environment, @"login.microsoftonline.de");
-    XCTAssertEqualObjects(accessToken.realm, @"common");
-
-    NSArray *refreshTokens = [MSIDTestCacheAccessorHelper getAllLegacyRefreshTokens:self.cacheAccessor];
-    XCTAssertEqual([refreshTokens count], 1);
-
-    MSIDLegacyRefreshToken *refreshToken = refreshTokens[0];
-    XCTAssertEqualObjects(refreshToken.refreshToken, @"intune-mam-refreshtoken");
-    XCTAssertEqualObjects(refreshToken.idToken, idToken);
-    XCTAssertEqualObjects(refreshToken.environment, @"login.microsoftonline.de");
-    XCTAssertEqualObjects(refreshToken.realm, @"common");
-}
-
 - (void)testHandleBrokerResponse_whenBrokerErrorResponseWithHttpHeaders_shouldReturnNilResultAndErrorWithHeaders
 {
     [self saveResumeStateWithAuthority:@"https://login.microsoftonline.com/common"];
@@ -767,15 +691,7 @@
 
 - (void)saveResumeStateWithAuthority:(NSString *)authority
 {
-    NSDictionary *resumeState = @{@"authority": authority,
-                                  @"resource": @"https://graph.windows.net",
-                                  @"keychain_group": @"com.microsoft.adalcache",
-                                  @"redirect_uri": @"x-msauth-test://com.microsoft.testapp",
-                                  @"sdk_name": @"adal-objc",
-                                  @"broker_nonce" : @"nonce"
-                                  };
-
-    [[NSUserDefaults standardUserDefaults] setObject:resumeState forKey:MSID_BROKER_RESUME_DICTIONARY_KEY];
+    [MSIDTestBrokerResponseHelper saveResumeStateWithAuthority:authority legacy:YES];
 }
 
 #pragma mark - Broker nonce enforcement flight
