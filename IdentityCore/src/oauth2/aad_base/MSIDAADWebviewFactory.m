@@ -43,6 +43,9 @@
 #import "MSIDSwitchBrowserResumeResponse.h"
 #import "MSIDFlightManager.h"
 #import "MSIDAccountIdentifier.h"
+#if TARGET_OS_OSX
+#import "MSIDCertAuthHandler.h"
+#endif
 
 #if !EXCLUDE_FROM_MSALCPP
 #import "MSIDJITTroubleshootingResponse.h"
@@ -116,7 +119,16 @@
         
 #if TARGET_OS_IPHONE || TARGET_OS_OSX
     NSString *tenantId = parameters.accountIdentifier.utid;
-    if ([self isDUNASupportedForTenantId:tenantId])
+    BOOL isDUNASupported = [self isDUNASupportedForTenantId:tenantId];
+#if TARGET_OS_OSX
+    if ([MSIDCertAuthDiagnostics isEnabled])
+    {
+        MSID_LOG_WITH_CTX(MSIDLogLevelInfo, parameters,
+                          @"CBA diagnostics duna_state switch_browser_support_advertised=%@",
+                          isDUNASupported ? @"YES" : @"NO");
+    }
+#endif
+    if (isDUNASupported)
     {
         // Let server know that we support new cba flow
         result[MSID_BROWSER_RESPONSE_SWITCH_BROWSER] = @"1";
@@ -260,7 +272,29 @@
                                                                                           context:context
                                                                                             error:nil];
     if (browserResponse) return browserResponse;
-        
+
+    NSString *switchBrowserOperation = [MSIDSwitchBrowserResponse.class operation];
+    NSString *switchBrowserResumeOperation = [MSIDSwitchBrowserResumeResponse.class operation];
+#if TARGET_OS_OSX
+    if ([MSIDCertAuthDiagnostics isEnabled])
+    {
+        NSString *operation = nil;
+        if ([MSIDSwitchBrowserResponse isDUNAActionUrl:url operation:switchBrowserOperation])
+        {
+            operation = switchBrowserOperation;
+        }
+        else if ([MSIDSwitchBrowserResponse isDUNAActionUrl:url operation:switchBrowserResumeOperation])
+        {
+            operation = switchBrowserResumeOperation;
+        }
+        if (operation)
+        {
+            MSID_LOG_WITH_CTX(MSIDLogLevelInfo, context,
+                              @"CBA diagnostics duna_state switch_browser_response_received=YES operation=%@", operation);
+        }
+    }
+#endif
+
     if ([self isDUNASupportedForTenantId:nil])
     {
         // Only surface initializer errors for URLs that are actually switch-browser action URLs.
@@ -273,7 +307,7 @@
         //      through and could be accepted as an ordinary authorization-code response.
         NSError *switchBrowserError = nil;
 
-        if ([MSIDSwitchBrowserResponse isDUNAActionUrl:url operation:[MSIDSwitchBrowserResponse.class operation]])
+        if ([MSIDSwitchBrowserResponse isDUNAActionUrl:url operation:switchBrowserOperation])
         {
             MSIDSwitchBrowserResponse *switchBrowserResponse = [[MSIDSwitchBrowserResponse alloc] initWithURL:url
                                                                                                   redirectUri:endRedirectUri
@@ -289,7 +323,7 @@
             }
         }
 
-        if ([MSIDSwitchBrowserResponse isDUNAActionUrl:url operation:[MSIDSwitchBrowserResumeResponse.class operation]])
+        if ([MSIDSwitchBrowserResponse isDUNAActionUrl:url operation:switchBrowserResumeOperation])
         {
             MSIDSwitchBrowserResumeResponse *switchBrowserResumeResponse = [[MSIDSwitchBrowserResumeResponse alloc] initWithURL:url
                                                                                                                     redirectUri:endRedirectUri
