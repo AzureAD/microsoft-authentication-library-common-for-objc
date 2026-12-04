@@ -308,6 +308,7 @@ static BOOL gPromptInvoked = NO;
     // behavior is covered explicitly in its own tests.
     self.flightProvider = [MSIDFlightManagerMockProvider new];
     self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_DISABLE_PREFERRED_IDENTITY_CBA: @NO,
+                                                MSID_FLIGHT_ENABLE_CBA_DIAGNOSTICS: @NO,
                                                 MSID_FLIGHT_ENABLE_CBA_ORIGIN_FIX: @YES};
     MSIDFlightManager.sharedInstance.flightProvider = self.flightProvider;
 
@@ -517,6 +518,140 @@ static BOOL gPromptInvoked = NO;
                    @"Preferred-identity lookup must be skipped when persistence is disabled");
     XCTAssertTrue(MSIDFakeCertAuthIdentityProvider.promptInvoked);
     XCTAssertEqual(disposition, NSURLSessionAuthChallengeRejectProtectionSpace);
+}
+
+#pragma mark - CBA diagnostics
+
+- (void)testDiagnosticHash_whenDataIsProvided_shouldReturnFullSHA256
+{
+    NSData *data = [@"issuer-a" dataUsingEncoding:NSUTF8StringEncoding];
+
+    NSString *hash = [MSIDCertAuthDiagnostics sha256HashForData:data];
+
+    XCTAssertEqualObjects(hash,
+                          @"2ffef2582d74f7a2edf17ef8319ac849469c8943772c906cce7b78276b7a8dcf");
+}
+
+- (void)testDiagnosticDistinguishedNames_shouldHashEveryValueAndMatchOnlyEquivalentData
+{
+    NSData *issuerA = [@"issuer-a" dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *issuerB = [@"issuer-b" dataUsingEncoding:NSUTF8StringEncoding];
+
+    NSArray<NSString *> *hashes =
+        [MSIDCertAuthDiagnostics hashesForDistinguishedNames:@[issuerA, issuerB]];
+
+    XCTAssertEqualObjects(hashes, (@[
+                                    @"2ffef2582d74f7a2edf17ef8319ac849469c8943772c906cce7b78276b7a8dcf",
+                                    @"7cf2dd7318cfd1769dd957b614df205649d7acd307550cc8dc6372934c99d284"
+                                    ]));
+    BOOL matchingName =
+        [MSIDCertAuthDiagnostics matchesAcceptableDistinguishedNames:@[issuerA]
+                                           identityDistinguishedNames:@[issuerB, issuerA]];
+    BOOL mismatchingName =
+        [MSIDCertAuthDiagnostics matchesAcceptableDistinguishedNames:@[issuerA]
+                                           identityDistinguishedNames:@[issuerB]];
+    XCTAssertTrue(matchingName);
+    XCTAssertFalse(mismatchingName);
+}
+
+- (void)testDiagnosticStageSummary_shouldIncludeStatusCountsAndNoInputValues
+{
+    NSString *summary = [MSIDCertAuthDiagnostics stageSummaryForStage:@"unfiltered"
+                                                                status:errSecItemNotFound
+                                                         identityCount:3
+                                                              pivCount:1];
+
+    XCTAssertEqualObjects(summary,
+                          @"stage=unfiltered status=-25300 identity_count=3 piv_count=1");
+}
+
+- (void)testDiagnosticStageClassification_whenPIVAbsentFromUnfiltered_shouldReportAbsent
+{
+    NSString *classification =
+        [MSIDCertAuthDiagnostics stageClassificationForUnfilteredStatus:errSecItemNotFound
+                                                       unfilteredPIVCount:0
+                                                      currentValidStatus:errSecItemNotFound
+                                                   currentValidPIVCount:0
+                                                     issuerFilterStatus:errSecItemNotFound
+                                                 issuerFilteredPIVCount:0];
+
+    XCTAssertEqualObjects(classification, @"piv_absent_unfiltered");
+}
+
+- (void)testDiagnosticStageClassification_whenPIVRemovedByValidity_shouldReportValidity
+{
+    NSString *classification =
+        [MSIDCertAuthDiagnostics stageClassificationForUnfilteredStatus:errSecSuccess
+                                                       unfilteredPIVCount:1
+                                                      currentValidStatus:errSecItemNotFound
+                                                   currentValidPIVCount:0
+                                                     issuerFilterStatus:errSecItemNotFound
+                                                 issuerFilteredPIVCount:0];
+
+    XCTAssertEqualObjects(classification, @"piv_filtered_by_validity");
+}
+
+- (void)testDiagnosticStageClassification_whenPIVRemovedByIssuers_shouldReportIssuerFilter
+{
+    NSString *classification =
+        [MSIDCertAuthDiagnostics stageClassificationForUnfilteredStatus:errSecSuccess
+                                                       unfilteredPIVCount:1
+                                                      currentValidStatus:errSecSuccess
+                                                   currentValidPIVCount:1
+                                                     issuerFilterStatus:errSecItemNotFound
+                                                 issuerFilteredPIVCount:0];
+
+    XCTAssertEqualObjects(classification, @"piv_filtered_by_issuer");
+}
+
+- (void)testDiagnosticStageClassification_whenPIVPassedIssuerFilter_shouldReportPickerInput
+{
+    NSString *classification =
+        [MSIDCertAuthDiagnostics stageClassificationForUnfilteredStatus:errSecSuccess
+                                                       unfilteredPIVCount:1
+                                                      currentValidStatus:errSecSuccess
+                                                   currentValidPIVCount:1
+                                                     issuerFilterStatus:errSecSuccess
+                                                 issuerFilteredPIVCount:1];
+
+    XCTAssertEqualObjects(classification, @"piv_passed_to_picker");
+}
+
+- (void)testDiagnosticPickerSummary_whenSelectionOccurs_shouldUseHashesAndOutcomeOnly
+{
+    NSString *summary =
+        [MSIDCertAuthDiagnostics pickerOutcomeSummaryForFilteredResultCount:2
+                                                                   pivCount:1
+                                                        passedFingerprints:@[@"certificate-hash"]
+                                                       passedTokenIDHashes:@[@"token-hash"]
+                                                                   outcome:@"selected"
+                                                        selectedFingerprint:@"selected-hash"];
+
+    XCTAssertTrue([summary containsString:@"filtered_result_count=2"]);
+    XCTAssertTrue([summary containsString:@"piv_count=1"]);
+    XCTAssertTrue([summary containsString:@"certificate-hash"]);
+    XCTAssertTrue([summary containsString:@"token-hash"]);
+    XCTAssertTrue([summary containsString:@"outcome=selected"]);
+    XCTAssertTrue([summary containsString:@"selected_fingerprint=selected-hash"]);
+}
+
+- (void)testHandleChallenge_whenDiagnosticsEnabledAndUserCancels_shouldPreserveCancellation
+{
+    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_DISABLE_PREFERRED_IDENTITY_CBA: @NO,
+                                                MSID_FLIGHT_ENABLE_CBA_DIAGNOSTICS: @YES,
+                                                MSID_FLIGHT_ENABLE_CBA_ORIGIN_FIX: @YES};
+    MSIDFakeCertAuthIdentityProvider.promptIdentity = NULL;
+
+    NSURLSessionAuthChallengeDisposition disposition;
+    NSURLCredential *credential = nil;
+    [self runChallengeWithHost:@"login.microsoftonline.com"
+                    disposition:&disposition
+                     credential:&credential];
+
+    XCTAssertTrue(MSIDFakeCertAuthIdentityProvider.promptInvoked);
+    XCTAssertEqual(disposition, NSURLSessionAuthChallengeRejectProtectionSpace);
+    XCTAssertNil(credential);
+    XCTAssertEqual(MSIDFakeCertAuthIdentityProvider.setPreferredHosts.count, 0u);
 }
 
 #pragma mark - MSID_FLIGHT_ENABLE_CBA_ORIGIN_FIX
