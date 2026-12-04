@@ -501,7 +501,7 @@
 
 #pragma mark - Request
 
-- (void)testRefreshTokenRequestPreservesOpaqueClaimPropertiesWithCapabilities
+- (void)testRefreshTokenRequest_whenCapabilitiesAreAdded_shouldPreserveOpaqueClaimProperties
 {
     NSDictionary *json = @{@"access_token": @{@"xms_cc": @{@"additionalProperties": @[NSNull.null, @{@"property-one": NSNull.null}]}}};
     MSIDClaimsRequest *claims = [[MSIDClaimsRequest alloc] initWithJSONDictionary:json error:nil];

@@ -27,12 +27,45 @@
 #import <Foundation/Foundation.h>
 #import <AuthenticationServices/AuthenticationServices.h>
 #import "MSIDSSOExtensionRequestDelegate.h"
+#import "MSIDSSOExtensionTokenRequestDelegate.h"
+#import "MSIDSSOExtensionRequestDelegate+Internal.h"
+#import "MSIDTestSwizzle.h"
 
 @interface MSIDSSOExtensionRequestDelegateTests : XCTestCase
 
 @end
 
 @implementation MSIDSSOExtensionRequestDelegateTests
+
+- (void)testAuthorizationController_whenReceiptValidationFails_shouldPreserveTerminalMismatch
+{
+    NSError *receiptError = MSIDCreateError(MSIDOAuthErrorDomain, MSIDErrorAgeAssuranceTargetMismatch,
+                                            @"Receipt mismatch", nil, nil, nil, nil, nil, NO);
+    [MSIDTestSwizzle instanceMethod:@selector(ssoCredentialFromCredential:error:)
+                              class:MSIDSSOExtensionRequestDelegate.class
+                              block:^ASAuthorizationSingleSignOnCredential *(__unused id receiver, __unused id credential, NSError **error)
+    {
+        *error = receiptError;
+        return nil;
+    }];
+    @try
+    {
+        MSIDSSOExtensionTokenRequestDelegate *delegate = [MSIDSSOExtensionTokenRequestDelegate new];
+        __block NSUInteger completions = 0;
+        delegate.completionBlock = ^(id response, NSError *error)
+        {
+            completions++;
+            XCTAssertNil(response);
+            XCTAssertEqualObjects(error, receiptError);
+        };
+        [delegate authorizationController:nil didCompleteWithAuthorization:nil];
+        XCTAssertEqual(completions, 1);
+    }
+    @finally
+    {
+        [MSIDTestSwizzle reset];
+    }
+}
 
 - (void)testAuthorizationControllerDidCompleteWithError_whenErrorIsSSOCancelled_shouldReturnUserCancelError
 {

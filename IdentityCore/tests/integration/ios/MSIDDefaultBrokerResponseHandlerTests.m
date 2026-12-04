@@ -50,27 +50,101 @@
 #import "MSIDOnboardingBlobFieldKeys.h"
 #import "MSIDFlightManager.h"
 #import "MSIDFlightManagerMockProvider.h"
+#import "MSIDTestCacheDataSource.h"
+#import "MSIDTestSwizzle.h"
+#import "MSIDBrokerResponseHandler+Internal.h"
+#import "MSIDLegacyBrokerResponseHandler.h"
+#import "MSIDAADV1Oauth2Factory.h"
+#import "MSIDLegacyTokenResponseValidator.h"
+#import "MSIDLegacyAccessToken.h"
+#import "MSIDLegacyRefreshToken.h"
 
-@interface MSIDDefaultBrokerResponseHandlerTests : XCTestCase
+@interface MSIDAgeAssuranceBrokerReceiptTests : XCTestCase
 
 @property (nonatomic) MSIDDefaultTokenCacheAccessor *cacheAccessor;
+@property (nonatomic) MSIDLegacyTokenCacheAccessor *legacyCacheAccessor;
 @property (nonatomic) MSIDAccountMetadataCacheAccessor *accountMetadataCache;
 
 @end
 
-@implementation MSIDDefaultBrokerResponseHandlerTests
+@implementation MSIDAgeAssuranceBrokerReceiptTests
 
-- (void)testAgeAssuranceURLBrokerUsesResumeTargetsBeforeCaching
+- (void)setUp
+{
+    [super setUp];
+    MSIDTestCacheDataSource *dataSource = [MSIDTestCacheDataSource new];
+    MSIDLegacyTokenCacheAccessor *legacyAccessor = [[MSIDLegacyTokenCacheAccessor alloc] initWithDataSource:dataSource otherCacheAccessors:nil];
+    self.cacheAccessor = [[MSIDDefaultTokenCacheAccessor alloc] initWithDataSource:dataSource otherCacheAccessors:@[legacyAccessor]];
+    MSIDDefaultTokenCacheAccessor *defaultAccessor = [[MSIDDefaultTokenCacheAccessor alloc] initWithDataSource:dataSource otherCacheAccessors:nil];
+    self.legacyCacheAccessor = [[MSIDLegacyTokenCacheAccessor alloc] initWithDataSource:dataSource otherCacheAccessors:@[defaultAccessor]];
+    self.accountMetadataCache = [[MSIDAccountMetadataCacheAccessor alloc] initWithDataSource:dataSource];
+
+    [MSIDTestSwizzle instanceMethod:@selector(brokerKeyWithKeychainGroup:error:) class:MSIDBrokerResponseHandler.class
+                              block:^NSData *(__unused id handler, __unused NSString *group, __unused NSError **error)
+    {
+        return [NSData msidDataFromBase64UrlEncodedString:@"BU-bLN3zTfHmyhJ325A8dJJ1tzrnKMHEfsTlStdMo0U"];
+    }];
+    [MSIDTestSwizzle instanceMethod:@selector(cacheAccessorWithKeychainGroup:error:) class:MSIDDefaultBrokerResponseHandler.class
+                              block:^id(__unused id handler, __unused NSString *group, __unused NSError **error)
+    {
+        return self.cacheAccessor;
+    }];
+    [MSIDTestSwizzle instanceMethod:@selector(cacheAccessorWithKeychainGroup:error:) class:MSIDLegacyBrokerResponseHandler.class
+                              block:^id(__unused id handler, __unused NSString *group, __unused NSError **error)
+    {
+        return self.legacyCacheAccessor;
+    }];
+    [MSIDTestSwizzle instanceMethod:@selector(accountMetadataCacheWithKeychainGroup:error:) class:MSIDDefaultBrokerResponseHandler.class
+                              block:^id(__unused id handler, __unused NSString *group, __unused NSError **error)
+    {
+        return self.accountMetadataCache;
+    }];
+
+    NSMutableDictionary *defaults = [NSMutableDictionary new];
+    [MSIDTestSwizzle instanceMethod:@selector(objectForKey:) class:NSUserDefaults.class
+                              block:^id(__unused id receiver, NSString *key)
+    {
+        return defaults[key];
+    }];
+    [MSIDTestSwizzle instanceMethod:@selector(setObject:forKey:) class:NSUserDefaults.class
+                              block:^(__unused id receiver, id value, NSString *key)
+    {
+        defaults[key] = value;
+    }];
+    [MSIDTestSwizzle instanceMethod:@selector(removeObjectForKey:) class:NSUserDefaults.class
+                              block:^(__unused id receiver, NSString *key)
+    {
+        [defaults removeObjectForKey:key];
+    }];
+}
+
+- (void)tearDown
+{
+    [MSIDTestSwizzle reset];
+    [super tearDown];
+}
+
+- (void)saveResumeStateWithAuthority:(NSString *)authority
+{
+    [MSIDTestBrokerResponseHelper saveResumeStateWithAuthority:authority legacy:NO];
+}
+
+- (void)saveLegacyResumeStateWithAuthority:(NSString *)authority
+{
+    [MSIDTestBrokerResponseHelper saveResumeStateWithAuthority:authority legacy:YES];
+}
+
+- (void)testHandleBrokerResponse_whenResumeTargetsExist_shouldValidateReceiptBeforeCaching
 {
     [self assertURLBrokerUsesResumeTargetsBeforeCaching:@[@"mc"] matchingReceipt:@"-MC"];
 }
 
-- (void)testAgeAssuranceURLBrokerWithoutResumeTargetsValidatesReceiptBeforeCaching
+- (void)testHandleBrokerResponse_whenResumeTargetsAreAbsent_shouldValidateReceiptBeforeCaching
 {
     [self assertURLBrokerUsesResumeTargetsBeforeCaching:nil matchingReceipt:@"-ALL"];
 }
 
-- (void)testAgeAssuranceURLBrokerWithEmptyResumeTargetsValidatesReceiptBeforeCaching
+- (void)testHandleBrokerResponse_whenResumeTargetsAreEmpty_shouldValidateReceiptBeforeCaching
 {
     [self assertURLBrokerUsesResumeTargetsBeforeCaching:@[] matchingReceipt:@"+all"];
 }
@@ -134,7 +208,7 @@
     }
 }
 
-- (void)testAgeAssuranceURLBrokerAdditionalMismatchIsTerminalBeforeEitherCacheWrite
+- (void)testHandleBrokerResponse_whenAdditionalReceiptMismatches_shouldRejectBeforeEitherCacheWrite
 {
     for (NSArray *targets in @[@[], @[@"mc"]])
     {
@@ -192,6 +266,124 @@
         }
     }
 }
+
+- (void)testHandleBrokerResponse_whenBrokerIntuneErrorResponse_withAdditionalToken_shouldReturnNilResultAndError_andCacheMAMToken
+{
+    [self assertIntuneMAMTokenWithReceipt:nil shouldCache:YES];
+}
+
+- (void)testHandleBrokerResponse_whenBrokerIntuneErrorResponse_withInvalidReceipt_shouldNotCacheMAMToken
+{
+    for (id receipt in @[@"+mc", @"mc", @"+all,-ALL", @"+all,+other", @42, NSNull.null])
+    {
+        [self assertIntuneMAMTokenWithReceipt:receipt shouldCache:NO];
+    }
+}
+
+- (void)testHandleBrokerResponse_whenBrokerIntuneErrorResponse_withDefaultReceipt_shouldCacheMAMToken
+{
+    [self assertIntuneMAMTokenWithReceipt:@"-ALL" shouldCache:YES];
+}
+
+- (void)assertIntuneMAMTokenWithReceipt:(id)receipt shouldCache:(BOOL)shouldCache
+{
+    [self saveLegacyResumeStateWithAuthority:@"https://login.microsoftonline.com/common"];
+
+    NSString *correlationId = [[NSUUID UUID] UUIDString];
+
+    NSString *expiresOnString = [NSString stringWithFormat:@"%ld", (long)[[NSDate dateWithTimeIntervalSinceNow:3600] timeIntervalSince1970]];
+
+    NSString *idToken = [MSIDTestIdTokenUtil idTokenWithName:@"Contoso" upn:@"user@contoso.com" tenantId:@"contoso.com-guid"
+                                        additionalClaims:receipt ? @{@"xms_agvt": receipt} : @{}];
+
+    NSDictionary *intuneMAMTokenDictionary = @{@"authority":@"https://login.microsoftonline.de/common",
+                                               @"client_id": @"my_client_id",
+                                               @"resource": @"intune_resource",
+                                               @"user_id": @"user@contoso.com",
+                                               @"correlation_id": correlationId,
+                                               @"access_token": @"intune-mam-accesstoken",
+                                               @"refresh_token": @"intune-mam-refreshtoken",
+                                               @"expires_on": expiresOnString,
+                                               @"id_token": idToken,
+                                               @"x-broker-app-ver": @"1.0.0",
+                                               @"vt": @"YES"
+                                               };
+
+    NSDictionary *encryptedIntuneMAMToken = [MSIDTestBrokerResponseHelper createLegacyBrokerResponseDictionary:intuneMAMTokenDictionary encryptionKey:[NSData msidDataFromBase64UrlEncodedString:@"BU-bLN3zTfHmyhJ325A8dJJ1tzrnKMHEfsTlStdMo0U"]];
+
+    NSDictionary *brokerResponseParams =
+    @{
+      @"correlation_id": correlationId,
+      @"x-broker-app-ver": @"1.0.0",
+      @"error_code" : @"213", // AD_ERROR_SERVER_PROTECTION_POLICY_REQUIRED
+      @"error_description" : @"AADSTS53005: Application needs to enforce intune protection policies",
+      @"protocol_code" : @"unauthorized_client",
+      @"suberror" : @"protection_policies_required",
+      @"intune_mam_token": encryptedIntuneMAMToken[@"response"],
+      @"intune_mam_token_hash": encryptedIntuneMAMToken[@"hash"],
+      @"broker_nonce" : @"nonce"
+      };
+
+    NSURL *brokerResponseURL = [MSIDTestBrokerResponseHelper createLegacyBrokerErrorResponse:brokerResponseParams
+                                                                                 redirectUri:@"x-msauth-test://com.microsoft.testapp"];
+
+    MSIDLegacyBrokerResponseHandler *brokerResponseHandler = [[MSIDLegacyBrokerResponseHandler alloc] initWithOauthFactory:[MSIDAADV1Oauth2Factory new] tokenResponseValidator:[MSIDLegacyTokenResponseValidator new]];
+
+    NSError *error = nil;
+    MSIDTokenResult *result = [brokerResponseHandler handleBrokerResponseWithURL:brokerResponseURL sourceApplication:MSID_BROKER_APP_BUNDLE_ID error:&error];
+
+    XCTAssertNil(result);
+    XCTAssertNotNil(error);
+    if (!shouldCache)
+    {
+        XCTAssertEqual(error.code, MSIDErrorAgeAssuranceTargetMismatch);
+        XCTAssertEqualObjects(error.domain, MSIDOAuthErrorDomain);
+        XCTAssertEqual([MSIDTestCacheAccessorHelper getAllLegacyAccessTokens:self.legacyCacheAccessor].count, 0);
+        XCTAssertEqual([MSIDTestCacheAccessorHelper getAllLegacyRefreshTokens:self.legacyCacheAccessor].count, 0);
+        MSIDDefaultTokenCacheAccessor *defaultCache = self.cacheAccessor;
+        XCTAssertEqual([MSIDTestCacheAccessorHelper getAllDefaultAccessTokens:defaultCache].count, 0);
+        XCTAssertEqual([MSIDTestCacheAccessorHelper getAllDefaultRefreshTokens:defaultCache].count, 0);
+        XCTAssertEqual([MSIDTestCacheAccessorHelper getAllIdTokens:defaultCache].count, 0);
+        return;
+    }
+    XCTAssertEqual(error.code, 213);
+    XCTAssertEqualObjects(error.domain, @"MSIDErrorDomain");
+    XCTAssertEqualObjects(error.userInfo[MSIDOAuthErrorKey], @"unauthorized_client");
+    XCTAssertEqualObjects(error.userInfo[MSIDOAuthSubErrorKey], @"protection_policies_required");
+    XCTAssertEqualObjects(error.userInfo[MSIDErrorDescriptionKey], @"AADSTS53005: Application needs to enforce intune protection policies");
+    XCTAssertEqualObjects(error.userInfo[MSIDCorrelationIdKey], correlationId);
+    XCTAssertEqualObjects(error.userInfo[MSIDBrokerVersionKey], @"1.0.0");
+    XCTAssertEqualObjects(error.userInfo[MSIDUserDisplayableIdkey], @"user@contoso.com");
+
+    NSArray *accessTokens = [MSIDTestCacheAccessorHelper getAllLegacyAccessTokens:self.legacyCacheAccessor];
+    XCTAssertEqual([accessTokens count], 1);
+
+    MSIDLegacyAccessToken *accessToken = accessTokens[0];
+    XCTAssertEqualObjects(accessToken.accessToken, @"intune-mam-accesstoken");
+    XCTAssertEqualObjects(accessToken.idToken, idToken);
+    XCTAssertEqualObjects(accessToken.environment, @"login.microsoftonline.de");
+    XCTAssertEqualObjects(accessToken.realm, @"common");
+
+    NSArray *refreshTokens = [MSIDTestCacheAccessorHelper getAllLegacyRefreshTokens:self.legacyCacheAccessor];
+    XCTAssertEqual([refreshTokens count], 1);
+
+    MSIDLegacyRefreshToken *refreshToken = refreshTokens[0];
+    XCTAssertEqualObjects(refreshToken.refreshToken, @"intune-mam-refreshtoken");
+    XCTAssertEqualObjects(refreshToken.idToken, idToken);
+    XCTAssertEqualObjects(refreshToken.environment, @"login.microsoftonline.de");
+    XCTAssertEqualObjects(refreshToken.realm, @"common");
+}
+
+@end
+
+@interface MSIDDefaultBrokerResponseHandlerTests : XCTestCase
+
+@property (nonatomic) MSIDDefaultTokenCacheAccessor *cacheAccessor;
+@property (nonatomic) MSIDAccountMetadataCacheAccessor *accountMetadataCache;
+
+@end
+
+@implementation MSIDDefaultBrokerResponseHandlerTests
 
 - (void)setUp {
     [super setUp];
@@ -1634,16 +1826,7 @@
 
 - (void)saveResumeStateWithAuthority:(NSString *)authority
 {
-    NSDictionary *resumeState = @{@"authority" : authority,
-                                  @"scope" : @"myscope1 myscope2",
-                                  @"keychain_group" : @"com.microsoft.adalcache",
-                                  @"redirect_uri" : @"x-msauth-test://com.microsoft.testapp",
-                                  @"broker_nonce" : @"nonce",
-                                  @"instance_aware" : @"NO",
-                                  @"provided_authority_url" : authority,
-                                  };
-    
-    [[NSUserDefaults standardUserDefaults] setObject:resumeState forKey:MSID_BROKER_RESUME_DICTIONARY_KEY];
+    [MSIDTestBrokerResponseHelper saveResumeStateWithAuthority:authority legacy:NO];
 }
 
 - (void)saveResumeStateWithauthScheme:(NSString *)authScheme

@@ -93,7 +93,7 @@
 
 #pragma mark - tests
 
-- (void)testReceiptMismatchDoesNotInvokeFallbackController
+- (void)testAcquireTokenSilent_whenReceiptMismatches_shouldNotInvokeFallbackController
 {
     MSIDRequestParameters *parameters = [self requestParameters];
     NSError *receiptError = MSIDCreateError(MSIDOAuthErrorDomain, MSIDErrorAgeAssuranceTargetMismatch,

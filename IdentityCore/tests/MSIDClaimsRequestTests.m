@@ -39,7 +39,7 @@
     return [NSString stringWithFormat:@"%@.%@.", [@{@"alg": @"RS256"} msidBase64UrlJson], [claims msidBase64UrlJson]];
 }
 
-- (void)testAgeAssuranceReceiptRequiresExactSignedIdentitySet
+- (void)testValidateAgeAssuranceIdToken_whenTargetsAreRequested_shouldRequireExactSignedIdentitySet
 {
     NSSet *expected = [NSSet setWithArray:@[@"mc", @"vg"]];
     for (NSString *receipt in @[@"+mc,-vg", @"-VG,+MC", @"-mc,-vg", @"+vg,+mc"])
@@ -68,7 +68,7 @@
     XCTAssertFalse([MSIDClaimsRequest validateAgeAssuranceIdToken:@"malformed" expectedTargets:expected correlationId:nil error:nil]);
 }
 
-- (void)testAgeAssuranceTargetsAreOpaqueAndAllIsLiteral
+- (void)testValidateAgeAssuranceIdToken_whenTargetsContainOpaqueIdentifiers_shouldTreatAllLiterally
 {
     for (NSString *identity in @[@"all", @"future.target/v2", @"vendor-name_v3", @"\u00e9"])
     {
@@ -84,7 +84,7 @@
     XCTAssertFalse([MSIDClaimsRequest validateAgeAssuranceIdToken:headerOnly expectedTargets:[NSSet setWithObject:@"mc"] correlationId:nil error:nil]);
 }
 
-- (void)testAgeAssuranceEmptyExpectedTargetsValidateReturnedReceipts
+- (void)testValidateAgeAssuranceIdToken_whenExpectedTargetsAreEmpty_shouldValidateReturnedReceipts
 {
     for (NSSet *expected in @[[NSSet set], [MSIDClaimsRequest new].ageAssuranceTargetIdentifiers])
     {
@@ -112,7 +112,7 @@
     }
 }
 
-- (void)testAgeAssuranceEmptyTargetsDoNotAcceptMalformedProvidedIdTokens
+- (void)testValidateAgeAssuranceIdToken_whenTargetsAreEmptyAndTokenIsMalformed_shouldRejectToken
 {
     XCTAssertTrue([MSIDClaimsRequest validateAgeAssuranceIdToken:nil expectedTargets:nil correlationId:nil error:nil]);
     NSString *arrayPayload = [NSString stringWithFormat:@"%@.%@.", [@{} msidBase64UrlJson], @"W10"];
@@ -124,7 +124,7 @@
     }
 }
 
-- (void)testAgeAssuranceExplicitAllRequiresReceipt
+- (void)testValidateAgeAssuranceIdToken_whenAllIsExplicitlyRequested_shouldRequireReceipt
 {
     NSSet *expected = [NSSet setWithObject:@"all"];
     for (NSDictionary *claims in @[@{}, @{@"xms_agvt": @""}, @{@"xms_agvt": NSNull.null}])
@@ -140,7 +140,7 @@
     XCTAssertFalse([MSIDClaimsRequest validateAgeAssuranceIdToken:nil expectedTargets:expected correlationId:nil error:nil]);
 }
 
-- (void)testAgeAssuranceRequestParsingAndEmptyTargetValidation
+- (void)testAgeAssuranceTargetIdentifiers_whenClaimsAreParsed_shouldValidateEmptyTargets
 {
     MSIDClaimsRequest *request = [[MSIDClaimsRequest alloc] initWithJSONDictionary:
                                  @{@"id_token": @{@"xms_agvs": @{@"value": @0, @"additionalProperties": @[@"TARGET-MC", @"target-mc", @"target-future.target/v2", @"other", @7]}}} error:nil];
@@ -218,7 +218,7 @@
 {
 }
 
-- (void)testClearingPropertyOnlyClaimRestoresDefaultClaim
+- (void)testSetAdditionalProperties_whenPropertyOnlyClaimIsCleared_shouldRestoreDefaultClaim
 {
     NSError *error = nil;
     MSIDClaimsRequest *request = [[MSIDClaimsRequest alloc] initWithJSONDictionary:
@@ -235,7 +235,7 @@
     XCTAssertNil([reparsed claimsRequestsForTarget:MSIDClaimsRequestTargetIdToken].firstObject.additionalInfo);
 }
 
-- (void)testCapabilitiesPreserveAdditionalInfoWithoutMutatingCaller
+- (void)testRequestWithClientCapabilities_whenClaimsHaveAdditionalInfo_shouldPreserveCallerState
 {
     NSDictionary *json = @{@"access_token": @{@"xms_cc": @{@"essential": @YES, @"value": @"opaque-value",
                                                          @"values": @[@"original-capability"],

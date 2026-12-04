@@ -27,7 +27,7 @@
 #import "MSIDCredentialCacheItem+MSIDBaseToken.h"
 #import "MSIDAccountCacheItem.h"
 #import "MSIDAppMetadataCacheItem.h"
-#import "NSJSONSerialization+MSIDExtensions.h"
+#import "NSDictionary+MSIDExtensions.h"
 
 @implementation MSIDJsonSerializer
 
@@ -160,7 +160,26 @@
     
     if (self.normalizeJSON)
     {
-        return [NSJSONSerialization msidNormalizedDictionaryFromJsonData:data error:error];
+        if (!data.length)
+        {
+            return nil;
+        }
+
+        NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers error:error];
+        if (![json isKindOfClass:NSDictionary.class])
+        {
+            return nil;
+        }
+
+        NSMutableDictionary *normalizedJSON = [[json msidNormalizedJSONDictionary] mutableCopy];
+        for (NSString *key in self.keysPreservingNull)
+        {
+            if (json[key] == NSNull.null)
+            {
+                normalizedJSON[key] = NSNull.null;
+            }
+        }
+        return normalizedJSON;
     }
     
     return [NSJSONSerialization JSONObjectWithData:data

@@ -49,6 +49,7 @@
 #import "MSIDSSOTokenResponseHandler.h"
 #import "MSIDBrokerOperationTokenResponse.h"
 #import "MSIDDefaultSilentTokenRequest.h"
+#import "MSIDTokenResponseSerializer.h"
 
 @interface MSIDDefaultSilentTokenRequest (AgeAssuranceTests)
 - (MSIDTokenResult *)resultWithAccessToken:(MSIDAccessToken *)accessToken
@@ -107,7 +108,7 @@
     return response;
 }
 
-- (void)testAgeAssuranceNetworkRejectsBeforeCacheMutation
+- (void)testValidateAndSaveTokenResponse_whenReceiptMismatches_shouldRejectBeforeCacheMutation
 {
     for (id receipt in @[[NSNull null], @"+other", @"+mc,-mc", @"mc", @"+mc,+extra"])
     {
@@ -129,7 +130,7 @@
     }
 }
 
-- (void)testAgeAssuranceNetworkAndCacheMatchingNegativeReceipt
+- (void)testValidateAndSaveTokenResponse_whenNegativeReceiptMatches_shouldAcceptNetworkAndCacheResults
 {
     MSIDRequestParameters *parameters = [self ageAssuranceParameters];
     MSIDAADV2Oauth2Factory *factory = [MSIDAADV2Oauth2Factory new];
@@ -160,7 +161,7 @@
     XCTAssertEqual(error.code, MSIDErrorAgeAssuranceTargetMismatch);
 }
 
-- (void)testAgeAssuranceNoIDTargetsAcceptDefaultReceipts
+- (void)testValidateAndSaveTokenResponse_whenNoIdTokenTargetsAreRequested_shouldAcceptDefaultReceipts
 {
     for (NSDictionary *claims in @[@{}, @{@"access_token": @{@"xms_agvs": @{@"additionalProperties": @[@"target-mc"]}}},
                                     @{@"id_token": @{@"xms_agvs": @{@"value": @1}}}])
@@ -183,7 +184,7 @@
     }
 }
 
-- (void)testAgeAssuranceNoIDTargetsRejectNamedReceiptBeforeCacheMutation
+- (void)testValidateAndSaveTokenResponse_whenNoIdTokenTargetsAreRequested_shouldRejectNamedReceiptBeforeCaching
 {
     for (MSIDClaimsRequest *claims in @[[MSIDClaimsRequest new],
                                       [[MSIDClaimsRequest alloc] initWithJSONDictionary:
@@ -208,12 +209,12 @@
     }
 }
 
-- (void)testAgeAssuranceSharedIdTokenReplacementRejectsEarlierOperation
+- (void)testResultWithAccessToken_whenSharedIdTokenIsReplaced_shouldRejectEarlierTargetedOperation
 {
     [self assertSharedIdTokenReplacementRejectsEarlierOperationWithTargets:YES];
 }
 
-- (void)testAgeAssuranceUntargetedNetworkRejectsMalformedSuppliedIdToken
+- (void)testResponseObjectForResponse_whenUntargetedIdTokenIsMalformed_shouldRejectBeforeCaching
 {
     MSIDRequestParameters *parameters = [self ageAssuranceParameters];
     parameters.claimsRequest = nil;
@@ -221,16 +222,12 @@
     {
         NSMutableDictionary *json = [[MSIDTestTokenResponse v2DefaultTokenResponse].jsonDictionary mutableCopy];
         json[MSID_OAUTH2_ID_TOKEN] = rawIdToken;
-        MSIDAADV2TokenResponse *response = [[MSIDAADV2TokenResponse alloc] initWithJSONDictionary:json error:nil];
-        XCTAssertNotNil(response);
         NSError *error = nil;
-        XCTAssertNil([self.validator validateAndSaveTokenResponse:response
-                                                     oauthFactory:[MSIDAADV2Oauth2Factory new]
-                                                       tokenCache:self.tokenCache
-                                             accountMetadataCache:self.accountMetadataCache
-                                                requestParameters:parameters
-                                                 saveSSOStateOnly:NO
-                                                            error:&error]);
+        MSIDTokenResponseSerializer *serializer = [[MSIDTokenResponseSerializer alloc] initWithOauth2Factory:[MSIDAADV2Oauth2Factory new]];
+        NSData *data = [NSJSONSerialization dataWithJSONObject:json options:0 error:nil];
+        NSHTTPURLResponse *httpResponse = [[NSHTTPURLResponse alloc] initWithURL:[NSURL URLWithString:DEFAULT_TEST_TOKEN_ENDPOINT_GUID]
+                                                                   statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{@"Content-Type": @"application/json"}];
+        XCTAssertNil([serializer responseObjectForResponse:httpResponse data:data context:parameters error:&error]);
         XCTAssertEqual(error.code, MSIDErrorAgeAssuranceTargetMismatch);
         XCTAssertEqualObjects(error.domain, MSIDOAuthErrorDomain);
         XCTAssertEqual(self.dataSource.allDefaultAccessTokens.count, 0);
@@ -240,7 +237,7 @@
     }
 }
 
-- (void)testAgeAssuranceUntargetedNetworkAcceptsAbsentIdToken
+- (void)testValidateAndSaveTokenResponse_whenUntargetedIdTokenIsAbsent_shouldAcceptResponse
 {
     MSIDRequestParameters *parameters = [self ageAssuranceParameters];
     parameters.claimsRequest = nil;
@@ -263,7 +260,7 @@
     XCTAssertEqual(self.dataSource.allDefaultIDTokens.count, 0);
 }
 
-- (void)testAgeAssuranceSSOBrokerAdditionalMismatchIsTerminalEvenWithBrokerError
+- (void)testHandleOperationResponse_whenAdditionalReceiptMismatches_shouldReturnTerminalMismatch
 {
     for (NSNumber *targeted in @[@NO, @YES])
     {
@@ -282,7 +279,7 @@
     }
 }
 
-- (void)testAgeAssuranceUntargetedSSOBrokerRejectsMalformedPrimaryAndAdditionalIdTokens
+- (void)testInitWithJSONDictionary_whenEitherBrokerIdTokenIsMalformed_shouldReturnTerminalMismatch
 {
     MSIDRequestParameters *parameters = [self ageAssuranceParameters];
     parameters.claimsRequest = nil;
@@ -290,27 +287,21 @@
     {
         NSMutableDictionary *json = [[MSIDTestTokenResponse v2DefaultTokenResponse].jsonDictionary mutableCopy];
         json[MSID_OAUTH2_ID_TOKEN] = rawIdToken;
-        MSIDAADV2TokenResponse *malformedResponse = [[MSIDAADV2TokenResponse alloc] initWithJSONDictionary:json error:nil];
         for (NSNumber *malformedPrimary in @[@YES, @NO])
         {
-            MSIDBrokerOperationTokenResponse *operation = [[MSIDBrokerOperationTokenResponse alloc] initWithDeviceInfo:nil];
-            operation.tokenResponse = malformedPrimary.boolValue ? malformedResponse : [self ageAssuranceResponseWithReceipt:@"+all"];
-            operation.additionalTokenResponse = malformedPrimary.boolValue ? [self ageAssuranceResponseWithReceipt:@"+all"] : malformedResponse;
-            [self assertSSOOperationRejectsBeforeCacheWrites:operation parameters:parameters error:nil];
-
-            NSMutableDictionary *operationJson = [[operation.tokenResponse jsonDictionary] mutableCopy];
+            NSDictionary *validJson = [self ageAssuranceResponseWithReceipt:@"+all"].jsonDictionary;
+            NSMutableDictionary *operationJson = [(malformedPrimary.boolValue ? json : validJson) mutableCopy];
             operationJson[@"operation"] = @"login";
             operationJson[@"success"] = @"0";
             operationJson[@"client_app_version"] = @"1.0";
             operationJson[@"operation_response_type"] = @"operation_token_response";
-            operationJson[@"additional_token_reponse"] = [operation.additionalTokenResponse.jsonDictionary msidJSONSerializeWithContext:nil];
+            operationJson[@"additional_token_reponse"] = [(malformedPrimary.boolValue ? validJson : json) msidJSONSerializeWithContext:nil];
             NSError *parseError = nil;
             MSIDBrokerOperationTokenResponse *parsedOperation = [[MSIDBrokerOperationTokenResponse alloc] initWithJSONDictionary:operationJson error:&parseError];
-            XCTAssertNotNil(parsedOperation);
-            XCTAssertNil(parseError);
-            XCTAssertEqualObjects(parsedOperation.tokenResponse.rawIdToken, operation.tokenResponse.rawIdToken);
-            XCTAssertEqualObjects(parsedOperation.additionalTokenResponse.rawIdToken, operation.additionalTokenResponse.rawIdToken);
-            [self assertSSOOperationRejectsBeforeCacheWrites:parsedOperation parameters:parameters error:nil];
+            XCTAssertNil(parsedOperation);
+            XCTAssertEqual(parseError.code, MSIDErrorAgeAssuranceTargetMismatch);
+            XCTAssertEqualObjects(parseError.domain, MSIDOAuthErrorDomain);
+            [self assertSSOOperationRejectsBeforeCacheWrites:parsedOperation parameters:parameters error:parseError];
         }
     }
 }
@@ -342,7 +333,7 @@
     XCTAssertEqual(self.dataSource.allAccounts.count, 0);
 }
 
-- (void)testAgeAssuranceSharedIdTokenReplacementRejectsEarlierUntargetedOperation
+- (void)testResultWithAccessToken_whenSharedIdTokenIsReplaced_shouldRejectEarlierUntargetedOperation
 {
     [self assertSharedIdTokenReplacementRejectsEarlierOperationWithTargets:NO];
 }
@@ -393,12 +384,12 @@
     XCTAssertEqualObjects(first.ageAssuranceTargetIdentifiers, hasTargets ? [NSSet setWithObject:@"mc"] : nil);
 }
 
-- (void)testAgeAssuranceSSOBrokerRejectsBeforePrimaryAndAdditionalCacheWrites
+- (void)testHandleOperationResponse_whenTargetedReceiptMismatches_shouldRejectBeforeEitherCacheWrite
 {
     [self assertSSOBrokerRejectsBeforeCacheWritesWithTargets:YES];
 }
 
-- (void)testAgeAssuranceUntargetedSSOBrokerRejectsBeforePrimaryAndAdditionalCacheWrites
+- (void)testHandleOperationResponse_whenUntargetedReceiptMismatches_shouldRejectBeforeEitherCacheWrite
 {
     [self assertSSOBrokerRejectsBeforeCacheWritesWithTargets:NO];
 }
@@ -435,7 +426,7 @@
     XCTAssertEqual(self.dataSource.allAccounts.count, 0);
 }
 
-- (void)testAgeAssuranceSSOBrokerAcceptsMatchingReceipt
+- (void)testHandleOperationResponse_whenReceiptMatches_shouldAcceptResponse
 {
     MSIDBrokerOperationTokenResponse *operation = [[MSIDBrokerOperationTokenResponse alloc] initWithDeviceInfo:nil];
     operation.tokenResponse = [self ageAssuranceResponseWithReceipt:@"-MC"];
@@ -459,7 +450,7 @@
     XCTAssertEqual(self.dataSource.allDefaultAccessTokens.count, 1);
 }
 
-- (void)testAgeAssuranceSSOBrokerValidAdditionalResponsePreservesOriginalError
+- (void)testHandleOperationResponse_whenAdditionalReceiptMatches_shouldPreserveOriginalError
 {
     MSIDRequestParameters *parameters = [self ageAssuranceParameters];
     parameters.claimsRequest = nil;

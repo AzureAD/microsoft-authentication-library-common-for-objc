@@ -62,33 +62,26 @@
 #import "MSIDExecutionFlowLogger.h"
 #import "MSIDExecutionFlowConstants.h"
 #import "MSIDTestCacheAccessorHelper.h"
+#import "MSIDTestCacheDataSource.h"
 
-@interface MSIDDefaultSilentTokenRequestTests : XCTestCase
+@interface MSIDSilentTokenRequestTestBase : XCTestCase
+
+- (MSIDRequestParameters *)silentRequestParameters;
+- (void)saveTokensInCache:(MSIDDefaultTokenCacheAccessor *)tokenCache
+            configuration:(MSIDConfiguration *)configuration
+                    scope:(NSString *)scopes
+                     foci:(NSString *)fociFlag
+              accessToken:(NSString *)accessToken
+             refreshToken:(NSString *)refreshToken
+                  idToken:(NSString *)idToken
+               clientInfo:(NSString *)clientInfo
+                expiresIn:(NSString *)expiresIn
+             extExpiresIn:(NSString *)extExpiresIn
+                refreshIn:(NSString *)refreshIn;
 
 @end
 
-@implementation MSIDDefaultSilentTokenRequestTests
-
-#pragma mark - Helpers
-
-- (MSIDDefaultTokenCacheAccessor *)tokenCache
-{
-    id<MSIDExtendedTokenCacheDataSource> dataSource = [[MSIDKeychainTokenCache alloc] initWithGroup:@"com.microsoft.adalcache" error:nil];
-    MSIDDefaultTokenCacheAccessor *tokenCache = [[MSIDDefaultTokenCacheAccessor alloc] initWithDataSource:dataSource otherCacheAccessors:nil];
-    return tokenCache;
-}
-
-- (MSIDAccountMetadataCacheAccessor *)accountMetadataCache
-{
-    id<MSIDMetadataCacheDataSource> dataSource = [[MSIDKeychainTokenCache alloc] initWithGroup:@"com.microsoft.adalcache" error:nil];
-    MSIDAccountMetadataCacheAccessor *accountMetadataCache = [[MSIDAccountMetadataCacheAccessor alloc] initWithDataSource:dataSource];
-    return accountMetadataCache;
-}
-
-- (MSIDAccountCredentialCache *)accountCredentialCache
-{
-    return [[MSIDAccountCredentialCache alloc] initWithDataSource:[[MSIDKeychainTokenCache alloc] initWithGroup:@"com.microsoft.adalcache" error:nil]];
-}
+@implementation MSIDSilentTokenRequestTestBase
 
 - (MSIDRequestParameters *)silentRequestParameters
 {
@@ -104,97 +97,70 @@
 
 }
 
-- (MSIDRequestParameters *)silentB2CParameters
+- (void)saveTokensInCache:(MSIDDefaultTokenCacheAccessor *)tokenCache
+            configuration:(MSIDConfiguration *)configuration
+                    scope:(NSString *)scopes
+                     foci:(NSString *)fociFlag
+              accessToken:(NSString *)accessToken
+             refreshToken:(NSString *)refreshToken
+                  idToken:(NSString *)idToken
+               clientInfo:(NSString *)clientInfo
+                expiresIn:(NSString *)expiresIn
+             extExpiresIn:(NSString *)extExpiresIn
+                refreshIn:(NSString *)refreshIn
+
 {
-    MSIDRequestParameters *parameters = [MSIDRequestParameters new];
-    parameters.authority = [@"https://login.microsoftonline.com/tfp/contoso.com/signup" b2cAuthority];
-    parameters.clientId = @"my_client_id";
-    parameters.target = @"user.read tasks.read";
-    parameters.oidcScope = @"openid profile offline_access";
-    parameters.redirectUri = @"my_redirect_uri";
-    parameters.correlationId = [NSUUID new];
-    return parameters;
+
+    NSDictionary *response = [MSIDTestURLResponse tokenResponseWithAT:accessToken
+                                                           responseRT:refreshToken
+                                                           responseID:idToken
+                                                        responseScope:scopes
+                                                   responseClientInfo:clientInfo
+                                                            expiresIn:expiresIn
+                                                                 foci:fociFlag
+                                                         extExpiresIn:extExpiresIn
+                                                            refreshIn:refreshIn];
+
+    MSIDAADV2TokenResponse *tokenResponse = [[MSIDAADV2TokenResponse alloc] initWithJSONDictionary:response error:nil];
+
+    NSError *error = nil;
+    BOOL result = [tokenCache saveTokensWithConfiguration:configuration
+                                                 response:tokenResponse
+                                                  factory:[MSIDAADV2Oauth2Factory new]
+                                                  context:nil
+                                                    error:&error];
+    XCTAssertTrue(result);
+    XCTAssertNil(error);
 }
+
+@end
+
+@interface MSIDAgeAssuranceSilentReceiptTests : MSIDSilentTokenRequestTestBase
+
+@property (nonatomic) MSIDDefaultTokenCacheAccessor *tokenCache;
+@property (nonatomic) MSIDAccountMetadataCacheAccessor *accountMetadataCache;
+
+@end
+
+@implementation MSIDAgeAssuranceSilentReceiptTests
 
 - (void)setUp
 {
     [super setUp];
+    MSIDTestCacheDataSource *dataSource = [MSIDTestCacheDataSource new];
+    self.tokenCache = [[MSIDDefaultTokenCacheAccessor alloc] initWithDataSource:dataSource otherCacheAccessors:nil];
+    self.accountMetadataCache = [[MSIDAccountMetadataCacheAccessor alloc] initWithDataSource:dataSource];
     [MSIDAADNetworkConfiguration.defaultConfiguration setValue:@"v2.0" forKey:@"aadApiVersion"];
-    MSIDKeychainTokenCache *cache = [[MSIDKeychainTokenCache alloc] initWithGroup:@"com.microsoft.adalcache" error:nil];
-    [cache clearWithContext:nil error:nil];
 }
 
 - (void)tearDown
 {
-    [[MSIDBartFeatureUtil sharedInstance] setBartSupportInAppCache:NO];
     [[MSIDAadAuthorityCache sharedInstance] removeAllObjects];
     [[MSIDAuthority openIdConfigurationCache] removeAllObjects];
     [[MSIDLRUCache sharedInstance] removeAllObjects:nil];
     XCTAssertTrue([MSIDTestURLSession noResponsesLeft]);
     [MSIDAADNetworkConfiguration.defaultConfiguration setValue:nil forKey:@"aadApiVersion"];
-    [[MSIDLRUCache sharedInstance] removeAllObjects:nil];
-    [MSIDTestSwizzle reset];
     [super tearDown];
-}
-
-#pragma mark - Silent
-
-- (void)testAcquireTokenSilent_whenNoAccountProvided_shouldReturnError
-{
-    MSIDRequestParameters *silentParameters = [self silentRequestParameters];
-
-    MSIDDefaultSilentTokenRequest *silentRequest = [[MSIDDefaultSilentTokenRequest alloc] initWithRequestParameters:silentParameters forceRefresh:NO oauthFactory:[MSIDAADV2Oauth2Factory new] tokenResponseValidator:[MSIDDefaultTokenResponseValidator new] tokenCache:self.tokenCache accountMetadataCache:self.accountMetadataCache];
-
-    XCTestExpectation *expectation = [self expectationWithDescription:@"silent request"];
-
-    [silentRequest executeRequestWithCompletion:^(MSIDTokenResult * _Nullable result, NSError * _Nullable error) {
-
-        XCTAssertNil(result);
-        XCTAssertNotNil(error);
-        XCTAssertEqual(error.code, MSIDErrorMissingAccountParameter);
-        [expectation fulfill];
-    }];
-
-    [self waitForExpectationsWithTimeout:1.0 handler:nil];
-}
-
-- (void)testAcquireTokenSilent_whenAccessAndRefreshTokensInCache_shouldReturnATAndRT
-{
-    MSIDRequestParameters *silentParameters = [self silentRequestParameters];
-    MSIDDefaultTokenCacheAccessor *tokenCache = self.tokenCache;
-
-    [self saveTokensInCache:tokenCache configuration:silentParameters.msidConfiguration];
-    silentParameters.accountIdentifier = [[MSIDAccountIdentifier alloc] initWithDisplayableId:DEFAULT_TEST_ID_TOKEN_USERNAME homeAccountId:DEFAULT_TEST_HOME_ACCOUNT_ID];
-
-    NSString *authority = DEFAULT_TEST_AUTHORITY_GUID;
-    MSIDTestURLResponse *discoveryResponse = [MSIDTestURLResponse discoveryResponseForAuthority:authority];
-    [MSIDTestURLSession addResponse:discoveryResponse];
-
-    MSIDDefaultSilentTokenRequest *silentRequest = [[MSIDDefaultSilentTokenRequest alloc] initWithRequestParameters:silentParameters
-                                                                                                       forceRefresh:NO
-                                                                                                       oauthFactory:[MSIDAADV2Oauth2Factory new]
-                                                                                             tokenResponseValidator:[MSIDDefaultTokenResponseValidator new]
-                                                                                                         tokenCache:tokenCache
-                                                                                                       accountMetadataCache:self.accountMetadataCache];
-
-    XCTestExpectation *expectation = [self expectationWithDescription:@"silent request"];
-
-    [silentRequest executeRequestWithCompletion:^(MSIDTokenResult * _Nullable result, NSError * _Nullable error) {
-
-        XCTAssertNil(error);
-        XCTAssertNotNil(result);
-        XCTAssertEqualObjects(result.accessToken.accessToken, DEFAULT_TEST_ACCESS_TOKEN);
-        XCTAssertEqualObjects(result.accessToken.scopes, [NSOrderedSet msidOrderedSetFromString:@"user.read user.write tasks.read"]);
-        XCTAssertEqualObjects(result.account.accountIdentifier.homeAccountId, silentParameters.accountIdentifier.homeAccountId);
-        XCTAssertEqualObjects(result.rawIdToken, [MSIDTestIdTokenUtil idTokenWithPreferredUsername:DEFAULT_TEST_ID_TOKEN_USERNAME subject:@"sub" givenName:@"Test" familyName:@"User" name:@"Test Name" version:@"2.0" tid:DEFAULT_TEST_UTID]);
-        XCTAssertFalse(result.extendedLifeTimeToken);
-        XCTAssertEqualObjects(result.authority, silentParameters.authority);
-        XCTAssertEqualObjects(result.refreshToken.refreshToken, DEFAULT_TEST_REFRESH_TOKEN);
-        XCTAssertNil(result.refreshToken.familyId);
-        [expectation fulfill];
-    }];
-
-    [self waitForExpectationsWithTimeout:1.0 handler:nil];
 }
 
 - (void)testAcquireTokenSilent_whenCachedReceiptMismatches_shouldNotRedeemRefreshToken
@@ -289,6 +255,129 @@
     XCTAssertEqualObjects([MSIDTestCacheAccessorHelper getAllDefaultAccessTokens:tokenCache], accessTokens);
     XCTAssertEqualObjects([MSIDTestCacheAccessorHelper getAllDefaultRefreshTokens:tokenCache], refreshTokens);
     XCTAssertEqualObjects([MSIDTestCacheAccessorHelper getAllIdTokens:tokenCache], idTokens);
+}
+
+@end
+
+@interface MSIDDefaultSilentTokenRequestTests : MSIDSilentTokenRequestTestBase
+
+@end
+
+@implementation MSIDDefaultSilentTokenRequestTests
+
+#pragma mark - Helpers
+
+- (MSIDDefaultTokenCacheAccessor *)tokenCache
+{
+    id<MSIDExtendedTokenCacheDataSource> dataSource = [[MSIDKeychainTokenCache alloc] initWithGroup:@"com.microsoft.adalcache" error:nil];
+    MSIDDefaultTokenCacheAccessor *tokenCache = [[MSIDDefaultTokenCacheAccessor alloc] initWithDataSource:dataSource otherCacheAccessors:nil];
+    return tokenCache;
+}
+
+- (MSIDAccountMetadataCacheAccessor *)accountMetadataCache
+{
+    id<MSIDMetadataCacheDataSource> dataSource = [[MSIDKeychainTokenCache alloc] initWithGroup:@"com.microsoft.adalcache" error:nil];
+    MSIDAccountMetadataCacheAccessor *accountMetadataCache = [[MSIDAccountMetadataCacheAccessor alloc] initWithDataSource:dataSource];
+    return accountMetadataCache;
+}
+
+- (MSIDAccountCredentialCache *)accountCredentialCache
+{
+    return [[MSIDAccountCredentialCache alloc] initWithDataSource:[[MSIDKeychainTokenCache alloc] initWithGroup:@"com.microsoft.adalcache" error:nil]];
+}
+
+
+- (MSIDRequestParameters *)silentB2CParameters
+{
+    MSIDRequestParameters *parameters = [MSIDRequestParameters new];
+    parameters.authority = [@"https://login.microsoftonline.com/tfp/contoso.com/signup" b2cAuthority];
+    parameters.clientId = @"my_client_id";
+    parameters.target = @"user.read tasks.read";
+    parameters.oidcScope = @"openid profile offline_access";
+    parameters.redirectUri = @"my_redirect_uri";
+    parameters.correlationId = [NSUUID new];
+    return parameters;
+}
+
+- (void)setUp
+{
+    [super setUp];
+    [MSIDAADNetworkConfiguration.defaultConfiguration setValue:@"v2.0" forKey:@"aadApiVersion"];
+    MSIDKeychainTokenCache *cache = [[MSIDKeychainTokenCache alloc] initWithGroup:@"com.microsoft.adalcache" error:nil];
+    [cache clearWithContext:nil error:nil];
+}
+
+- (void)tearDown
+{
+    [[MSIDBartFeatureUtil sharedInstance] setBartSupportInAppCache:NO];
+    [[MSIDAadAuthorityCache sharedInstance] removeAllObjects];
+    [[MSIDAuthority openIdConfigurationCache] removeAllObjects];
+    [[MSIDLRUCache sharedInstance] removeAllObjects:nil];
+    XCTAssertTrue([MSIDTestURLSession noResponsesLeft]);
+    [MSIDAADNetworkConfiguration.defaultConfiguration setValue:nil forKey:@"aadApiVersion"];
+    [[MSIDLRUCache sharedInstance] removeAllObjects:nil];
+    [MSIDTestSwizzle reset];
+    [super tearDown];
+}
+
+#pragma mark - Silent
+
+- (void)testAcquireTokenSilent_whenNoAccountProvided_shouldReturnError
+{
+    MSIDRequestParameters *silentParameters = [self silentRequestParameters];
+
+    MSIDDefaultSilentTokenRequest *silentRequest = [[MSIDDefaultSilentTokenRequest alloc] initWithRequestParameters:silentParameters forceRefresh:NO oauthFactory:[MSIDAADV2Oauth2Factory new] tokenResponseValidator:[MSIDDefaultTokenResponseValidator new] tokenCache:self.tokenCache accountMetadataCache:self.accountMetadataCache];
+
+    XCTestExpectation *expectation = [self expectationWithDescription:@"silent request"];
+
+    [silentRequest executeRequestWithCompletion:^(MSIDTokenResult * _Nullable result, NSError * _Nullable error) {
+
+        XCTAssertNil(result);
+        XCTAssertNotNil(error);
+        XCTAssertEqual(error.code, MSIDErrorMissingAccountParameter);
+        [expectation fulfill];
+    }];
+
+    [self waitForExpectationsWithTimeout:1.0 handler:nil];
+}
+
+- (void)testAcquireTokenSilent_whenAccessAndRefreshTokensInCache_shouldReturnATAndRT
+{
+    MSIDRequestParameters *silentParameters = [self silentRequestParameters];
+    MSIDDefaultTokenCacheAccessor *tokenCache = self.tokenCache;
+
+    [self saveTokensInCache:tokenCache configuration:silentParameters.msidConfiguration];
+    silentParameters.accountIdentifier = [[MSIDAccountIdentifier alloc] initWithDisplayableId:DEFAULT_TEST_ID_TOKEN_USERNAME homeAccountId:DEFAULT_TEST_HOME_ACCOUNT_ID];
+
+    NSString *authority = DEFAULT_TEST_AUTHORITY_GUID;
+    MSIDTestURLResponse *discoveryResponse = [MSIDTestURLResponse discoveryResponseForAuthority:authority];
+    [MSIDTestURLSession addResponse:discoveryResponse];
+
+    MSIDDefaultSilentTokenRequest *silentRequest = [[MSIDDefaultSilentTokenRequest alloc] initWithRequestParameters:silentParameters
+                                                                                                       forceRefresh:NO
+                                                                                                       oauthFactory:[MSIDAADV2Oauth2Factory new]
+                                                                                             tokenResponseValidator:[MSIDDefaultTokenResponseValidator new]
+                                                                                                         tokenCache:tokenCache
+                                                                                                       accountMetadataCache:self.accountMetadataCache];
+
+    XCTestExpectation *expectation = [self expectationWithDescription:@"silent request"];
+
+    [silentRequest executeRequestWithCompletion:^(MSIDTokenResult * _Nullable result, NSError * _Nullable error) {
+
+        XCTAssertNil(error);
+        XCTAssertNotNil(result);
+        XCTAssertEqualObjects(result.accessToken.accessToken, DEFAULT_TEST_ACCESS_TOKEN);
+        XCTAssertEqualObjects(result.accessToken.scopes, [NSOrderedSet msidOrderedSetFromString:@"user.read user.write tasks.read"]);
+        XCTAssertEqualObjects(result.account.accountIdentifier.homeAccountId, silentParameters.accountIdentifier.homeAccountId);
+        XCTAssertEqualObjects(result.rawIdToken, [MSIDTestIdTokenUtil idTokenWithPreferredUsername:DEFAULT_TEST_ID_TOKEN_USERNAME subject:@"sub" givenName:@"Test" familyName:@"User" name:@"Test Name" version:@"2.0" tid:DEFAULT_TEST_UTID]);
+        XCTAssertFalse(result.extendedLifeTimeToken);
+        XCTAssertEqualObjects(result.authority, silentParameters.authority);
+        XCTAssertEqualObjects(result.refreshToken.refreshToken, DEFAULT_TEST_REFRESH_TOKEN);
+        XCTAssertNil(result.refreshToken.familyId);
+        [expectation fulfill];
+    }];
+
+    [self waitForExpectationsWithTimeout:1.0 handler:nil];
 }
 
 - (void)testAcquireTokenSilent_whenAccessAndRefreshTokensInCache_andNestedAuthAndMatchRedirectUri_shouldReturnATAndRT
@@ -2962,41 +3051,6 @@
                   refreshIn:nil];
 }
 
-- (void)saveTokensInCache:(MSIDDefaultTokenCacheAccessor *)tokenCache
-            configuration:(MSIDConfiguration *)configuration
-                    scope:(NSString *)scopes
-                     foci:(NSString *)fociFlag
-              accessToken:(NSString *)accessToken
-             refreshToken:(NSString *)refreshToken
-                  idToken:(NSString *)idToken
-               clientInfo:(NSString *)clientInfo
-                expiresIn:(NSString *)expiresIn
-             extExpiresIn:(NSString *)extExpiresIn
-                refreshIn:(NSString *)refreshIn
-
-{
-
-    NSDictionary *response = [MSIDTestURLResponse tokenResponseWithAT:accessToken
-                                                           responseRT:refreshToken
-                                                           responseID:idToken
-                                                        responseScope:scopes
-                                                   responseClientInfo:clientInfo
-                                                            expiresIn:expiresIn
-                                                                 foci:fociFlag
-                                                         extExpiresIn:extExpiresIn
-                                                            refreshIn:refreshIn];
-
-    MSIDAADV2TokenResponse *tokenResponse = [[MSIDAADV2TokenResponse alloc] initWithJSONDictionary:response error:nil];
-
-    NSError *error = nil;
-    BOOL result = [tokenCache saveTokensWithConfiguration:configuration
-                                                 response:tokenResponse
-                                                  factory:[MSIDAADV2Oauth2Factory new]
-                                                  context:nil
-                                                    error:&error];
-    XCTAssertTrue(result);
-    XCTAssertNil(error);
-}
 
 - (void)setUseSingleFRTFeatureFlagMock:(BOOL)useSingleFRTStatus
 {

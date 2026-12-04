@@ -29,6 +29,7 @@
 #import "MSIDTokenResponse+Internal.h"
 #import "MSIDProviderType.h"
 #import "MSIDConstants.h"
+#import "MSIDClaimsRequest.h"
 
 @implementation MSIDTokenResponse
 
@@ -72,7 +73,6 @@
 
 - (void)setIdToken:(NSString *)idToken
 {
-    _rawIdToken = [idToken copy];
     if (![NSString msidIsStringNilOrBlank:idToken])
     {
         _idToken = idToken;
@@ -158,6 +158,14 @@
             return nil;
         }
         
+        id suppliedIdToken = json[MSID_OAUTH2_ID_TOKEN];
+        if (suppliedIdToken && [NSString msidIsStringNilOrBlank:suppliedIdToken])
+        {
+            // Reject malformed supplied values before normalization can turn them into absence.
+            [MSIDClaimsRequest validateAgeAssuranceIdToken:suppliedIdToken expectedTargets:nil correlationId:nil error:error];
+            return nil;
+        }
+
         _accessToken = [json msidStringObjectForKey:MSID_OAUTH2_ACCESS_TOKEN];
         _refreshToken = [json msidStringObjectForKey:MSID_OAUTH2_REFRESH_TOKEN];
         _expiresIn = [json msidIntegerObjectForKey:MSID_OAUTH2_EXPIRES_IN];
@@ -167,7 +175,6 @@
         _scope = [json msidStringObjectForKey:MSID_OAUTH2_SCOPE];
         _state = [json msidStringObjectForKey:MSID_OAUTH2_STATE];
         [self setIdToken:[json msidStringObjectForKey:MSID_OAUTH2_ID_TOKEN]];
-        _rawIdToken = [json[MSID_OAUTH2_ID_TOKEN] copy];
         _error = [json msidStringObjectForKey:MSID_OAUTH2_ERROR];
         _stsErrorCodes = [json msidArrayOfIntegersForKey: MSID_OAUTH2_ERROR_CODES];
         _errorDescription = [[json msidStringObjectForKey:MSID_OAUTH2_ERROR_DESCRIPTION] msidURLDecode];
@@ -198,7 +205,7 @@
         json[MSID_OAUTH2_EXPIRES_ON] = [@(self.expiresOn) stringValue];
         json[MSID_OAUTH2_TOKEN_TYPE] = self.tokenType;
         json[MSID_OAUTH2_SCOPE] = self.scope;
-        json[MSID_OAUTH2_ID_TOKEN] = self.rawIdToken;
+        json[MSID_OAUTH2_ID_TOKEN] = self.idToken;
         json[MSID_OAUTH2_REQUEST_CONFIRMATION] = self.requestConf;
     }
     

@@ -69,15 +69,19 @@ NSString *const MSID_BROKER_ADDITIONAL_TOKEN_RESPONSE_JSON_KEY = @"additional_to
         NSString *tokenResponseJsonString = json[MSID_BROKER_ADDITIONAL_TOKEN_RESPONSE_JSON_KEY];
         if (tokenResponseJsonString)
         {
-            NSMutableDictionary *tokenResponseJson = [(NSDictionary *)[[MSIDJsonSerializer new] fromJsonString:tokenResponseJsonString ofType:NSDictionary.class context:nil error:nil] mutableCopy];
-            if (tokenResponseJson)
+            MSIDJsonSerializer *serializer = [MSIDJsonSerializer new];
+            serializer.keysPreservingNull = [NSSet setWithObject:MSID_OAUTH2_ID_TOKEN];
+            NSDictionary *tokenResponseJson = (NSDictionary *)[serializer fromJsonString:tokenResponseJsonString ofType:NSDictionary.class context:nil error:nil];
+            NSError *additionalTokenError = nil;
+            _additionalTokenResponse = (MSIDTokenResponse *)[MSIDJsonSerializableFactory createFromJSONDictionary:tokenResponseJson classTypeJSONKey:MSID_PROVIDER_TYPE_JSON_KEY assertKindOfClass:MSIDTokenResponse.class error:&additionalTokenError];
+            if (!_additionalTokenResponse && additionalTokenError.code == MSIDErrorAgeAssuranceTargetMismatch)
             {
-                // Preserve a supplied JSON null ID token for validation, not optional-token handling.
-                NSData *tokenResponseData = [tokenResponseJsonString dataUsingEncoding:NSUTF8StringEncoding];
-                NSDictionary *rawTokenResponseJson = [NSJSONSerialization JSONObjectWithData:tokenResponseData options:0 error:nil];
-                tokenResponseJson[MSID_OAUTH2_ID_TOKEN] = rawTokenResponseJson[MSID_OAUTH2_ID_TOKEN];
+                if (error)
+                {
+                    *error = additionalTokenError;
+                }
+                return nil;
             }
-            _additionalTokenResponse = (MSIDTokenResponse *)[MSIDJsonSerializableFactory createFromJSONDictionary:tokenResponseJson classTypeJSONKey:MSID_PROVIDER_TYPE_JSON_KEY assertKindOfClass:MSIDTokenResponse.class error:nil];
         }
 
         _onboardingBlob = [json msidStringObjectForKey:MSIDOnboardingBlobIPCKey];

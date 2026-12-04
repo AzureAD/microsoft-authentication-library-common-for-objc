@@ -46,7 +46,7 @@
 
 @implementation MSIDBrokerTokenRequestTests
 
-- (void)testAgeAssuranceBrokerResumeStateCapturesOriginalTargets
+- (void)testResumeState_whenClaimsChange_shouldRetainOriginalTargets
 {
     MSIDInteractiveTokenRequestParameters *parameters = [self defaultTestParameters];
     MSIDClaimsRequest *claims = [[MSIDClaimsRequest alloc] initWithJSONDictionary:

@@ -41,6 +41,7 @@
 #import "NSOrderedSet+MSIDExtensions.h"
 #import "MSIDClaimsRequest.h"
 #import "MSIDTokenResponse.h"
+#import "MSIDJsonSerializer.h"
 
 @implementation MSIDDefaultBrokerResponseHandler
 {
@@ -112,13 +113,12 @@
     {
         NSError *additionalTokensError = nil;
         
-        NSDictionary *additionalTokensDict = [decryptedResponse[@"additional_tokens"] msidJson];
+        MSIDJsonSerializer *serializer = [MSIDJsonSerializer new];
+        serializer.keysPreservingNull = [NSSet setWithObject:MSID_OAUTH2_ID_TOKEN];
+        NSDictionary *additionalTokensDict = [serializer deserializeFromJSONString:decryptedResponse[@"additional_tokens"] error:nil];
         if (additionalTokensDict)
         {
-            // The normalized dictionary removes JSON null; validate the original value first.
-            NSData *additionalTokensData = [decryptedResponse[@"additional_tokens"] dataUsingEncoding:NSUTF8StringEncoding];
-            NSDictionary *rawAdditionalTokens = [NSJSONSerialization JSONObjectWithData:additionalTokensData options:0 error:nil];
-            if (![MSIDClaimsRequest validateAgeAssuranceIdToken:rawAdditionalTokens[MSID_OAUTH2_ID_TOKEN]
+            if (![MSIDClaimsRequest validateAgeAssuranceIdToken:additionalTokensDict[MSID_OAUTH2_ID_TOKEN]
                                                expectedTargets:self.ageAssuranceTargetIdentifiers
                                                  correlationId:correlationID
                                                          error:error])

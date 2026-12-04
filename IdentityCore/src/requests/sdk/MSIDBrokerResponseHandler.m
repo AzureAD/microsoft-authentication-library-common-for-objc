@@ -110,10 +110,8 @@
     self.sourceApplicationAvailable = sourceApplication != nil;
 
     // Initialize broker key and cache datasource
-    MSIDBrokerKeyProvider *brokerKeyProvider = [[MSIDBrokerKeyProvider alloc] initWithGroup:keychainGroup];
-
     NSError *brokerKeyError = nil;
-    NSData *brokerKey = [brokerKeyProvider brokerKeyWithError:&brokerKeyError];
+    NSData *brokerKey = [self brokerKeyWithKeychainGroup:keychainGroup error:&brokerKeyError];
 
     if (!brokerKey)
     {
@@ -166,7 +164,7 @@
         return nil;
     }
     
-    if (![MSIDClaimsRequest validateAgeAssuranceIdToken:brokerResponse.tokenResponse.rawIdToken
+    if (![MSIDClaimsRequest validateAgeAssuranceIdToken:brokerResponse.tokenResponse.idToken
                                        expectedTargets:self.ageAssuranceTargetIdentifiers
                                          correlationId:correlationId
                                                  error:error])
@@ -353,6 +351,12 @@
 {
     NSAssert(NO, @"Abstract method, implemented in subclasses");
     return nil;
+}
+
+- (NSData *)brokerKeyWithKeychainGroup:(NSString *)keychainGroup error:(NSError *__autoreleasing*)error
+{
+    MSIDBrokerKeyProvider *brokerKeyProvider = [[MSIDBrokerKeyProvider alloc] initWithGroup:keychainGroup];
+    return [brokerKeyProvider brokerKeyWithError:error];
 }
 
 - (id<MSIDCacheAccessor>)cacheAccessorWithKeychainGroup:(__unused NSString *)keychainGroup

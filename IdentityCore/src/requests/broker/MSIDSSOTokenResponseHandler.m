@@ -48,13 +48,13 @@
     // Preflight both responses before either can mutate the cache, even on broker failure.
     NSError *receiptError = nil;
     if (operationResponse.tokenResponse && !operationResponse.tokenResponse.error
-        && ![requestParameters validateAgeAssuranceIdToken:operationResponse.tokenResponse.rawIdToken error:&receiptError])
+        && ![requestParameters validateAgeAssuranceIdToken:operationResponse.tokenResponse.idToken error:&receiptError])
     {
         completionBlock(nil, receiptError);
         return;
     }
     if (operationResponse.additionalTokenResponse && !operationResponse.additionalTokenResponse.error
-        && ![requestParameters validateAgeAssuranceIdToken:operationResponse.additionalTokenResponse.rawIdToken error:&receiptError])
+        && ![requestParameters validateAgeAssuranceIdToken:operationResponse.additionalTokenResponse.idToken error:&receiptError])
     {
         completionBlock(nil, receiptError);
         return;

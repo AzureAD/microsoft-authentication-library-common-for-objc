@@ -43,7 +43,7 @@
 
 @implementation MSIDRequestParametersTests
 
-- (void)testAgeAssuranceExpectationsAreOperationBoundSnapshots
+- (void)testAgeAssuranceTargetIdentifiers_whenClaimsChange_shouldRetainOperationSnapshot
 {
     MSIDClaimsRequest *claims = [[MSIDClaimsRequest alloc] initWithJSONDictionary:@{@"id_token": @{@"xms_agvs": @{@"additionalProperties": @[@"target-mc"]}}} error:nil];
     MSIDRequestParameters *first = [MSIDRequestParameters new];
@@ -64,7 +64,7 @@
     XCTAssertEqualObjects([copy.claimsRequest claimsRequestsForTarget:MSIDClaimsRequestTargetIdToken].firstObject.additionalInfo.additionalProperties, @[@"target-mc"]);
 }
 
-- (void)testAgeAssuranceSnapshotsMutableTargetStrings
+- (void)testAgeAssuranceTargetIdentifiers_whenTargetStringsMutate_shouldRetainSnapshot
 {
     NSMutableString *target = [@"target-mc" mutableCopy];
     MSIDClaimsRequest *claims = [[MSIDClaimsRequest alloc] initWithJSONDictionary:@{@"id_token": @{@"xms_agvs": @{@"additionalProperties": @[target]}}} error:nil];
@@ -76,7 +76,7 @@
     XCTAssertEqualObjects([parameters.claimsRequest claimsRequestsForTarget:MSIDClaimsRequestTargetIdToken].firstObject.additionalInfo.additionalProperties, @[@"target-mc"]);
 }
 
-- (void)testAgeAssuranceLaterTargetsDoNotChangeAnUntargetedOperation
+- (void)testAgeAssuranceTargetIdentifiers_whenTargetsAreAddedLater_shouldKeepOriginalOperationUntargeted
 {
     MSIDClaimsRequest *claims = [MSIDClaimsRequest new];
     MSIDRequestParameters *parameters = [MSIDRequestParameters new];
@@ -97,7 +97,7 @@
     XCTAssertTrue([copy validateAgeAssuranceIdToken:allReceipt error:nil]);
 }
 
-- (void)testAgeAssuranceConcurrentRequestsDoNotShareTargets
+- (void)testAgeAssuranceTargetIdentifiers_whenRequestsAreConcurrent_shouldKeepTargetsIndependent
 {
     NSArray *targets = @[@"mc", @"vg"];
     NSMutableArray<MSIDRequestParameters *> *requests = [NSMutableArray new];

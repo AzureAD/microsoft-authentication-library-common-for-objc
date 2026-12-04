@@ -37,6 +37,12 @@
     if (!self.completionBlock) return;
     MSIDSSOExtensionRequestDelegateCompletionBlock completionBlockWrapper = ^(id response, NSError  *error)
     {
+        if (!response && error.code == MSIDErrorAgeAssuranceTargetMismatch)
+        {
+            self.completionBlock(nil, error);
+            return;
+        }
+
         // 2 scenarios return MSIDErrorSSOExtensionUnexpectedError:
         // 1. both response and either is nil (wrong callback is returned)
         // 2. error when parsing data => This should be treated as internal (suberror)

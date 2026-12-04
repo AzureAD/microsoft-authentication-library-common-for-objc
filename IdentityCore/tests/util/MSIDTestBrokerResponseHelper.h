@@ -25,6 +25,8 @@
 
 @interface MSIDTestBrokerResponseHelper : NSObject
 
++ (void)saveResumeStateWithAuthority:(NSString *)authority legacy:(BOOL)legacy;
+
 + (NSURL *)createLegacyBrokerResponse:(NSDictionary *)parameters
                           redirectUri:(NSString *)redirectUri
                         encryptionKey:(NSData *)encryptionKey;

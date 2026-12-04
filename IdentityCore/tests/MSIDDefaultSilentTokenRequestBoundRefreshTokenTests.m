@@ -101,7 +101,7 @@
 
 @implementation MSIDDefaultSilentTokenRequestBoundRefreshTokenTests
 
-- (void)testReceiptMismatchDoesNotRetryOrBecomeInteractionOrBartError
+- (void)testExecuteRequest_whenReceiptMismatches_shouldNotRetryOrRemapError
 {
     MSIDRefreshToken *regular = [MSIDRefreshToken new];
     regular.refreshToken = @"app-token";
