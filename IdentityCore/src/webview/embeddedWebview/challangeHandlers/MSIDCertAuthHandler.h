@@ -36,6 +36,7 @@ NS_ASSUME_NONNULL_BEGIN
 #if TARGET_OS_OSX
 @interface MSIDCertAuthDiagnostics : NSObject
 
++ (BOOL)isEnabled;
 + (nullable NSString *)sha256HashForData:(nullable NSData *)data;
 + (NSArray<NSString *> *)hashesForDistinguishedNames:(nullable NSArray<NSData *> *)names;
 + (BOOL)matchesAcceptableDistinguishedNames:(NSArray<NSData *> *)acceptableNames identityDistinguishedNames:(NSArray<NSData *> *)identityNames;
