@@ -28,8 +28,10 @@
 #import <AuthenticationServices/AuthenticationServices.h>
 #import "MSIDSSOExtensionRequestDelegate.h"
 #import "MSIDSSOExtensionTokenRequestDelegate.h"
-#import "MSIDSSOExtensionRequestDelegate+Internal.h"
-#import "MSIDTestSwizzle.h"
+#import "ASAuthorizationSingleSignOnCredentialMock.h"
+#import "ASAuthorizationSingleSignOnProvider+MSIDExtensions.h"
+#import "MSIDTestTokenResponse.h"
+#import "MSIDAADV2TokenResponse.h"
 
 @interface MSIDSSOExtensionRequestDelegateTests : XCTestCase
 
@@ -39,31 +41,37 @@
 
 - (void)testAuthorizationController_whenReceiptValidationFails_shouldPreserveTerminalMismatch
 {
-    NSError *receiptError = MSIDCreateError(MSIDOAuthErrorDomain, MSIDErrorAgeAssuranceTargetMismatch,
-                                            @"Receipt mismatch", nil, nil, nil, nil, nil, NO);
-    [MSIDTestSwizzle instanceMethod:@selector(ssoCredentialFromCredential:error:)
-                              class:MSIDSSOExtensionRequestDelegate.class
-                              block:^ASAuthorizationSingleSignOnCredential *(__unused id receiver, __unused id credential, NSError **error)
+    ASAuthorizationController *controller = [[ASAuthorizationController alloc] initWithAuthorizationRequests:
+                                            @[[[ASAuthorizationSingleSignOnProvider msidSharedProvider] createRequest]]];
+    for (NSNumber *malformedPrimary in @[@YES, @NO])
     {
-        *error = receiptError;
-        return nil;
-    }];
-    @try
-    {
+        NSMutableDictionary *json = [[MSIDTestTokenResponse v2DefaultTokenResponse].jsonDictionary mutableCopy];
+        json[@"operation"] = @"login";
+        json[@"success"] = @"0";
+        json[@"operation_response_type"] = @"operation_token_response";
+        if (malformedPrimary.boolValue)
+        {
+            json[@"id_token"] = @"";
+        }
+        else
+        {
+            NSMutableDictionary *additional = [json mutableCopy];
+            additional[@"id_token"] = @"";
+            json[@"additional_token_reponse"] = [additional msidJSONSerializeWithContext:nil];
+        }
+        ASAuthorizationSingleSignOnCredentialMock *credential = [[ASAuthorizationSingleSignOnCredentialMock alloc] initResponseHeaders:json];
+        ASAuthorizationMock *authorization = [[ASAuthorizationMock alloc] initWithCredential:credential];
         MSIDSSOExtensionTokenRequestDelegate *delegate = [MSIDSSOExtensionTokenRequestDelegate new];
         __block NSUInteger completions = 0;
         delegate.completionBlock = ^(id response, NSError *error)
         {
             completions++;
             XCTAssertNil(response);
-            XCTAssertEqualObjects(error, receiptError);
+            XCTAssertEqual(error.code, MSIDErrorAgeAssuranceTargetMismatch);
+            XCTAssertEqualObjects(error.domain, MSIDOAuthErrorDomain);
         };
-        [delegate authorizationController:nil didCompleteWithAuthorization:nil];
+        [delegate authorizationController:controller didCompleteWithAuthorization:authorization];
         XCTAssertEqual(completions, 1);
-    }
-    @finally
-    {
-        [MSIDTestSwizzle reset];
     }
 }
 
