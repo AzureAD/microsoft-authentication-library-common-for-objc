@@ -176,6 +176,7 @@
     
     if (![NSString msidIsStringNilOrBlank:applicationToken])
     {
+        MSIDBrokerKeyProvider *brokerKeyProvider = [[MSIDBrokerKeyProvider alloc] initWithGroup:keychainGroup];
         NSError *appTokenError = nil;
         BOOL saveAppToken = [brokerKeyProvider saveApplicationToken:applicationToken forClientId:brokerResponse.clientId error:&appTokenError];
         
