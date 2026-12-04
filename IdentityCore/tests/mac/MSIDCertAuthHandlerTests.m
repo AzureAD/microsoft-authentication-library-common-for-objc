@@ -522,6 +522,12 @@ static BOOL gPromptInvoked = NO;
 
 #pragma mark - CBA diagnostics
 
+- (void)testDiagnostics_whenFlightDisabled_shouldRemainEnabled
+{
+    XCTAssertFalse([MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_ENABLE_CBA_DIAGNOSTICS]);
+    XCTAssertTrue([MSIDCertAuthDiagnostics isEnabled]);
+}
+
 - (void)testDiagnosticHash_whenDataIsProvided_shouldReturnFullSHA256
 {
     NSData *data = [@"issuer-a" dataUsingEncoding:NSUTF8StringEncoding];
@@ -635,10 +641,10 @@ static BOOL gPromptInvoked = NO;
     XCTAssertTrue([summary containsString:@"selected_fingerprint=selected-hash"]);
 }
 
-- (void)testHandleChallenge_whenDiagnosticsEnabledAndUserCancels_shouldPreserveCancellation
+- (void)testHandleChallenge_whenDiagnosticsAlwaysEnabledAndUserCancels_shouldPreserveCancellation
 {
     self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_DISABLE_PREFERRED_IDENTITY_CBA: @NO,
-                                                MSID_FLIGHT_ENABLE_CBA_DIAGNOSTICS: @YES,
+                                                MSID_FLIGHT_ENABLE_CBA_DIAGNOSTICS: @NO,
                                                 MSID_FLIGHT_ENABLE_CBA_ORIGIN_FIX: @YES};
     MSIDFakeCertAuthIdentityProvider.promptIdentity = NULL;
 

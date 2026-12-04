@@ -34,7 +34,7 @@
 static NSString *const MSIDCBADiagnosticPIVTokenIDPrefix = @"com.apple.pivtoken:";
 static NSString *const MSIDCBADiagnosticUnavailable = @"unavailable";
 @interface MSIDCertAuthDiagnostics ()
-+ (BOOL)isEnabled;
+
 + (void)captureOneTimeIdentityInventoryWithDistinguishedNames:(NSArray<NSData *> *)names correlationId:(NSUUID *)correlationId;
 + (void)captureIdentityInventoryWithDistinguishedNames:(NSArray<NSData *> *)names correlationId:(NSUUID *)correlationId;
 + (nullable NSDictionary *)pickerSummaryForQueryResult:(CFTypeRef)queryResult;
@@ -50,7 +50,7 @@ static NSString *const MSIDCBADiagnosticUnavailable = @"unavailable";
 
 + (BOOL)isEnabled
 {
-    return [MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_ENABLE_CBA_DIAGNOSTICS];
+    return YES;
 }
 
 + (nullable NSString *)sha256HashForData:(nullable NSData *)data
