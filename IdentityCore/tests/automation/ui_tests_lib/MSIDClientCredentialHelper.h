@@ -25,6 +25,15 @@
 
 @interface MSIDClientCredentialHelper : NSObject
 
+#if TARGET_OS_OSX
+// Builds, but never sends or caches, the request for the prevalidated authority endpoint.
++ (NSURLRequest *)discoveryTokenRequestForEndpoint:(NSURL *)endpoint
+                                          resource:(NSString *)resource
+                                          clientId:(NSString *)clientId
+                                       certificate:(NSData *)certificate
+                               certificatePassword:(NSString *)password;
+#endif
+
 + (void)getAccessTokenForAuthority:(NSString *)authority
                           resource:(NSString *)resource
                           clientId:(NSString *)clientId

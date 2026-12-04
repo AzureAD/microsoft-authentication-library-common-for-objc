@@ -62,6 +62,22 @@
     return resultURL;
 }
 
+#if TARGET_OS_OSX
+- (NSURL *)msidDiscoveryURLWithAPIPath:(NSString *)apiPath
+{
+    // Let the existing request (including its subclass checks) construct only the path and query.
+    // Passing the scheme to NSString's filesystem path normalization would collapse "https://".
+    NSURL *base = [NSURL URLWithString:apiPath];
+    NSURL *relative = [self requestURLWithAPIPath:base.path.length ? base.path : @"/"];
+    if (!base.host.length || !relative || relative.scheme || relative.host || relative.fragment ||
+        ![relative.relativeString hasPrefix:@"/"] || [relative.relativeString hasPrefix:@"//"])
+    {
+        return nil;
+    }
+    return [NSURL URLWithString:relative.relativeString relativeToURL:base].absoluteURL;
+}
+#endif
+
 #pragma mark - Abstract
 
 - (NSString *)requestOperationPath

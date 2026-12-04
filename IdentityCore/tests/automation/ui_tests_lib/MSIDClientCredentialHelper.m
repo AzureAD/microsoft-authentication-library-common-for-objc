@@ -122,24 +122,20 @@
                                                                               legacyUserId:clientId];
     
     MSIDAccessToken *accessToken = self.accessTokenCache[cacheKey];
-    
     if (accessToken && !accessToken.isExpired)
     {
         if (completionHandler)
         {
             completionHandler(accessToken.accessToken, nil);
         }
-        
         return;
     }
     
     NSString *tokenEndpoint = [NSString stringWithFormat:@"%@/oauth2/token", authorityString];
-    NSString *assertion = [self clientCertificateAssertionForAudience:tokenEndpoint
-                                                             clientId:clientId
-                                                      certificateData:certificateData
-                                                             password:password];
+    NSDictionary *postParams = [self certificateParametersForAudience:tokenEndpoint resource:resource clientId:clientId
+                                                           certificate:certificateData password:password memoryOnly:NO];
     
-    if (!assertion)
+    if (!postParams)
     {
         if (completionHandler)
         {
@@ -150,18 +146,53 @@
         return;
     }
     
-    NSDictionary *postParams = @{@"client_id": clientId,
-                                 @"grant_type": @"client_credentials",
-                                 @"client_assertion_type": @"urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-                                 @"resource": resource,
-                                 @"client_assertion": assertion
-                                 };
-    
     [self getAccessTokenForAuthority:authorityString
                             resource:resource
                             clientId:clientId
                       postParameters:postParams
                    completionHandler:completionHandler];
+}
+
++ (NSDictionary *)certificateParametersForAudience:(NSString *)audience
+                                          resource:(NSString *)resource
+                                          clientId:(NSString *)clientId
+                                       certificate:(NSData *)certificate
+                                          password:(NSString *)password
+                                        memoryOnly:(BOOL)memoryOnly
+{
+    NSString *assertion = [self clientCertificateAssertionForAudience:audience clientId:clientId
+                                                      certificateData:certificate password:password memoryOnly:memoryOnly];
+    if (!assertion)
+    {
+        return nil;
+    }
+    return @{@"client_id":clientId, @"grant_type":@"client_credentials",
+             @"client_assertion_type":@"urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+             @"resource":resource, @"client_assertion":assertion};
+}
+
+#if TARGET_OS_OSX
++ (NSURLRequest *)discoveryTokenRequestForEndpoint:(NSURL *)endpoint
+                                          resource:(NSString *)resource
+                                          clientId:(NSString *)clientId
+                                       certificate:(NSData *)certificate
+                               certificatePassword:(NSString *)password
+{
+    NSDictionary *parameters = [self certificateParametersForAudience:endpoint.absoluteString resource:resource clientId:clientId
+                                                         certificate:certificate password:password memoryOnly:YES];
+    return parameters ? [self tokenRequestForEndpoint:endpoint postParameters:parameters] : nil;
+}
+#endif
+
++ (NSURLRequest *)tokenRequestForEndpoint:(NSURL *)endpoint postParameters:(NSDictionary *)postParams
+{
+    NSMutableURLRequest *request = [[NSMutableURLRequest alloc] initWithURL:endpoint];
+    [request setHTTPMethod:@"POST"];
+    [request setValue:@"application/x-www-form-urlencoded" forHTTPHeaderField:@"Content-Type"];
+
+    NSData *requestBody = [[postParams msidWWWFormURLEncode] dataUsingEncoding:NSUTF8StringEncoding];
+    [request setHTTPBody:requestBody];
+    return request;
 }
 
 + (void)getAccessTokenForAuthority:(NSString *)authorityString
@@ -171,15 +202,9 @@
                  completionHandler:(void (^)(NSString *accessToken, NSError *error))completionHandler
 {
     NSString *tokenEndpoint = [NSString stringWithFormat:@"%@/oauth2/token", authorityString];
+    NSURLRequest *request = [self tokenRequestForEndpoint:[NSURL URLWithString:tokenEndpoint] postParameters:postParams];
     
-    NSMutableURLRequest *request = [[NSMutableURLRequest alloc] initWithURL:[NSURL URLWithString:tokenEndpoint]];
-    [request setHTTPMethod:@"POST"];
-    [request setValue:@"application/x-www-form-urlencoded" forHTTPHeaderField:@"Content-Type"];
-    
-    NSData *requestBody = [[postParams msidWWWFormURLEncode] dataUsingEncoding:NSUTF8StringEncoding];
-    [request setHTTPBody:requestBody];
-    
-    NSURLSession *session = [NSURLSession sessionWithConfiguration:[NSURLSessionConfiguration defaultSessionConfiguration]];
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.defaultSessionConfiguration];
     
     [[session dataTaskWithRequest:request
                 completionHandler:^(NSData * _Nullable data,
@@ -251,12 +276,16 @@
                                            clientId:(NSString *)clientID
                                     certificateData:(NSData *)certificateData
                                            password:(NSString *)password
+                                         memoryOnly:(BOOL)memoryOnly
 {
-    SecIdentityRef identity = [self createIdentityFromData:certificateData password:password];
+    SecIdentityRef identity = [self createIdentityFromData:certificateData password:password memoryOnly:memoryOnly];
     
     if (!identity)
     {
-        NSLog(@"Couldn't load identity!");
+        if (!memoryOnly)
+        {
+            NSLog(@"Couldn't load identity!");
+        }
         return nil;
     }
     
@@ -265,7 +294,11 @@
     
     if (result != errSecSuccess)
     {
-        NSLog(@"Couldn't copy private key");
+        CFRelease(identity);
+        if (!memoryOnly)
+        {
+            NSLog(@"Couldn't copy private key");
+        }
         return nil;
     }
     
@@ -275,7 +308,11 @@
     
     if (result != errSecSuccess)
     {
-        NSLog(@"Couldn't copy certificate");
+        CFRelease(privateKey);
+        if (!memoryOnly)
+        {
+            NSLog(@"Couldn't copy certificate");
+        }
         return nil;
     }
     
@@ -283,20 +320,28 @@
     
     if (!data)
     {
-        NSLog(@"Couldn't copy certificate data");
+        CFRelease(privateKey);
+        CFRelease(certificate);
+        if (!memoryOnly)
+        {
+            NSLog(@"Couldn't copy certificate data");
+        }
         return nil;
     }
     
-    NSData *certData = (__bridge NSData *)(data);
+    NSData *certData = CFBridgingRelease(data);
     
     NSString *thumbprint = [self sha1FromData:certData].msidBase64UrlEncodedString;
-    CFRelease(data);
     CFRelease(certificate);
     NSError *algError;
     MSIDJwtAlgorithm alg = [[MSIDKeyOperationUtil sharedInstance] getJwtAlgorithmForKey:privateKey context:nil error:&algError];
     if ([NSString msidIsStringNilOrBlank:alg])
     {
-        NSLog(@"Signing algorithm not supported by key : %@", algError);
+        if (!memoryOnly)
+        {
+            NSLog(@"Signing algorithm not supported by key : %@", algError);
+        }
+        CFRelease(privateKey);
         return nil;
     }
 
@@ -317,16 +362,34 @@
     
     NSString *assertion = [MSIDJWTHelper createSignedJWTforHeader:header payload:payload signingKey:privateKey];
     CFRelease(privateKey);
+    if (memoryOnly && [assertion rangeOfString:@"\\A[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\z"
+                                        options:NSRegularExpressionSearch].location == NSNotFound)
+    {
+        return nil;
+    }
     
     return assertion;
 }
 
-+ (SecIdentityRef)createIdentityFromData:(NSData *)data password:(NSString *)password
++ (SecIdentityRef)createIdentityFromData:(NSData *)data password:(NSString *)password memoryOnly:(BOOL)memoryOnly
 {
     CFArrayRef resultArray = nil;
     // Use empty string for passwordless certs (LabAuth from Key Vault has no password)
     NSString *effectivePassword = password ?: @"";
-    NSDictionary *options = @{(id)kSecImportExportPassphrase : effectivePassword};
+    NSMutableDictionary *options = [@{(id)kSecImportExportPassphrase : effectivePassword} mutableCopy];
+    if (memoryOnly)
+    {
+#if TARGET_OS_OSX && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+        if (@available(macOS 15.0, *))
+        {
+            options[(id)kSecImportToMemoryOnly] = @YES;
+        }
+        else
+#endif
+        {
+            return nil;
+        }
+    }
     OSStatus result = SecPKCS12Import((CFDataRef)data, (CFDictionaryRef)options, &resultArray);
     
     if (result != errSecSuccess)

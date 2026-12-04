@@ -10,6 +10,12 @@ The master branch has been copied over to main branch. The master branch will co
 
 We encourage users of ADAL and MSAL to file issues against the library that they are using rather than against common. This helps us understand the version of the common library in use based on the version of ADAL or MSAL against which you report the issue. With that said, if you determine that the issue is indeed with common please go ahead and create it within this repo. Likewise if you have a suggestion, request and/or other feedback relative to common please file it here.
 
+## Test automation
+
+**Isolated Operation discovery (macOS test automation only).** `IdentityAutomationTestLib Mac` can query the standard cloud account configuration without acquiring an account or resolving a password. Use the `MSIDAutomationOperationAPIRequestHandler` isolated-discovery API only with the four Operation fields from an owner-controlled, integrity-protected configuration. The caller must establish provenance before releasing the certificate: `permitsIsolatedDiscoveryConfiguration:` checks URL and field shape, not who supplied them. Neither a branch-controlled override nor an endpoint from a server response is a trust source.
+
+The certificate assertion goes to the configured authority's `/oauth2/token`; only the resulting bearer goes to the configured Operation `/User` query. Both use a redirect-denying ephemeral session. Memory-only PKCS#12 import requires a macOS 15+ SDK and runtime. Start and cancel on the main thread. Run `python3 IdentityCore/tests/automation/verify_isolated_discovery.py` for the network-denied transport tests with a generated passwordless fixture identity.
+
 ## Contributing
 
 This project welcomes contributions and suggestions.  Most contributions require you to agree to a

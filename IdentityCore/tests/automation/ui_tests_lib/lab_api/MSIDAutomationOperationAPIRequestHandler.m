@@ -24,6 +24,127 @@
 #import "MSIDAutomationOperationAPIRequestHandler.h"
 #import "MSIDAutomation-Swift.h"
 #import "MSIDClientCredentialHelper.h"
+#if TARGET_OS_OSX
+#import "MSIDTestAutomationAccountConfigurationRequest.h"
+#endif
+
+static NSURLRequest *MSIDOperationRequestWithToken(NSURL *url, NSString *method, NSString *accessToken)
+{
+    NSMutableURLRequest *request = [[NSMutableURLRequest alloc] initWithURL:url];
+    [request setValue:[NSString stringWithFormat:@"Bearer %@", accessToken] forHTTPHeaderField:@"Authorization"];
+    request.HTTPMethod = method;
+    return request;
+}
+
+#if TARGET_OS_OSX
+
+static BOOL MSIDDiscoveryUUID(id value)
+{
+    return [value isKindOfClass:NSString.class] && [value length] == 36 &&
+        [[NSUUID alloc] initWithUUIDString:value] && ![value isEqual:@"00000000-0000-0000-0000-000000000000"];
+}
+
+static NSURL *MSIDDiscoveryHTTPSURL(id value)
+{
+    // Accept unambiguous HTTPS bases only: DNS name, optional port and simple path segments.
+    // Reject userinfo, escapes, query/fragment, backslashes, traversal and empty path segments.
+    NSString *pattern = @"\\Ahttps://(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+"
+                         "[a-zA-Z](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?::[1-9][0-9]{0,4})?(?:/[a-zA-Z0-9._~-]+)*/?\\z";
+    if (![value isKindOfClass:NSString.class] || [value rangeOfString:pattern options:NSRegularExpressionSearch].location == NSNotFound)
+    {
+        return nil;
+    }
+    NSURL *url = [NSURL URLWithString:value];
+    if (!url.host.length || url.host.length > 253 || url.port.integerValue > 65535 ||
+        [url.pathComponents containsObject:@"."] || [url.pathComponents containsObject:@".."])
+    {
+        return nil;
+    }
+    return url;
+}
+
+static NSDictionary *MSIDDiscoveryProjection(NSDictionary *configuration)
+{
+    if (![configuration isKindOfClass:NSDictionary.class] || configuration.count != 4)
+    {
+        return nil;
+    }
+    for (NSString *key in @[@"operation_api_authority", @"operation_api_path", @"operation_api_resource", @"operation_api_client_id"])
+    {
+        if (![configuration[key] isKindOfClass:NSString.class])
+        {
+            return nil;
+        }
+    }
+    NSDictionary *snapshot = [[NSDictionary alloc] initWithDictionary:configuration copyItems:YES];
+    NSURL *authority = MSIDDiscoveryHTTPSURL(snapshot[@"operation_api_authority"]);
+    NSURL *operation = MSIDDiscoveryHTTPSURL(snapshot[@"operation_api_path"]);
+    NSString *resource = snapshot[@"operation_api_resource"];
+    NSString *resourceID = [resource hasPrefix:@"api://"] ? [resource substringFromIndex:6] : resource;
+    if (!authority || !operation || [authority.host caseInsensitiveCompare:operation.host] == NSOrderedSame ||
+        [authority.host.lowercaseString hasSuffix:@".invalid"] != [operation.host.lowercaseString hasSuffix:@".invalid"] ||
+        !MSIDDiscoveryUUID(snapshot[@"operation_api_client_id"]) || (!MSIDDiscoveryUUID(resourceID) && !MSIDDiscoveryHTTPSURL(resource)))
+    {
+        return nil;
+    }
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+    if (@available(macOS 15.0, *))
+    {
+        return snapshot;
+    }
+#endif
+    return nil;
+}
+
+static BOOL MSIDDiscoveryResponseOK(NSURL *endpoint, NSURLResponse *response, NSError *error)
+{
+    return !error && [response isKindOfClass:NSHTTPURLResponse.class] &&
+        ((NSHTTPURLResponse *)response).statusCode == 200 && [response.URL.absoluteString isEqual:endpoint.absoluteString];
+}
+
+static NSString *MSIDDiscoveryBearer(NSData *data)
+{
+    id json = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (![json isKindOfClass:NSDictionary.class] || json[@"error"] || ![json[@"token_type"] isKindOfClass:NSString.class] ||
+        [json[@"token_type"] caseInsensitiveCompare:@"Bearer"] != NSOrderedSame)
+    {
+        return nil;
+    }
+    NSString *token = json[@"access_token"];
+    if (![token isKindOfClass:NSString.class] ||
+        [token rangeOfString:@"\\A[A-Za-z0-9._~+/\\-]+=*\\z" options:NSRegularExpressionSearch].location == NSNotFound)
+    {
+        return nil;
+    }
+    return token;
+}
+
+@interface MSIDDiscoverySessionDelegate : NSObject <NSURLSessionTaskDelegate>
+@end
+
+@implementation MSIDDiscoverySessionDelegate
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+    willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
+             completionHandler:(void (^)(NSURLRequest *))completion
+{
+    completion(nil);
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+    didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
+      completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential *))completion
+{
+    [self URLSession:session didReceiveChallenge:challenge completionHandler:completion];
+}
+
+- (void)URLSession:(NSURLSession *)session didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
+      completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential *))completion
+{
+    BOOL serverTrust = [challenge.protectionSpace.authenticationMethod isEqual:NSURLAuthenticationMethodServerTrust];
+    completion(serverTrust ? NSURLSessionAuthChallengePerformDefaultHandling : NSURLSessionAuthChallengeCancelAuthenticationChallenge, nil);
+}
+@end
+#endif
 
 @interface MSIDAutomationOperationAPIRequestHandler()
 
@@ -32,6 +153,9 @@
 @property (nonatomic) NSDictionary *functionAppURL;
 @property (nonatomic) NSString *encodedCertificate;
 @property (nonatomic) NSString *certificatePassword;
+#if TARGET_OS_OSX
+@property (nonatomic, readonly) NSDictionary<NSString *, NSString *> *discoveryProjection;
+#endif
 
 @end
 
@@ -54,6 +178,16 @@
         _functionAppURL = functionAppAPIConfiguration;
         _encodedCertificate = encodedCertificate;
         _certificatePassword = certificatePassword;
+#if TARGET_OS_OSX
+        if (!functionAppAPIConfiguration)
+        {
+            NSDictionary *snapshot = MSIDDiscoveryProjection(operationAPIConfiguration);
+            if ([snapshot[@"operation_api_path"] isEqual:apiPath])
+            {
+                _discoveryProjection = snapshot;
+            }
+        }
+#endif
     }
     
     return self;
@@ -70,6 +204,110 @@
 }
 
 #pragma mark - Public
+
+#if TARGET_OS_OSX
++ (BOOL)permitsIsolatedDiscoveryConfiguration:(NSDictionary *)configuration
+{
+    return MSIDDiscoveryProjection(configuration) != nil;
+}
+
+- (NSURLSessionConfiguration *)discoverySessionConfiguration
+{
+    NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    config.URLCache = nil;
+    config.URLCredentialStorage = nil;
+    config.HTTPCookieStorage = nil;
+    config.HTTPShouldSetCookies = NO;
+    config.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+    config.timeoutIntervalForResource = 35;
+    return config;
+}
+
+- (dispatch_block_t)executeIsolatedDiscoveryRequest:(MSIDAutomationBaseApiRequest *)request
+                                   responseHandler:(id<MSIDAutomationOperationAPIResponseHandler>)response
+                                 completionHandler:(void (^)(id, NSError *))completion
+{
+    NSError *failure = [NSError errorWithDomain:@"MSIDAutomationDiscovery" code:1 userInfo:nil];
+    NSDictionary *api = self.discoveryProjection;
+    if (!completion)
+    {
+        return nil;
+    }
+    if (!NSThread.isMainThread || !api || ![request isKindOfClass:MSIDTestAutomationAccountConfigurationRequest.class] ||
+        ![request.httpMethod isEqual:@"GET"] || self.apiCacheHandler || self.functionAppURL || !response ||
+        ![self.encodedCertificate isKindOfClass:NSString.class] || ![self.certificatePassword isKindOfClass:NSString.class])
+    {
+        completion(nil, failure);
+        return nil;
+    }
+    NSString *operationBase = api[@"operation_api_path"];
+    NSURL *queryURL = [[MSIDTestAutomationAccountConfigurationRequest new] msidDiscoveryURLWithAPIPath:operationBase];
+    NSURL *tokenURL = [[NSURL URLWithString:api[@"operation_api_authority"]] URLByAppendingPathComponent:@"oauth2/token" isDirectory:NO];
+    NSData *certificate = [[NSData alloc] initWithBase64EncodedString:self.encodedCertificate options:0];
+    if (!queryURL || !tokenURL || !certificate.length)
+    {
+        completion(nil, failure);
+        return nil;
+    }
+    NSURLRequest *tokenRequest = [MSIDClientCredentialHelper discoveryTokenRequestForEndpoint:tokenURL
+        resource:api[@"operation_api_resource"] clientId:api[@"operation_api_client_id"] certificate:certificate
+        certificatePassword:self.certificatePassword];
+    if (![tokenRequest.URL.absoluteString isEqual:tokenURL.absoluteString] || ![tokenRequest.HTTPMethod isEqual:@"POST"])
+    {
+        completion(nil, failure);
+        return nil;
+    }
+    // Serialize callbacks and cancellation with the caller's stage transitions.
+    __block NSURLSession *session = [NSURLSession sessionWithConfiguration:[self discoverySessionConfiguration]
+                                                                  delegate:[MSIDDiscoverySessionDelegate new] delegateQueue:NSOperationQueue.mainQueue];
+    __block void (^pending)(id, NSError *) = completion;
+    void (^finish)(id, NSError *) = ^(id result, NSError *error)
+    {
+        if (!pending)
+        {
+            return;
+        }
+        void (^reply)(id, NSError *) = pending;
+        pending = nil;
+        [session invalidateAndCancel];
+        session = nil;
+        reply(result, error ? failure : nil);
+    };
+    [[session dataTaskWithRequest:tokenRequest completionHandler:^(NSData *data, NSURLResponse *reply, NSError *error)
+    {
+        if (!pending)
+        {
+            return;
+        }
+        NSString *token = MSIDDiscoveryResponseOK(tokenURL, reply, error) ? MSIDDiscoveryBearer(data) : nil;
+        if (!token)
+        {
+            finish(nil, failure);
+            return;
+        }
+
+        // The Broker's override marks the start of the account stage. Never send to its result.
+        NSURL *requested = [request msidDiscoveryURLWithAPIPath:operationBase];
+        if (![requested.absoluteString isEqual:queryURL.absoluteString] || ![request.httpMethod isEqual:@"GET"])
+        {
+            finish(nil, failure);
+            return;
+        }
+        NSURLRequest *query = MSIDOperationRequestWithToken(queryURL, @"GET", token);
+        [[session dataTaskWithRequest:query completionHandler:^(NSData *body, NSURLResponse *queryReply, NSError *queryError)
+        {
+            if (!pending)
+            {
+                return;
+            }
+            id marker = MSIDDiscoveryResponseOK(queryURL, queryReply, queryError) && body.length ? [response responseFromData:body error:nil] : nil;
+            BOOL valid = marker == (__bridge id)kCFBooleanTrue || marker == (__bridge id)kCFBooleanFalse;
+            finish(valid ? marker : nil, valid ? nil : failure);
+        }] resume];
+    }] resume];
+    return ^{ finish(nil, failure); };
+}
+#endif
 
 - (void)executeAPIRequest:(MSIDAutomationBaseApiRequest *)apiRequest
           responseHandler:(id<MSIDAutomationOperationAPIResponseHandler>)responseHandler
@@ -268,16 +506,13 @@
         return;
     }
     
-    NSMutableURLRequest *urlRequest = [[NSMutableURLRequest alloc] initWithURL:resultURL];
-    NSString *bearerHeader = [NSString stringWithFormat:@"Bearer %@", accessToken];
-    [urlRequest addValue:bearerHeader forHTTPHeaderField:@"Authorization"];
-    [urlRequest setHTTPMethod:request.httpMethod];
+    NSURLRequest *urlRequest = MSIDOperationRequestWithToken(resultURL, request.httpMethod, accessToken);
     
     [[[NSURLSession sharedSession] dataTaskWithRequest:urlRequest
                                      completionHandler:^(NSData * _Nullable data, NSURLResponse * _Nullable response, NSError * _Nullable error)
       {
           NSHTTPURLResponse *httpResponse = (NSHTTPURLResponse *)response;
-          
+
           if (httpResponse.statusCode >= 200 && httpResponse.statusCode < 300)
           {
               NSError *responseError = nil;

@@ -40,6 +40,18 @@
 
 @interface MSIDAutomationOperationAPIRequestHandler : NSObject
 
+#if TARGET_OS_OSX
+#define MSID_AUTOMATION_ISOLATED_DISCOVERY_API_VERSION 1
+// Shape/preflight only, not a provenance check. Pass only the four Operation fields
+// projected from the protected iOS automation configuration, never a branch or UI override.
++ (BOOL)permitsIsolatedDiscoveryConfiguration:(NSDictionary *)configuration;
+// Certificate-only, one fixed User GET. Start/cancel on main; completion receives
+// @YES (match), @NO (empty), or nil and a sanitized error. No cache or acquisition fallback.
+- (dispatch_block_t)executeIsolatedDiscoveryRequest:(MSIDAutomationBaseApiRequest *)request
+                                   responseHandler:(id<MSIDAutomationOperationAPIResponseHandler>)response
+                                 completionHandler:(void (^)(id, NSError *))completion;
+#endif
+
 @property (nonatomic) id<MSIDAutomationOperationAPICacheHandler> apiCacheHandler;
 
 - (instancetype)initWithAPIPath:(NSString *)apiPath

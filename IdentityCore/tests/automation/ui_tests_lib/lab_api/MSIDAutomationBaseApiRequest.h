@@ -28,6 +28,10 @@ NS_ASSUME_NONNULL_BEGIN
 @interface MSIDAutomationBaseApiRequest : NSObject <NSCopying>
 
 - (NSURL *)requestURLWithAPIPath:(NSString *)apiPath;
+#if TARGET_OS_OSX
+// Discovery owns this request on the main thread. Preserve subclass URL checks.
+- (nullable NSURL *)msidDiscoveryURLWithAPIPath:(NSString *)apiPath;
+#endif
 + (MSIDAutomationBaseApiRequest *)requestWithDictionary:(NSDictionary *)dictionary;
 - (NSString *)httpMethod;
 - (BOOL)shouldCacheResponse;

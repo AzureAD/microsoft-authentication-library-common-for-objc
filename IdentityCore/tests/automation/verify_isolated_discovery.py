@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+# Copyright (c) Microsoft Corporation.
+# All rights reserved.
+#
+# This code is licensed under the MIT License.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and / or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+# THE SOFTWARE.
+
+"""Run only the discovery fixtures, without the regular test target's NSURLSession override."""
+
+import os
+from pathlib import Path
+import plistlib
+import re
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def verify(work):
+    env = dict(PATH="/usr/bin:/bin", HOME=str(work), TMPDIR=str(work), LLVM_PROFILE_FILE="/dev/null")
+
+    def run(stage, args):
+        try:
+            p = subprocess.run(args, cwd=work, env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600, check=True)
+        except subprocess.CalledProcessError as e:
+            if stage == "tests":
+                for location in sorted(set(re.findall(rb"(MSIDIsolatedDiscoveryTests\.m:\d+)", e.stdout))):
+                    print("failed:", location.decode("ascii"))
+            elif stage in ("build", "link"):
+                for line in e.stdout.decode(errors="replace").splitlines():
+                    if "error:" in line or "Undefined symbols" in line:
+                        print(line[:500])
+            raise SystemExit("fixture=failed stage=" + stage) from None
+        except (OSError, subprocess.SubprocessError):
+            raise SystemExit("fixture=failed stage=" + stage) from None
+        return p.stdout
+
+    dev = Path(run("developer_directory", ["/usr/bin/xcode-select", "-p"]).decode().strip())
+    derived = work / "products"
+    for scheme in ("IdentityCore Mac", "IdentityAutomationTestLib Mac"):
+        run("build", ["/usr/bin/xcodebuild", "build", "-quiet", "-workspace", ROOT / "IdentityCore.xcworkspace",
+                      "-scheme", scheme, "-configuration", "Debug", "-derivedDataPath", derived,
+                      "-destination", "platform=macOS,arch=" + os.uname().machine, "-disableAutomaticPackageResolution",
+                      "-skipPackageUpdates", "CODE_SIGN_IDENTITY=", "CODE_SIGNING_REQUIRED=NO", "CODE_SIGNING_ALLOWED=NO"])
+    bundle = work / "CommonDiscovery.xctest"
+    contents = bundle / "Contents"
+    (contents / "MacOS").mkdir(parents=True)
+    resources = contents / "Resources"
+    resources.mkdir()
+    # One disposable, self-signed identity. It is not registered with any service.
+    # Native passwordless import expects a NULL PKCS#12 password, not the
+    # two-byte empty password encoded by `openssl pkcs12 -passout pass:`.
+    run("fixture_p12", ["/usr/bin/ruby", "-ropenssl", "-e", """
+        key = OpenSSL::PKey::RSA.new(2048)
+        cert = OpenSSL::X509::Certificate.new
+        cert.version = 2
+        cert.serial = 1
+        cert.subject = cert.issuer = OpenSSL::X509::Name.parse("/CN=offline-fixture")
+        cert.public_key = key.public_key
+        cert.not_before, cert.not_after = Time.now - 60, Time.now + 3600
+        cert.sign(key, OpenSSL::Digest::SHA256.new)
+        File.binwrite(ARGV.fetch(0), OpenSSL::PKCS12.create(nil, "fixture", key, cert).to_der)
+    """, resources / "fixture.p12"])
+    binary = contents / "MacOS/CommonDiscovery"
+    (contents / "Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable=binary.name,
+        CFBundleIdentifier="com.microsoft.fixture.common-discovery", CFBundlePackageType="BNDL",
+        CFBundleInfoDictionaryVersion="6.0", CFBundleVersion="1")))
+    lib = derived / "Build/Products/Debug"
+    frameworks = dev / "Platforms/MacOSX.platform/Developer/Library/Frameworks"
+    deps = [a for name in ("XCTest", "Foundation", "Security", "AppKit", "WebKit", "AuthenticationServices",
+                            "GSS", "IOKit", "SecurityInterface") for a in ("-framework", name)]
+    run("link", ["/usr/bin/xcrun", "--sdk", "macosx", "clang", "-fobjc-arc", "-fmodules", "-bundle",
+                 "-fprofile-instr-generate", "-mmacosx-version-min=14.0", "-I", ROOT / "IdentityCore/src",
+                 ROOT / "IdentityCore/tests/MSIDVersion.m", Path(__file__).with_name("MSIDIsolatedDiscoveryTests.m").resolve(),
+                 lib / "libIdentityAutomationTestLib Mac.a", lib / "libIdentityCore.a", "-ObjC", "-F", frameworks,
+                 *deps, "-lresolv", "-lsqlite3", "-lc++", "-L", dev / "Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/macosx",
+                 "-Wl,-rpath," + str(frameworks), "-o", binary])
+    output = run("tests", ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny network*)", dev / "usr/bin/xctest", bundle])
+    if b"Executed 9 tests, with 0 failures" not in output or b"fixture-response-detail" in output:
+        raise SystemExit("fixture=failed stage=evidence")
+    print("isolated_transport_tests=9 diagnostic_canary=not_emitted")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(prefix="msid-discovery.") as private:
+        verify(Path(private).resolve())
