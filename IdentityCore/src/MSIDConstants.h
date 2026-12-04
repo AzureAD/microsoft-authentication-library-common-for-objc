@@ -230,6 +230,12 @@ extern NSString * _Nonnull const MSID_FLIGHT_DISABLE_JIT_TROUBLESHOOTING_LEGACY_
 extern NSString * _Nonnull const MSID_FLIGHT_CLIENT_SFRT_STATUS;
 extern NSString * _Nonnull const MSID_FLIGHT_DISABLE_PREFERRED_IDENTITY_CBA;
 /**
+ Enable one-time, privacy-safe macOS CBA identity diagnostics. Default
+ (disabled) preserves normal certificate selection behavior and avoids
+ additional Keychain and trust inspection.
+ */
+extern NSString * _Nonnull const MSID_FLIGHT_ENABLE_CBA_DIAGNOSTICS;
+/**
  Enable stricter host validation for the macOS CBA preferred-identity fallback.
  When enabled, the legacy wildcard URL-string fallback is allowed only when the
  challenge host matches or is a child of the top-level webview host. Default

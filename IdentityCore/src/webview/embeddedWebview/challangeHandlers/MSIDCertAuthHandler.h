@@ -33,6 +33,19 @@ NS_ASSUME_NONNULL_BEGIN
 
 @end
 
+#if TARGET_OS_OSX
+@interface MSIDCertAuthDiagnostics : NSObject
+
++ (nullable NSString *)sha256HashForData:(nullable NSData *)data;
++ (NSArray<NSString *> *)hashesForDistinguishedNames:(nullable NSArray<NSData *> *)names;
++ (BOOL)matchesAcceptableDistinguishedNames:(NSArray<NSData *> *)acceptableNames identityDistinguishedNames:(NSArray<NSData *> *)identityNames;
++ (NSString *)stageSummaryForStage:(NSString *)stage status:(int32_t)status identityCount:(NSUInteger)identityCount pivCount:(NSUInteger)pivCount;
++ (NSString *)stageClassificationForUnfilteredStatus:(int32_t)unfilteredStatus unfilteredPIVCount:(NSUInteger)unfilteredPIVCount currentValidStatus:(int32_t)currentValidStatus currentValidPIVCount:(NSUInteger)currentValidPIVCount issuerFilterStatus:(int32_t)issuerFilterStatus issuerFilteredPIVCount:(NSUInteger)issuerFilteredPIVCount;
++ (NSString *)pickerOutcomeSummaryForFilteredResultCount:(NSUInteger)filteredResultCount pivCount:(NSUInteger)pivCount passedFingerprints:(NSArray<NSString *> *)fingerprints passedTokenIDHashes:(NSArray<NSString *> *)tokenHashes outcome:(NSString *)outcome selectedFingerprint:(nullable NSString *)selectedFingerprint;
+
+@end
+#endif
+
 NS_ASSUME_NONNULL_END
 
 #endif /* MSIDCertAuthHandler_h */
