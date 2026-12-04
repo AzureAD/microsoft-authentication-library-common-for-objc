@@ -36,6 +36,7 @@
 #import "MSIDAssymetricKeyLookupAttributes.h"
 #import "MSIDKeychainTokenCache.h"
 #import "MSIDMacKeychainTokenCache.h"
+#import "NSString+MSIDExtensions.h"
 #import "MSIDError.h"
 #import "MSIDKeyOperationUtil.h"
 
@@ -90,6 +91,11 @@ NSString *const mockDefaultKeychainGroup = @"com.apple.dt.xctest.tool";
                                                     error:&error];
     XCTAssertNotNil(signedAT);
     XCTAssertNil(error);
+
+    NSArray<NSString *> *jwtParts = [signedAT componentsSeparatedByString:@"."];
+    XCTAssertEqual(jwtParts.count, 3);
+    NSDictionary *header = [[jwtParts.firstObject msidBase64UrlDecode] msidJson];
+    XCTAssertEqualObjects(header[@"typ"], @"pop");
 }
 
 - (void)test_initWithExternalKeyPair_ShouldUseProvidedPairWithoutKeyGenerator
