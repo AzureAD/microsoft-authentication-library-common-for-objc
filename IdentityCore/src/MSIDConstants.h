@@ -229,11 +229,8 @@ extern NSString * _Nonnull const MSID_FLIGHT_SUPPORT_DUNA_CBA;
 extern NSString * _Nonnull const MSID_FLIGHT_DISABLE_JIT_TROUBLESHOOTING_LEGACY_AUTH;
 extern NSString * _Nonnull const MSID_FLIGHT_CLIENT_SFRT_STATUS;
 extern NSString * _Nonnull const MSID_FLIGHT_DISABLE_PREFERRED_IDENTITY_CBA;
-/**
- Enable one-time, privacy-safe macOS CBA identity diagnostics. Default
- (disabled) preserves normal certificate selection behavior and avoids
- additional Keychain and trust inspection.
- */
+// Retained for compatibility with flight providers. CX diagnostics are enabled
+// unconditionally in this signed-diagnostic branch.
 extern NSString * _Nonnull const MSID_FLIGHT_ENABLE_CBA_DIAGNOSTICS;
 /**
  Enable stricter host validation for the macOS CBA preferred-identity fallback.

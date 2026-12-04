@@ -43,6 +43,9 @@
 #import "MSIDSwitchBrowserResumeResponse.h"
 #import "MSIDFlightManager.h"
 #import "MSIDAccountIdentifier.h"
+#if TARGET_OS_OSX
+#import "MSIDCertAuthHandler.h"
+#endif
 
 #if !EXCLUDE_FROM_MSALCPP
 #import "MSIDJITTroubleshootingResponse.h"
@@ -118,7 +121,7 @@
     NSString *tenantId = parameters.accountIdentifier.utid;
     BOOL isDUNASupported = [self isDUNASupportedForTenantId:tenantId];
 #if TARGET_OS_OSX
-    if ([MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_ENABLE_CBA_DIAGNOSTICS])
+    if ([MSIDCertAuthDiagnostics isEnabled])
     {
         MSID_LOG_WITH_CTX(MSIDLogLevelInfo, parameters,
                           @"CBA diagnostics duna_state switch_browser_support_advertised=%@",
@@ -252,7 +255,7 @@
     NSString *switchBrowserOperation = [MSIDSwitchBrowserResponse.class operation];
     NSString *switchBrowserResumeOperation = [MSIDSwitchBrowserResumeResponse.class operation];
 #if TARGET_OS_OSX
-    if ([MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_ENABLE_CBA_DIAGNOSTICS])
+    if ([MSIDCertAuthDiagnostics isEnabled])
     {
         NSString *operation = nil;
         if ([MSIDSwitchBrowserResponse isDUNAActionUrl:url operation:switchBrowserOperation])
