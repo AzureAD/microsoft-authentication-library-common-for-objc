@@ -42,6 +42,60 @@
 #import "MSIDTestCacheAccessorHelper.h"
 #import "MSIDFlightManager.h"
 #import "MSIDFlightManagerMockProvider.h"
+#import "MSIDAADV1BrokerResponse.h"
+
+@interface MSIDAADV1BrokerResponseTests : XCTestCase
+
+@end
+
+@implementation MSIDAADV1BrokerResponseTests
+
+- (void)testInitWithDictionary_whenIdTokenIsMalformed_shouldReturnNilAndPreserveMismatch
+{
+    for (id idToken in @[@"", @" \t\n", @42, @YES, NSNull.null, @[], @{}])
+    {
+        NSDictionary *response = @{
+            @"authority": @"https://login.microsoftonline.com/common",
+            @"client_id": @"my_client_id",
+            @"resource": @"https://graph.windows.net",
+            @"id_token": idToken,
+            @"application_token": @"test-application-token"
+        };
+        NSError *error = nil;
+        MSIDAADV1BrokerResponse *brokerResponse = [[MSIDAADV1BrokerResponse alloc] initWithDictionary:response error:&error];
+
+        XCTAssertNil(brokerResponse);
+        XCTAssertEqualObjects(error.domain, MSIDOAuthErrorDomain);
+        XCTAssertEqual(error.code, MSIDErrorAgeAssuranceTargetMismatch);
+        XCTAssertNil([[MSIDAADV1BrokerResponse alloc] initWithDictionary:response error:nil]);
+    }
+}
+
+- (void)testInitWithDictionary_whenIdTokenIsAbsentOrValid_shouldReturnBrokerResponse
+{
+    NSString *idToken = [MSIDTestIdTokenUtil idTokenWithName:@"Contoso" upn:@"user@contoso.com" oid:nil tenantId:@"contoso.com-guid"];
+    NSMutableDictionary *response = [@{
+        @"authority": @"https://login.microsoftonline.com/common",
+        @"client_id": @"my_client_id",
+        @"resource": @"https://graph.windows.net",
+        @"application_token": @"test-application-token"
+    } mutableCopy];
+
+    for (NSNumber *includeIdToken in @[@NO, @YES])
+    {
+        response[@"id_token"] = includeIdToken.boolValue ? idToken : nil;
+        NSError *error = nil;
+        MSIDAADV1BrokerResponse *brokerResponse = [[MSIDAADV1BrokerResponse alloc] initWithDictionary:response error:&error];
+
+        XCTAssertNotNil(brokerResponse);
+        XCTAssertNotNil(brokerResponse.tokenResponse);
+        XCTAssertNil(error);
+        XCTAssertEqualObjects(brokerResponse.tokenResponse.idToken, response[@"id_token"]);
+        XCTAssertEqualObjects(brokerResponse.applicationToken, @"test-application-token");
+    }
+}
+
+@end
 
 @interface MSIDLegacyBrokerResponseHandlerTests : XCTestCase
 
