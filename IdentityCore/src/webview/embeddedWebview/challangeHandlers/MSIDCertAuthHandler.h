@@ -47,20 +47,20 @@ NS_ASSUME_NONNULL_BEGIN
 + (NSDictionary *)diagnosticIdentityQueryWithIssuers:(nullable NSArray<NSData *> *)issuers validityFilter:(BOOL)validityFilter;
 + (NSString *)stageSummaryForStage:(NSString *)stage status:(int32_t)status identityCount:(NSUInteger)identityCount pivCount:(NSUInteger)pivCount;
 + (NSString *)productionQuerySummaryForStatus:(int32_t)status
-+                                 resultCount:(NSUInteger)resultCount
-+                                    pivCount:(NSUInteger)pivCount
-+                        candidateFingerprints:(NSArray<NSString *> *)candidateFingerprints
-+                    candidateTokenIDHashes:(NSArray<NSString *> *)candidateTokenIDHashes;
+                                 resultCount:(NSUInteger)resultCount
+                                    pivCount:(NSUInteger)pivCount
+                        candidateFingerprints:(NSArray<NSString *> *)candidateFingerprints
+                    candidateTokenIDHashes:(NSArray<NSString *> *)candidateTokenIDHashes;
 + (NSString *)stageClassificationForUnfilteredStatus:(int32_t)unfilteredStatus unfilteredPIVCount:(NSUInteger)unfilteredPIVCount currentValidStatus:(int32_t)currentValidStatus currentValidPIVCount:(NSUInteger)currentValidPIVCount issuerFilterStatus:(int32_t)issuerFilterStatus issuerFilteredPIVCount:(NSUInteger)issuerFilteredPIVCount;
 + (NSString *)pickerOutcomeSummaryForFilteredResultCount:(NSUInteger)filteredResultCount pivCount:(NSUInteger)pivCount passedFingerprints:(NSArray<NSString *> *)fingerprints passedTokenIDHashes:(NSArray<NSString *> *)tokenHashes outcome:(NSString *)outcome selectedFingerprint:(nullable NSString *)selectedFingerprint;
 + (NSString *)preferredIdentityDecisionSummaryWithPersistenceEnabled:(BOOL)persistenceEnabled
-+                                                   exactHostResult:(NSString *)exactHostResult
-+                                                  fallbackAttempted:(BOOL)fallbackAttempted
-+                                                     fallbackResult:(NSString *)fallbackResult
-+                                                fallbackBlockReason:(NSString *)fallbackBlockReason
-+                                                     validityResult:(NSString *)validityResult
-+                                                    fingerprintHash:(nullable NSString *)fingerprintHash
-+                                                   preferredUsed:(BOOL)preferredUsed;
+                                                   exactHostResult:(NSString *)exactHostResult
+                                                  fallbackAttempted:(BOOL)fallbackAttempted
+                                                     fallbackResult:(NSString *)fallbackResult
+                                                fallbackBlockReason:(NSString *)fallbackBlockReason
+                                                     validityResult:(NSString *)validityResult
+                                                    fingerprintHash:(nullable NSString *)fingerprintHash
+                                                   preferredUsed:(BOOL)preferredUsed;
 
 @end
 #endif
