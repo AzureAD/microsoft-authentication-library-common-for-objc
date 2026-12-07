@@ -36,7 +36,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 /// Stable WebKit endpoint; the request action identifies the supported operation.
-FOUNDATION_EXPORT NSString * const MSIDWebCPScriptMessageHandlerName;
+FOUNDATION_EXPORT NSString *const MSIDWebCPScriptMsgHandlerName;
 
 @interface MSIDWebCPScriptMessageHandler : NSObject <WKScriptMessageHandlerWithReply>
 
