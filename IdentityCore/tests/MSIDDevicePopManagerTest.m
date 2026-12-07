@@ -34,8 +34,6 @@
 #endif
 #import "MSIDConstants.h"
 #import "MSIDAssymetricKeyLookupAttributes.h"
-#import "MSIDKeychainTokenCache.h"
-#import "MSIDMacKeychainTokenCache.h"
 #import "NSString+MSIDExtensions.h"
 #import "MSIDError.h"
 #import "MSIDKeyOperationUtil.h"
@@ -46,7 +44,11 @@
 
 @implementation MSIDDevicePopManagerTest
 
+#if TARGET_OS_IPHONE
+NSString *const mockDefaultKeychainGroup = @"com.microsoft.MSIDTestsHostApp";
+#else
 NSString *const mockDefaultKeychainGroup = @"com.apple.dt.xctest.tool";
+#endif
 
 - (MSIDDevicePopManager *)test_initWithValidCacheConfig
 {
@@ -58,7 +60,7 @@ NSString *const mockDefaultKeychainGroup = @"com.apple.dt.xctest.tool";
     
 #if TARGET_OS_IPHONE
     
-    msidCacheConfig = [[MSIDCacheConfig alloc] initWithKeychainGroup:[MSIDKeychainTokenCache defaultKeychainGroup]];
+    msidCacheConfig = [[MSIDCacheConfig alloc] initWithKeychainGroup:mockDefaultKeychainGroup];
     keyPairAttributes = [MSIDAssymetricKeyLookupAttributes new];
 
 #else
@@ -314,7 +316,7 @@ NSString *const mockDefaultKeychainGroup = @"com.apple.dt.xctest.tool";
 - (MSIDAssymetricKeyKeychainGenerator *)keyGenerator
 {
 #if TARGET_OS_IPHONE
-    return [[MSIDAssymetricKeyKeychainGenerator alloc] initWithGroup:nil error:nil];
+    return [[MSIDAssymetricKeyKeychainGenerator alloc] initWithGroup:mockDefaultKeychainGroup error:nil];
 #else
     return [[MSIDAssymetricKeyLoginKeychainGenerator alloc] initWithGroup:nil error:nil];
 #endif
