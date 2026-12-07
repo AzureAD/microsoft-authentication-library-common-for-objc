@@ -22,6 +22,7 @@
 // THE SOFTWARE.
 
 #import <CryptoTokenKit/TKTokenWatcher.h>
+#import <dlfcn.h>
 #import "MSIDCertAuthHandler.h"
 #import "MSIDCertificateChooser.h"
 #import "NSDate+MSIDExtensions.h"
@@ -33,16 +34,79 @@
 #import "NSData+MSIDExtensions.h"
 static NSString *const MSIDCBADiagnosticPIVTokenIDPrefix = @"com.apple.pivtoken:";
 static NSString *const MSIDCBADiagnosticUnavailable = @"unavailable";
+static NSMutableSet<NSString *> *MSIDCBADiagnosticActiveInventoryKeys = nil;
+
+typedef CFDataRef (*MSIDCertificateCopySequenceFunction)(SecCertificateRef);
+typedef CFIndex (*MSIDTrustCertificateCountFunction)(SecTrustRef);
+typedef SecCertificateRef (*MSIDTrustCertificateAtIndexFunction)(SecTrustRef, CFIndex);
+
+static CFDataRef MSIDCopyCertificateSequence(SecCertificateRef certificate, const char *symbolName)
+{
+    if (!certificate || !symbolName)
+    {
+        return NULL;
+    }
+
+    MSIDCertificateCopySequenceFunction copySequence =
+        (MSIDCertificateCopySequenceFunction)dlsym(RTLD_DEFAULT, symbolName);
+    return copySequence ? copySequence(certificate) : NULL;
+}
+
+static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
+{
+    if (!trust)
+    {
+        return @[];
+    }
+
+    MSIDTrustCertificateCountFunction getCount =
+        (MSIDTrustCertificateCountFunction)dlsym(RTLD_DEFAULT, "SecTrustGetCertificateCount");
+    MSIDTrustCertificateAtIndexFunction getCertificateAtIndex =
+        (MSIDTrustCertificateAtIndexFunction)dlsym(RTLD_DEFAULT, "SecTrustGetCertificateAtIndex");
+    if (!getCount || !getCertificateAtIndex)
+    {
+        return @[];
+    }
+
+    CFIndex count = getCount(trust);
+    NSMutableArray *certificates = [NSMutableArray arrayWithCapacity:count];
+    for (CFIndex index = 0; index < count; index++)
+    {
+        SecCertificateRef certificate = getCertificateAtIndex(trust, index);
+        if (certificate)
+        {
+            [certificates addObject:(__bridge id)certificate];
+        }
+    }
+    return [certificates copy];
+}
+
 @interface MSIDCertAuthDiagnostics ()
 
-+ (void)captureOneTimeIdentityInventoryWithDistinguishedNames:(NSArray<NSData *> *)names correlationId:(NSUUID *)correlationId;
++ (void)captureIdentityInventoryForAttemptWithDistinguishedNames:(NSArray<NSData *> *)names
+                                                   correlationId:(NSUUID *)correlationId
+                                                       attemptId:(NSUUID *)attemptId
+                                                      completion:(void (^)(BOOL captureStarted))completion;
 + (void)captureIdentityInventoryWithDistinguishedNames:(NSArray<NSData *> *)names correlationId:(NSUUID *)correlationId;
-+ (nullable NSDictionary *)pickerSummaryForQueryResult:(CFTypeRef)queryResult;
++ (BOOL)beginIdentityInventoryCaptureForCorrelationId:(NSUUID *)correlationId attemptId:(NSUUID *)attemptId;
++ (void)finishIdentityInventoryCaptureForCorrelationId:(NSUUID *)correlationId attemptId:(NSUUID *)attemptId;
++ (nullable NSDictionary *)pickerSummaryForQueryResult:(nullable id)queryResult;
 + (void)logPickerOutcomeForSummary:(NSDictionary *)summary selectedIdentity:(nullable SecIdentityRef)identity correlationId:(NSUUID *)correlationId;
++ (void)logProductionQueryForStatus:(OSStatus)status summary:(NSDictionary *)summary correlationId:(NSUUID *)correlationId;
 + (NSArray *)identitiesFromQueryResult:(nullable id)queryResult;
++ (NSDictionary *)identityQueryWithIssuers:(nullable NSArray<NSData *> *)issuers validityFilter:(BOOL)validityFilter;
 + (NSDictionary *)stageResultForName:(NSString *)name validityFilter:(BOOL)validityFilter issuers:(nullable NSArray<NSData *> *)issuers acceptableNames:(NSArray<NSData *> *)acceptableNames correlationId:(NSUUID *)correlationId;
 + (NSDictionary *)identityHashSummary:(SecIdentityRef)identity;
++ (nullable NSString *)fingerprintForIdentity:(SecIdentityRef)identity;
++ (NSDictionary *)distinguishedNameSequencesForCertificate:(SecCertificateRef)certificate;
++ (NSDictionary *)distinguishedNameHashSummaryForSequences:(NSDictionary *)sequences;
++ (NSDictionary *)distinguishedNameHashSummaryForCertificate:(SecCertificateRef)certificate;
++ (void)appendDistinguishedNameDiagnosticsForCertificate:(SecCertificateRef)certificate
+                                               rawNames:(NSMutableArray<NSData *> *)rawNames
+                                        normalizedNames:(NSMutableArray<NSData *> *)normalizedNames
+                                              hashSummaries:(NSMutableArray<NSDictionary *> *)hashSummaries;
 + (NSDictionary *)identityDiagnostics:(SecIdentityRef)identity acceptableDistinguishedNames:(NSArray<NSData *> *)names;
++ (NSArray *)certificatesFromTrust:(SecTrustRef)trust useModernAPI:(BOOL)useModernAPI;
 + (NSDictionary *)trustFailureSummaryWithStatus:(OSStatus)status;
 + (BOOL)isCompletedStageStatus:(OSStatus)status;
 @end
@@ -78,10 +142,79 @@ static NSString *const MSIDCBADiagnosticUnavailable = @"unavailable";
     return [[NSSet setWithArray:acceptableNames] intersectsSet:[NSSet setWithArray:identityNames]];
 }
 
++ (NSDictionary<NSString *, NSString *> *)distinguishedNameMatchSummaryWithAcceptableNames:(NSArray<NSData *> *)acceptableNames
+                                                                    rawIdentityNames:(NSArray<NSData *> *)rawIdentityNames
+                                                             normalizedIdentityNames:(NSArray<NSData *> *)normalizedIdentityNames
+{
+    NSString *rawMatch = @"unavailable";
+    NSString *normalizedMatch = @"unavailable";
+    if (acceptableNames.count == 0)
+    {
+        rawMatch = @"not_applicable";
+        normalizedMatch = @"not_applicable";
+    }
+    else
+    {
+        if (rawIdentityNames.count > 0)
+        {
+            rawMatch = [self matchesAcceptableDistinguishedNames:acceptableNames
+                                        identityDistinguishedNames:rawIdentityNames] ? @"YES" : @"NO";
+        }
+        if (normalizedIdentityNames.count > 0)
+        {
+            normalizedMatch = [self matchesAcceptableDistinguishedNames:acceptableNames
+                                               identityDistinguishedNames:normalizedIdentityNames] ? @"YES" : @"NO";
+        }
+    }
+
+    return @{@"acceptable_dn_match": rawMatch,
+             @"acceptable_dn_match_normalized": normalizedMatch};
+}
+
++ (NSDictionary *)identityQueryWithIssuers:(nullable NSArray<NSData *> *)issuers
+                         validityFilter:(BOOL)validityFilter
+{
+    NSMutableDictionary *query =
+    [@{(id)kSecClass: (id)kSecClassIdentity,
+       (id)kSecReturnRef: @YES,
+       (id)kSecMatchLimit: (id)kSecMatchLimitAll} mutableCopy];
+    if (validityFilter)
+    {
+        query[(id)kSecMatchValidOnDate] = (id)kCFNull;
+    }
+    if (issuers.count > 0)
+    {
+        query[(id)kSecMatchIssuers] = issuers;
+    }
+    return [query copy];
+}
+
++ (NSDictionary *)productionIdentityQueryWithIssuers:(nullable NSArray<NSData *> *)issuers
+{
+    return [self identityQueryWithIssuers:issuers validityFilter:YES];
+}
+
++ (NSDictionary *)diagnosticIdentityQueryWithIssuers:(nullable NSArray<NSData *> *)issuers
+                                   validityFilter:(BOOL)validityFilter
+{
+    return [self identityQueryWithIssuers:issuers validityFilter:validityFilter];
+}
+
 + (NSString *)stageSummaryForStage:(NSString *)stage status:(int32_t)status identityCount:(NSUInteger)identityCount pivCount:(NSUInteger)pivCount
 {
     return [NSString stringWithFormat:@"stage=%@ status=%d identity_count=%lu piv_count=%lu",
             stage, (int)status, (unsigned long)identityCount, (unsigned long)pivCount];
+}
+
++ (NSString *)productionQuerySummaryForStatus:(int32_t)status
+                                 resultCount:(NSUInteger)resultCount
+                                    pivCount:(NSUInteger)pivCount
+                        candidateFingerprints:(NSArray<NSString *> *)candidateFingerprints
+                      candidateTokenIDHashes:(NSArray<NSString *> *)candidateTokenIDHashes
+{
+    return [NSString stringWithFormat:@"status=%d result_count=%lu piv_count=%lu candidate_fingerprints=%@ candidate_token_id_hashes=%@",
+            (int)status, (unsigned long)resultCount, (unsigned long)pivCount,
+            candidateFingerprints ?: @[], candidateTokenIDHashes ?: @[]];
 }
 
 + (NSString *)stageClassificationForUnfilteredStatus:(int32_t)unfilteredStatus unfilteredPIVCount:(NSUInteger)unfilteredPIVCount
@@ -120,20 +253,105 @@ static NSString *const MSIDCBADiagnosticUnavailable = @"unavailable";
             tokenHashes ?: @[], outcome, selectedFingerprint ?: @"none"];
 }
 
-+ (void)captureOneTimeIdentityInventoryWithDistinguishedNames:(NSArray<NSData *> *)names
-                                                  correlationId:(NSUUID *)correlationId
++ (NSString *)preferredIdentityDecisionSummaryWithPersistenceEnabled:(BOOL)persistenceEnabled
+                                                   exactHostResult:(NSString *)exactHostResult
+                                                  fallbackAttempted:(BOOL)fallbackAttempted
+                                                     fallbackResult:(NSString *)fallbackResult
+                                                fallbackBlockReason:(NSString *)fallbackBlockReason
+                                                     validityResult:(NSString *)validityResult
+                                                    fingerprintHash:(nullable NSString *)fingerprintHash
+                                                   preferredUsed:(BOOL)preferredUsed
 {
-    if (![self isEnabled])
+    return [NSString stringWithFormat:@"persistence_enabled=%@ exact_host_preference=%@ url_fallback_attempted=%@ url_fallback_result=%@ url_fallback_block_reason=%@ validity_result=%@ preferred_fingerprint=%@ preferred_identity_used=%@",
+            persistenceEnabled ? @"YES" : @"NO",
+            exactHostResult ?: @"unavailable",
+            fallbackAttempted ? @"YES" : @"NO",
+            fallbackResult ?: @"unavailable",
+            fallbackBlockReason ?: @"unavailable",
+            validityResult ?: @"unavailable",
+            fingerprintHash ?: MSIDCBADiagnosticUnavailable,
+            preferredUsed ? @"YES" : @"NO"];
+}
+
++ (BOOL)beginIdentityInventoryCaptureForCorrelationId:(NSUUID *)correlationId
+                                            attemptId:(NSUUID *)attemptId
+{
+    NSString *correlationIdString = correlationId.UUIDString;
+    if (correlationIdString.length == 0)
+    {
+        return YES;
+    }
+    NSString *attemptIdString = attemptId.UUIDString;
+    NSString *inventoryKey = attemptIdString.length > 0
+        ? [NSString stringWithFormat:@"%@:%@", correlationIdString, attemptIdString]
+        : correlationIdString;
+
+    @synchronized(MSIDCertAuthDiagnostics.class)
+    {
+        if (!MSIDCBADiagnosticActiveInventoryKeys)
+        {
+            MSIDCBADiagnosticActiveInventoryKeys = [NSMutableSet new];
+        }
+        if ([MSIDCBADiagnosticActiveInventoryKeys containsObject:inventoryKey])
+        {
+            return NO;
+        }
+        [MSIDCBADiagnosticActiveInventoryKeys addObject:inventoryKey];
+    }
+    return YES;
+}
+
++ (void)finishIdentityInventoryCaptureForCorrelationId:(NSUUID *)correlationId
+                                           attemptId:(NSUUID *)attemptId
+{
+    NSString *correlationIdString = correlationId.UUIDString;
+    if (correlationIdString.length == 0)
     {
         return;
     }
-    static dispatch_once_t onceToken;
+    NSString *attemptIdString = attemptId.UUIDString;
+    NSString *inventoryKey = attemptIdString.length > 0
+        ? [NSString stringWithFormat:@"%@:%@", correlationIdString, attemptIdString]
+        : correlationIdString;
+
+    @synchronized(MSIDCertAuthDiagnostics.class)
+    {
+        [MSIDCBADiagnosticActiveInventoryKeys removeObject:inventoryKey];
+    }
+}
+
++ (void)captureIdentityInventoryForAttemptWithDistinguishedNames:(NSArray<NSData *> *)names
+                                                   correlationId:(NSUUID *)correlationId
+                                                       attemptId:(NSUUID *)attemptId
+                                                      completion:(void (^)(BOOL captureStarted))completion
+{
+    if (![self isEnabled])
+    {
+        if (completion)
+        {
+            completion(NO);
+        }
+        return;
+    }
+    if (![self beginIdentityInventoryCaptureForCorrelationId:correlationId
+                                                   attemptId:attemptId])
+    {
+        if (completion)
+        {
+            completion(NO);
+        }
+        return;
+    }
+
     NSArray<NSData *> *namesCopy = [names copy] ?: @[];
     NSUUID *correlationCopy = [correlationId copy];
-    dispatch_once(&onceToken, ^{
-        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
-            [self captureIdentityInventoryWithDistinguishedNames:namesCopy correlationId:correlationCopy];
-        });
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
+        [self captureIdentityInventoryWithDistinguishedNames:namesCopy correlationId:correlationCopy];
+        [self finishIdentityInventoryCaptureForCorrelationId:correlationCopy attemptId:attemptId];
+        if (completion)
+        {
+            completion(YES);
+        }
     });
 }
 
@@ -195,20 +413,12 @@ static NSString *const MSIDCBADiagnosticUnavailable = @"unavailable";
                        acceptableNames:(NSArray<NSData *> *)acceptableNames
                         correlationId:(NSUUID *)correlationId
 {
-    NSMutableDictionary *query = [@{(id)kSecClass: (id)kSecClassIdentity,
-                                    (id)kSecReturnRef: @YES,
-                                    (id)kSecMatchLimit: (id)kSecMatchLimitAll} mutableCopy];
-    if (validityFilter)
-    {
-        query[(id)kSecMatchValidOnDate] = (id)kCFNull;
-    }
-    if (issuers.count > 0)
-    {
-        query[(id)kSecMatchIssuers] = issuers;
-    }
+    NSDictionary *query = [self diagnosticIdentityQueryWithIssuers:issuers
+                                                    validityFilter:validityFilter];
     CFTypeRef result = NULL;
     OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
-    NSArray *identities = [self identitiesFromQueryResult:result ? CFBridgingRelease(result) : nil];
+    id retainedResult = result ? CFBridgingRelease(result) : nil;
+    NSArray *identities = [self identitiesFromQueryResult:retainedResult];
     NSUInteger pivCount = 0;
     for (id identity in identities)
     {
@@ -220,17 +430,50 @@ static NSString *const MSIDCBADiagnosticUnavailable = @"unavailable";
                               acceptableDistinguishedNames:acceptableNames];
         pivCount += [details[@"is_piv"] boolValue] ? 1 : 0;
         MSID_LOG_WITH_CORR(MSIDLogLevelInfo, correlationId,
-                           @"CBA diagnostics identity_stage stage=%@ fingerprint=%@ token_id_hash=%@ is_piv=%@ token_status=%@ current_valid=%@ signing=%@ client_auth_trust=%@ trust_error_domain=%@ trust_error_code=%@ chain_count=%lu chain_fingerprints=%@ chain_dn_hashes=%@ acceptable_dn_match=%@",
+                           @"CBA diagnostics identity_stage stage=%@ fingerprint=%@ token_id_hash=%@ is_piv=%@ token_status=%@ current_valid=%@ signing=%@ client_auth_trust=%@ trust_error_domain=%@ trust_error_code=%@ network_fetch=%@ chain_count=%lu chain_fingerprints=%@ certificate_dn_hashes=%@ acceptable_dn_match=%@ acceptable_dn_match_normalized=%@ trust_interpretation=%@",
                            name, details[@"fingerprint"], details[@"token_hash"],
                            [details[@"is_piv"] boolValue] ? @"YES" : @"NO", details[@"token_status"],
                            details[@"current_valid"], details[@"signing"],
                            details[@"trust_success"], details[@"trust_domain"], details[@"trust_code"],
+                           details[@"network_fetch"],
                            (unsigned long)[details[@"chain_count"] unsignedIntegerValue],
-                           details[@"chain_fingerprints"], details[@"chain_dn_hashes"], details[@"acceptable_dn_match"]);
+                           details[@"chain_fingerprints"], details[@"certificate_dn_hashes"],
+                           details[@"acceptable_dn_match"], details[@"acceptable_dn_match_normalized"],
+                           details[@"trust_interpretation"]);
+        if (![details[@"trust_success"] isEqualToString:@"YES"])
+        {
+            MSID_LOG_WITH_CORR(MSIDLogLevelInfo, correlationId,
+                               @"CBA diagnostics trust_failure network_fetch=NO trust_status=%@ trust_error_domain=%@ trust_error_code=%@ interpretation=%@",
+                               details[@"trust_success"], details[@"trust_domain"], details[@"trust_code"],
+                               details[@"trust_interpretation"]);
+        }
     }
     MSID_LOG_WITH_CORR(MSIDLogLevelInfo, correlationId, @"CBA diagnostics stage_summary %@",
                        [self stageSummaryForStage:name status:status identityCount:identities.count pivCount:pivCount]);
-    return @{@"status": @(status), @"piv_count": @(pivCount)};
+    return @{@"status": @(status), @"result_count": @(identities.count), @"piv_count": @(pivCount)};
+}
+
++ (nullable NSString *)fingerprintForIdentity:(SecIdentityRef)identity
+{
+    if (!identity)
+    {
+        return nil;
+    }
+
+    SecCertificateRef certificate = NULL;
+    OSStatus status = SecIdentityCopyCertificate(identity, &certificate);
+    if (status != errSecSuccess && certificate)
+    {
+        CFRelease(certificate);
+        certificate = NULL;
+    }
+    NSString *fingerprint = certificate
+        ? [self sha256HashForData:CFBridgingRelease(SecCertificateCopyData(certificate))] : nil;
+    if (certificate)
+    {
+        CFRelease(certificate);
+    }
+    return fingerprint;
 }
 
 + (NSDictionary *)identityHashSummary:(SecIdentityRef)identity
@@ -250,23 +493,80 @@ static NSString *const MSIDCBADiagnosticUnavailable = @"unavailable";
     id tokenIDValue = attributes[(id)kSecAttrTokenID];
     NSString *tokenID = [tokenIDValue isKindOfClass:NSString.class] ? tokenIDValue : nil;
     NSString *tokenHash = [self sha256HashForData:[tokenID dataUsingEncoding:NSUTF8StringEncoding]];
-    SecCertificateRef certificate = NULL;
-    OSStatus certificateStatus = SecIdentityCopyCertificate(identity, &certificate);
-    if (certificateStatus != errSecSuccess && certificate)
-    {
-        CFRelease(certificate);
-        certificate = NULL;
-    }
-    NSString *fingerprint = certificate
-        ? [self sha256HashForData:CFBridgingRelease(SecCertificateCopyData(certificate))] : nil;
-    if (certificate)
-    {
-        CFRelease(certificate);
-    }
+    NSString *fingerprint = [self fingerprintForIdentity:identity];
     return @{@"fingerprint": fingerprint ?: MSIDCBADiagnosticUnavailable,
              @"token_hash": tokenHash ?: MSIDCBADiagnosticUnavailable,
              @"is_piv": @([tokenID hasPrefix:MSIDCBADiagnosticPIVTokenIDPrefix]),
              @"token_status": @(tokenStatus)};
+}
+
++ (NSDictionary *)distinguishedNameSequencesForCertificate:(SecCertificateRef)certificate
+{
+    NSMutableDictionary *sequences = [NSMutableDictionary new];
+    CFDataRef rawIssuer = MSIDCopyCertificateSequence(certificate, "SecCertificateCopyIssuerSequence");
+    if (rawIssuer)
+    {
+        sequences[@"issuer_raw"] = CFBridgingRelease(rawIssuer);
+    }
+    CFDataRef rawSubject = MSIDCopyCertificateSequence(certificate, "SecCertificateCopySubjectSequence");
+    if (rawSubject)
+    {
+        sequences[@"subject_raw"] = CFBridgingRelease(rawSubject);
+    }
+    CFDataRef normalizedIssuer = SecCertificateCopyNormalizedIssuerSequence(certificate);
+    if (normalizedIssuer)
+    {
+        sequences[@"issuer_normalized"] = CFBridgingRelease(normalizedIssuer);
+    }
+    CFDataRef normalizedSubject = SecCertificateCopyNormalizedSubjectSequence(certificate);
+    if (normalizedSubject)
+    {
+        sequences[@"subject_normalized"] = CFBridgingRelease(normalizedSubject);
+    }
+    return [sequences copy];
+}
+
++ (NSDictionary *)distinguishedNameHashSummaryForSequences:(NSDictionary *)sequences
+{
+    return @{@"issuer_raw": [self sha256HashForData:sequences[@"issuer_raw"]] ?: MSIDCBADiagnosticUnavailable,
+             @"subject_raw": [self sha256HashForData:sequences[@"subject_raw"]] ?: MSIDCBADiagnosticUnavailable,
+             @"issuer_normalized": [self sha256HashForData:sequences[@"issuer_normalized"]] ?: MSIDCBADiagnosticUnavailable,
+             @"subject_normalized": [self sha256HashForData:sequences[@"subject_normalized"]] ?: MSIDCBADiagnosticUnavailable};
+}
+
++ (NSDictionary *)distinguishedNameHashSummaryForCertificate:(SecCertificateRef)certificate
+{
+    return [self distinguishedNameHashSummaryForSequences:
+            [self distinguishedNameSequencesForCertificate:certificate]];
+}
+
++ (void)appendDistinguishedNameDiagnosticsForCertificate:(SecCertificateRef)certificate
+                                               rawNames:(NSMutableArray<NSData *> *)rawNames
+                                        normalizedNames:(NSMutableArray<NSData *> *)normalizedNames
+                                              hashSummaries:(NSMutableArray<NSDictionary *> *)hashSummaries
+{
+    NSDictionary *sequences = [self distinguishedNameSequencesForCertificate:certificate];
+    NSData *rawIssuer = sequences[@"issuer_raw"];
+    NSData *rawSubject = sequences[@"subject_raw"];
+    NSData *normalizedIssuer = sequences[@"issuer_normalized"];
+    NSData *normalizedSubject = sequences[@"subject_normalized"];
+    if (rawIssuer)
+    {
+        [rawNames addObject:rawIssuer];
+    }
+    if (rawSubject)
+    {
+        [rawNames addObject:rawSubject];
+    }
+    if (normalizedIssuer)
+    {
+        [normalizedNames addObject:normalizedIssuer];
+    }
+    if (normalizedSubject)
+    {
+        [normalizedNames addObject:normalizedSubject];
+    }
+    [hashSummaries addObject:[self distinguishedNameHashSummaryForSequences:sequences]];
 }
 
 + (NSDictionary *)identityDiagnostics:(SecIdentityRef)identity
@@ -276,10 +576,17 @@ static NSString *const MSIDCBADiagnosticUnavailable = @"unavailable";
     NSString *currentValid = MSIDCBADiagnosticUnavailable;
     NSString *signing = MSIDCBADiagnosticUnavailable;
     NSDictionary *trust = nil;
+    NSMutableArray<NSData *> *rawNames = [NSMutableArray new];
+    NSMutableArray<NSData *> *normalizedNames = [NSMutableArray new];
+    NSMutableArray<NSDictionary *> *certificateDNHashSummaries = [NSMutableArray new];
     SecCertificateRef certificate = NULL;
     OSStatus status = SecIdentityCopyCertificate(identity, &certificate);
     if (status == errSecSuccess && certificate)
     {
+        [self appendDistinguishedNameDiagnosticsForCertificate:certificate
+                                                      rawNames:rawNames
+                                               normalizedNames:normalizedNames
+                                                  hashSummaries:certificateDNHashSummaries];
         NSArray *keys = @[(id)kSecOIDX509V1ValidityNotBefore,
                           (id)kSecOIDX509V1ValidityNotAfter, (id)kSecOIDKeyUsage];
         CFErrorRef valuesError = NULL;
@@ -321,40 +628,40 @@ static NSString *const MSIDCBADiagnosticUnavailable = @"unavailable";
                 CFErrorRef trustError = NULL;
                 BOOL success = SecTrustEvaluateWithError(trustRef, &trustError);
                 NSError *error = CFBridgingRelease(trustError);
-                NSArray *chain = CFBridgingRelease(SecTrustCopyCertificateChain(trustRef)) ?: @[];
-                NSMutableArray<NSString *> *chainFingerprints = [NSMutableArray arrayWithCapacity:chain.count];
-                NSMutableArray<NSData *> *chainNames = [NSMutableArray array];
-                CFDataRef leafIssuer = SecCertificateCopyNormalizedIssuerSequence(certificate);
-                if (leafIssuer)
+                BOOL useModernTrustChainAPI = NO;
+                if (@available(macOS 12.0, *))
                 {
-                    [chainNames addObject:CFBridgingRelease(leafIssuer)];
+                    useModernTrustChainAPI = YES;
                 }
+                NSArray *chain = [self certificatesFromTrust:trustRef
+                                              useModernAPI:useModernTrustChainAPI];
+                NSMutableArray<NSString *> *chainFingerprints = [NSMutableArray arrayWithCapacity:chain.count];
                 for (id object in chain)
                 {
+                    if (CFGetTypeID((__bridge CFTypeRef)object) != SecCertificateGetTypeID())
+                    {
+                        continue;
+                    }
                     SecCertificateRef chainCertificate = (__bridge SecCertificateRef)object;
                     NSString *hash = [self sha256HashForData:CFBridgingRelease(SecCertificateCopyData(chainCertificate))];
                     if (hash)
                     {
                         [chainFingerprints addObject:hash];
                     }
-                    CFDataRef subject = SecCertificateCopyNormalizedSubjectSequence(chainCertificate);
-                    if (subject)
+                    if (!CFEqual(chainCertificate, certificate))
                     {
-                        [chainNames addObject:CFBridgingRelease(subject)];
-                    }
-                    CFDataRef issuer = SecCertificateCopyNormalizedIssuerSequence(chainCertificate);
-                    if (issuer)
-                    {
-                        [chainNames addObject:CFBridgingRelease(issuer)];
+                        [self appendDistinguishedNameDiagnosticsForCertificate:chainCertificate
+                                                                       rawNames:rawNames
+                                                                normalizedNames:normalizedNames
+                                                                   hashSummaries:certificateDNHashSummaries];
                     }
                 }
-                NSString *dnMatch = acceptableNames.count == 0 ? @"not_applicable"
-                    : ([self matchesAcceptableDistinguishedNames:acceptableNames identityDistinguishedNames:chainNames] ? @"YES" : @"NO");
                 trust = @{@"trust_success": success ? @"YES" : @"NO",
                           @"trust_domain": error.domain ?: @"none", @"trust_code": @(error.code),
                           @"chain_count": @(chain.count), @"chain_fingerprints": [chainFingerprints copy],
-                          @"chain_dn_hashes": [self hashesForDistinguishedNames:chainNames],
-                          @"acceptable_dn_match": dnMatch};
+                          @"network_fetch": @"NO",
+                          @"trust_interpretation": success ? @"trust_validated"
+                              : @"missing_intermediate_is_local_chain_build_diagnostic_not_bad_card_evidence"};
             }
         }
         if (trustRef)
@@ -367,22 +674,47 @@ static NSString *const MSIDCBADiagnosticUnavailable = @"unavailable";
     {
         trust = [self trustFailureSummaryWithStatus:status];
     }
+    NSDictionary *distinguishedNameMatch =
+        [self distinguishedNameMatchSummaryWithAcceptableNames:acceptableNames
+                                                rawIdentityNames:rawNames
+                                         normalizedIdentityNames:normalizedNames];
     details[@"current_valid"] = currentValid;
     details[@"signing"] = signing;
+    details[@"certificate_dn_hashes"] = [certificateDNHashSummaries copy];
+    [details addEntriesFromDictionary:distinguishedNameMatch];
     [details addEntriesFromDictionary:trust];
     return [details copy];
+}
+
++ (NSArray *)certificatesFromTrust:(SecTrustRef)trust useModernAPI:(BOOL)useModernAPI
+{
+    if (!trust)
+    {
+        return @[];
+    }
+
+    if (useModernAPI)
+    {
+        if (@available(macOS 12.0, *))
+        {
+            CFArrayRef chain = SecTrustCopyCertificateChain(trust);
+            return CFBridgingRelease(chain) ?: @[];
+        }
+    }
+    return MSIDLegacyTrustCertificateChain(trust);
 }
 
 + (NSDictionary *)trustFailureSummaryWithStatus:(OSStatus)status
 {
     return @{@"trust_success": MSIDCBADiagnosticUnavailable, @"trust_domain": NSOSStatusErrorDomain,
              @"trust_code": @(status), @"chain_count": @0, @"chain_fingerprints": @[],
-             @"chain_dn_hashes": @[], @"acceptable_dn_match": MSIDCBADiagnosticUnavailable};
+             @"network_fetch": @"NO",
+             @"trust_interpretation": @"missing_intermediate_is_local_chain_build_diagnostic_not_bad_card_evidence"};
 }
 
-+ (nullable NSDictionary *)pickerSummaryForQueryResult:(CFTypeRef)queryResult
++ (nullable NSDictionary *)pickerSummaryForQueryResult:(nullable id)queryResult
 {
-    NSArray *identities = [self identitiesFromQueryResult:(__bridge id)queryResult];
+    NSArray *identities = [self identitiesFromQueryResult:queryResult];
     NSMutableArray<NSString *> *fingerprints = [NSMutableArray arrayWithCapacity:identities.count];
     NSMutableArray<NSString *> *tokenHashes = [NSMutableArray arrayWithCapacity:identities.count];
     NSUInteger pivCount = 0;
@@ -397,9 +729,23 @@ static NSString *const MSIDCBADiagnosticUnavailable = @"unavailable";
         [tokenHashes addObject:summary[@"token_hash"]];
         pivCount += [summary[@"is_piv"] boolValue] ? 1 : 0;
     }
-    return @{@"filtered_result_count": @(identities.count), @"piv_count": @(pivCount),
+    return @{@"result_count": @(identities.count),
+             @"filtered_result_count": @(identities.count), @"piv_count": @(pivCount),
              @"passed_fingerprints": [fingerprints copy],
              @"passed_token_id_hashes": [tokenHashes copy]};
+}
+
++ (void)logProductionQueryForStatus:(OSStatus)status
+                           summary:(NSDictionary *)summary
+                     correlationId:(NSUUID *)correlationId
+{
+    NSString *result = [self productionQuerySummaryForStatus:status
+                                                resultCount:[summary[@"result_count"] unsignedIntegerValue]
+                                                   pivCount:[summary[@"piv_count"] unsignedIntegerValue]
+                                       candidateFingerprints:summary[@"passed_fingerprints"]
+                                         candidateTokenIDHashes:summary[@"passed_token_id_hashes"]];
+    MSID_LOG_WITH_CORR(MSIDLogLevelInfo, correlationId,
+                       @"CBA diagnostics production_query_summary %@", result);
 }
 
 + (void)logPickerOutcomeForSummary:(NSDictionary *)summary
@@ -459,12 +805,20 @@ static NSString *const MSIDCBADiagnosticUnavailable = @"unavailable";
     NSString *host = challenge.protectionSpace.host;
     NSArray<NSData*> *distinguishedNames = challenge.protectionSpace.distinguishedNames;
     Class<MSIDCertAuthIdentityProviding> identityProvider = [self resolvedIdentityProvider];
-    BOOL isIdentityValid = false;
+    BOOL persistenceEnabled = [self isIdentityPersistenceEnabled];
+    BOOL isIdentityValid = NO;
+    BOOL fallbackAttempted = NO;
+    NSString *exactHostResult = persistenceEnabled ? @"missed" : @"not_attempted";
+    NSString *fallbackResult = @"not_attempted";
+    NSString *fallbackBlockReason = persistenceEnabled ? @"not_needed" : @"persistence_disabled";
+    NSString *validityResult = @"not_attempted";
+    NSString *fingerprintHash = nil;
     SecIdentityRef identity = NULL;
-    if ([self isIdentityPersistenceEnabled])
+    if (persistenceEnabled)
     {
         // Check if a preferred identity is set for this host.
         identity = [identityProvider copyPreferredIdentityForHost:host distinguishedNames:distinguishedNames];
+        exactHostResult = identity ? @"found" : @"missed";
 
         NSString *webviewHost = webview.URL.host;
         NSString *normalizedHost = host.lowercaseString;
@@ -480,6 +834,8 @@ static NSString *const MSIDCBADiagnosticUnavailable = @"unavailable";
 
         if (!identity && (!isOriginFixEnabled || isSameHostOrSubdomain))
         {
+            fallbackAttempted = YES;
+            fallbackBlockReason = @"none";
             // Preserve wildcard matching within the top-level host's DNS boundary.
             // While the flight is disabled, retain the legacy cross-host fallback.
             if (isSameHostOrSubdomain)
@@ -497,15 +853,39 @@ static NSString *const MSIDCBADiagnosticUnavailable = @"unavailable";
 
             identity = [identityProvider copyPreferredIdentityForURLString:webview.URL.absoluteString
                                                        distinguishedNames:distinguishedNames];
+            fallbackResult = identity ? @"found" : @"missed";
         }
         else if (!identity)
         {
+            fallbackBlockReason = @"cross_host_origin_policy";
             MSID_LOG_WITH_CTX(MSIDLogLevelInfo,
                               context,
                               @"CBA preferred identity URL-string fallback blocked. scope=cross_host");
         }
 
-        isIdentityValid  = [identityProvider isIdentityValid:identity context:context];
+        if (identity)
+        {
+            isIdentityValid = [identityProvider isIdentityValid:identity context:context];
+            validityResult = isIdentityValid ? @"YES" : @"NO";
+        }
+        if (isIdentityValid)
+        {
+            fingerprintHash = [MSIDCertAuthDiagnostics fingerprintForIdentity:identity];
+        }
+    }
+
+    if ([MSIDCertAuthDiagnostics isEnabled])
+    {
+        MSID_LOG_WITH_CTX(MSIDLogLevelInfo, context,
+                          @"CBA diagnostics preferred_identity %@",
+                          [MSIDCertAuthDiagnostics preferredIdentityDecisionSummaryWithPersistenceEnabled:persistenceEnabled
+                                                                                               exactHostResult:exactHostResult
+                                                                                              fallbackAttempted:fallbackAttempted
+                                                                                                 fallbackResult:fallbackResult
+                                                                                            fallbackBlockReason:fallbackBlockReason
+                                                                                                 validityResult:validityResult
+                                                                                                fingerprintHash:fingerprintHash
+                                                                                                   preferredUsed:isIdentityValid]);
     }
       
     if (isIdentityValid)
@@ -516,6 +896,12 @@ static NSString *const MSIDCBADiagnosticUnavailable = @"unavailable";
     }
     else
     {
+        if (identity)
+        {
+            CFRelease(identity);
+            identity = NULL;
+        }
+
         // If not prompt the user to select an identity
         [identityProvider promptUserForIdentity:distinguishedNames
                                host:host
@@ -605,32 +991,30 @@ static NSString *const MSIDCBADiagnosticUnavailable = @"unavailable";
                 correlationId:(NSUUID *)correlationId
             completionHandler:(void (^)(SecIdentityRef identity))completionHandler
 {
-    NSMutableDictionary *query =
-    [@{
-       (id)kSecClass : (id)kSecClassIdentity,
-       (id)kSecReturnRef: @YES,
-       (id)kSecMatchLimit : (id)kSecMatchLimitAll,
-       (id)kSecMatchValidOnDate: (id)kCFNull // Pass a value of kCFNull to indicate the current date.
-       } mutableCopy];
-    
-    if (issuers.count > 0)
-    {
-        [query setObject:issuers forKey:(id)kSecMatchIssuers];
-    }
+    NSDictionary *query = [MSIDCertAuthDiagnostics productionIdentityQueryWithIssuers:issuers];
 
     BOOL diagnosticsEnabled = [MSIDCertAuthDiagnostics isEnabled];
     if (diagnosticsEnabled)
     {
-        [MSIDCertAuthDiagnostics captureOneTimeIdentityInventoryWithDistinguishedNames:issuers
-                                                                        correlationId:correlationId];
+        [MSIDCertAuthDiagnostics captureIdentityInventoryForAttemptWithDistinguishedNames:issuers
+                                                                           correlationId:correlationId
+                                                                              attemptId:[NSUUID UUID]
+                                                                              completion:nil];
     }
     
     dispatch_async(dispatch_get_global_queue( DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(void){
         CFTypeRef result = NULL;
         // This is heavy operation, call it on the bg thread so we don't block UI.
-        OSStatus status = SecItemCopyMatching((CFDictionaryRef)query, &result);
-        NSDictionary *pickerSummary =
-            diagnosticsEnabled ? [MSIDCertAuthDiagnostics pickerSummaryForQueryResult:result] : nil;
+        OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
+        id retainedResult = result ? CFBridgingRelease(result) : nil;
+        NSDictionary *pickerSummary = diagnosticsEnabled
+            ? [MSIDCertAuthDiagnostics pickerSummaryForQueryResult:retainedResult] : nil;
+        if (diagnosticsEnabled)
+        {
+            [MSIDCertAuthDiagnostics logProductionQueryForStatus:status
+                                                         summary:pickerSummary
+                                                   correlationId:correlationId];
+        }
         
         // Proceed on the main queue: either show the cert picker or return immediately in case of error.
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -659,7 +1043,8 @@ static NSString *const MSIDCBADiagnosticUnavailable = @"unavailable";
                 };
             }
 
-            [MSIDCertificateChooserHelper showCertSelectionSheet:(__bridge NSArray *)result
+            NSArray *identities = [MSIDCertAuthDiagnostics identitiesFromQueryResult:retainedResult];
+            [MSIDCertificateChooserHelper showCertSelectionSheet:identities
                                                              host:host
                                                           webview:webview
                                                     correlationId:correlationId

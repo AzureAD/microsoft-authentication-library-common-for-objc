@@ -31,4 +31,8 @@
                  correlationId:(NSUUID *)correlationId
              completionHandler:(void (^)(SecIdentityRef identity))completionHandler;
 
++ (NSString *)panelOutcomeForReturnCode:(NSInteger)returnCode
+                       webAuthFailure:(BOOL)webAuthFailure
+                           hasIdentity:(BOOL)hasIdentity;
+
 @end

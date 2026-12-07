@@ -32,6 +32,7 @@
     NSWindow *_window;
     SFChooseIdentityPanel *_panel;
     void (^_completionHandler)(SecIdentityRef identity);
+    BOOL _webAuthFailure;
 }
 
 + (void)showCertSelectionSheet:(NSArray *)identities
@@ -76,22 +77,51 @@
     }];
 }
 
++ (NSString *)panelOutcomeForReturnCode:(NSInteger)returnCode
+                       webAuthFailure:(BOOL)webAuthFailure
+                           hasIdentity:(BOOL)hasIdentity
+{
+    if (webAuthFailure)
+    {
+        return @"web_auth_failure";
+    }
+    if (returnCode == NSModalResponseCancel)
+    {
+        return @"cancelled";
+    }
+    if (returnCode == NSModalResponseOK && hasIdentity)
+    {
+        return @"selected";
+    }
+    return @"no_identity";
+}
+
 - (void)sheetDidEnd:(__unused NSWindow *)window
          returnCode:(NSInteger)returnCode
         contextInfo:(__unused void *)contextInfo
 {
     _window = nil;
-    if (returnCode != NSModalResponseOK)
+    SecIdentityRef identity = returnCode == NSModalResponseOK ? _panel.identity : NULL;
+    NSString *outcome = [MSIDCertificateChooserHelper panelOutcomeForReturnCode:returnCode
+                                                                webAuthFailure:_webAuthFailure
+                                                                    hasIdentity:identity != NULL];
+    MSID_LOG_WITH_CORR(MSIDLogLevelInfo, _correlationId,
+                       @"CBA diagnostics picker_panel return_code=%ld outcome=%@ identity_selected=%@",
+                       (long)returnCode, outcome, identity ? @"YES" : @"NO");
+
+    void (^completionHandler)(SecIdentityRef identity) = _completionHandler;
+    _completionHandler = nil;
+    [[NSNotificationCenter defaultCenter] removeObserver:self
+                                                    name:MSIDNotifications.webAuthDidFailNotificationName
+                                                  object:nil];
+    if (returnCode != NSModalResponseOK || identity == NULL)
     {
         MSID_LOG_WITH_CORR(MSIDLogLevelInfo, _correlationId, @"no certificate selected");
-        _completionHandler(NULL);
+        completionHandler(NULL);
         return;
     }
-    
-    SecIdentityRef identity = _panel.identity;
-    _completionHandler(identity);
-    _completionHandler = nil;
-    [[NSNotificationCenter defaultCenter] removeObserver:self name:MSIDNotifications.webAuthDidFailNotificationName object:nil];
+
+    completionHandler(identity);
 }
 
 - (void)webAuthDidFail:(__unused NSNotification *)aNotification
@@ -106,10 +136,13 @@
         // down the cert selection sheet.
         
         MSID_LOG_WITH_CORR(MSIDLogLevelInfo, self->_correlationId, @"Aborting cert selection due to web auth failure");
+        self->_webAuthFailure = YES;
         NSArray *sheets = self->_window.sheets;
         if (sheets.count < 1)
         {
             MSID_LOG_WITH_CORR(MSIDLogLevelError, self->_correlationId, @"Unable to find sheet to dismiss for client cert auth handler.");
+            MSID_LOG_WITH_CORR(MSIDLogLevelInfo, self->_correlationId,
+                               @"CBA diagnostics picker_panel return_code=unavailable outcome=web_auth_failure identity_selected=NO");
             return;
         }
         // It turns out the SFChooseIdentityPanel is not the real sheet that gets displayed, so telling the window to end it

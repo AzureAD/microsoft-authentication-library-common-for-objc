@@ -31,6 +31,8 @@
 #import "MSIDFlightManagerMockProvider.h"
 #import "MSIDConstants.h"
 #import "MSIDBasicContext.h"
+#import "MSIDCertificateChooser.h"
+#import <dlfcn.h>
 
 // A throwaway, self-signed DER certificate (base64) used only to obtain a real,
 // CFRelease-safe Security object for tests that need a non-NULL identity to flow
@@ -280,6 +282,99 @@ static BOOL gPromptInvoked = NO;
 
 @end
 
+#pragma mark - Diagnostic Test Double
+
+@interface MSIDCertAuthDiagnostics (Testing)
+
++ (void)captureIdentityInventoryForAttemptWithDistinguishedNames:(NSArray<NSData *> *)names
+                                                   correlationId:(NSUUID *)correlationId
+                                                       attemptId:(NSUUID *)attemptId
+                                                      completion:(void (^)(BOOL captureStarted))completion;
++ (NSDictionary *)distinguishedNameHashSummaryForCertificate:(SecCertificateRef)certificate;
++ (NSArray *)certificatesFromTrust:(SecTrustRef)trust useModernAPI:(BOOL)useModernAPI;
+
+@end
+
+@interface MSIDTestCertAuthDiagnostics : MSIDCertAuthDiagnostics
+
++ (void)reset;
++ (void)setTokenState:(NSUInteger)tokenState;
++ (void)setCaptureGate:(dispatch_semaphore_t)captureGate;
++ (void)setCaptureStartedExpectation:(XCTestExpectation *)expectation;
++ (NSArray<NSNumber *> *)capturedTokenStates;
+
+@end
+
+@implementation MSIDTestCertAuthDiagnostics
+
+static NSUInteger MSIDTestDiagnosticTokenState = 0;
+static NSMutableArray<NSNumber *> *MSIDTestDiagnosticCapturedTokenStates = nil;
+static dispatch_semaphore_t MSIDTestDiagnosticCaptureGate = nil;
+static XCTestExpectation *MSIDTestDiagnosticCaptureStartedExpectation = nil;
+
++ (void)reset
+{
+    @synchronized(self)
+    {
+        MSIDTestDiagnosticTokenState = 0;
+        MSIDTestDiagnosticCapturedTokenStates = [NSMutableArray new];
+        MSIDTestDiagnosticCaptureGate = nil;
+        MSIDTestDiagnosticCaptureStartedExpectation = nil;
+    }
+}
+
++ (void)setTokenState:(NSUInteger)tokenState
+{
+    @synchronized(self)
+    {
+        MSIDTestDiagnosticTokenState = tokenState;
+    }
+}
+
++ (void)setCaptureGate:(dispatch_semaphore_t)captureGate
+{
+    @synchronized(self)
+    {
+        MSIDTestDiagnosticCaptureGate = captureGate;
+    }
+}
+
++ (void)setCaptureStartedExpectation:(XCTestExpectation *)expectation
+{
+    @synchronized(self)
+    {
+        MSIDTestDiagnosticCaptureStartedExpectation = expectation;
+    }
+}
+
++ (NSArray<NSNumber *> *)capturedTokenStates
+{
+    @synchronized(self)
+    {
+        return [MSIDTestDiagnosticCapturedTokenStates copy];
+    }
+}
+
++ (void)captureIdentityInventoryWithDistinguishedNames:(__unused NSArray<NSData *> *)names
+                                           correlationId:(__unused NSUUID *)correlationId
+{
+    dispatch_semaphore_t captureGate = nil;
+    XCTestExpectation *captureStartedExpectation = nil;
+    @synchronized(self)
+    {
+        [MSIDTestDiagnosticCapturedTokenStates addObject:@(MSIDTestDiagnosticTokenState)];
+        captureGate = MSIDTestDiagnosticCaptureGate;
+        captureStartedExpectation = MSIDTestDiagnosticCaptureStartedExpectation;
+    }
+    [captureStartedExpectation fulfill];
+    if (captureGate)
+    {
+        dispatch_semaphore_wait(captureGate, DISPATCH_TIME_FOREVER);
+    }
+}
+
+@end
+
 #pragma mark - Test Class
 
 @interface MSIDCertAuthHandlerTests : XCTestCase
@@ -320,6 +415,7 @@ static BOOL gPromptInvoked = NO;
     self.testIdentity = (SecIdentityRef)SecCertificateCreateWithData(NULL, (__bridge CFDataRef)certData);
 
     [MSIDFakeCertAuthIdentityProvider reset];
+    [MSIDTestCertAuthDiagnostics reset];
     [MSIDFakeCertAuthIdentityProvider setSharedPreferredIdentity:self.testIdentity];
 
     [[MSIDDIContainer sharedInstance] registerProtocol:@protocol(MSIDCertAuthIdentityProviding)
@@ -330,6 +426,7 @@ static BOOL gPromptInvoked = NO;
 - (void)tearDown
 {
     [MSIDFakeCertAuthIdentityProvider reset];
+    [MSIDTestCertAuthDiagnostics reset];
     [[MSIDDIContainer sharedInstance] reset];
     MSIDFlightManager.sharedInstance.flightProvider = nil;
 
@@ -528,6 +625,77 @@ static BOOL gPromptInvoked = NO;
     XCTAssertTrue([MSIDCertAuthDiagnostics isEnabled]);
 }
 
+- (void)testDiagnosticInventory_whenSameCorrelationConcurrentAndRetry_shouldCoalesceOnlyWhileInFlight
+{
+    NSUUID *correlationId = [NSUUID UUID];
+    NSUUID *firstAttemptId = [NSUUID UUID];
+    dispatch_semaphore_t captureGate = dispatch_semaphore_create(0);
+    XCTestExpectation *firstCaptureStarted = [self expectationWithDescription:@"first capture started"];
+    XCTestExpectation *firstCaptureCompleted = [self expectationWithDescription:@"first capture completed"];
+    [MSIDTestCertAuthDiagnostics setTokenState:1];
+    [MSIDTestCertAuthDiagnostics setCaptureGate:captureGate];
+    [MSIDTestCertAuthDiagnostics setCaptureStartedExpectation:firstCaptureStarted];
+
+    [MSIDTestCertAuthDiagnostics
+        captureIdentityInventoryForAttemptWithDistinguishedNames:@[]
+                                                   correlationId:correlationId
+                                                       attemptId:firstAttemptId
+                                                      completion:^(BOOL captureStarted) {
+        XCTAssertTrue(captureStarted);
+        [firstCaptureCompleted fulfill];
+    }];
+    [self waitForExpectations:@[firstCaptureStarted] timeout:5.0];
+
+    __block BOOL duplicateCompletionCalled = NO;
+    [MSIDTestCertAuthDiagnostics
+        captureIdentityInventoryForAttemptWithDistinguishedNames:@[]
+                                                   correlationId:correlationId
+                                                       attemptId:firstAttemptId
+                                                      completion:^(BOOL captureStarted) {
+        XCTAssertFalse(captureStarted);
+        duplicateCompletionCalled = YES;
+    }];
+    XCTAssertTrue(duplicateCompletionCalled);
+    XCTAssertEqualObjects([MSIDTestCertAuthDiagnostics capturedTokenStates], (@[@1]));
+
+    [MSIDTestCertAuthDiagnostics setCaptureGate:nil];
+    [MSIDTestCertAuthDiagnostics setCaptureStartedExpectation:nil];
+
+    XCTestExpectation *retryCompleted = [self expectationWithDescription:@"retry capture completed"];
+    [MSIDTestCertAuthDiagnostics setTokenState:2];
+    [MSIDTestCertAuthDiagnostics
+        captureIdentityInventoryForAttemptWithDistinguishedNames:@[]
+                                                   correlationId:correlationId
+                                                       attemptId:[NSUUID UUID]
+                                                      completion:^(BOOL captureStarted) {
+        XCTAssertTrue(captureStarted);
+        [retryCompleted fulfill];
+    }];
+    [self waitForExpectations:@[retryCompleted] timeout:5.0];
+
+    dispatch_semaphore_signal(captureGate);
+    [self waitForExpectations:@[firstCaptureCompleted] timeout:5.0];
+    XCTAssertEqualObjects([MSIDTestCertAuthDiagnostics capturedTokenStates], (@[@1, @2]));
+}
+
+- (void)testDiagnosticIdentityQuery_whenIssuerFiltered_shouldMatchProductionQuery
+{
+    NSArray<NSData *> *issuers = @[[@"issuer-a" dataUsingEncoding:NSUTF8StringEncoding]];
+
+    NSDictionary *productionQuery =
+        [MSIDCertAuthDiagnostics productionIdentityQueryWithIssuers:issuers];
+    NSDictionary *diagnosticQuery =
+        [MSIDCertAuthDiagnostics diagnosticIdentityQueryWithIssuers:issuers
+                                                      validityFilter:YES];
+
+    XCTAssertEqualObjects(productionQuery, diagnosticQuery);
+    XCTAssertEqualObjects(productionQuery[(id)kSecClass], (id)kSecClassIdentity);
+    XCTAssertEqualObjects(productionQuery[(id)kSecReturnRef], @YES);
+    XCTAssertEqualObjects(productionQuery[(id)kSecMatchLimit], (id)kSecMatchLimitAll);
+    XCTAssertEqualObjects(productionQuery[(id)kSecMatchValidOnDate], (id)kCFNull);
+    XCTAssertEqualObjects(productionQuery[(id)kSecMatchIssuers], issuers);
+}
+
 - (void)testDiagnosticHash_whenDataIsProvided_shouldReturnFullSHA256
 {
     NSData *data = [@"issuer-a" dataUsingEncoding:NSUTF8StringEncoding];
@@ -558,6 +726,129 @@ static BOOL gPromptInvoked = NO;
                                            identityDistinguishedNames:@[issuerB]];
     XCTAssertTrue(matchingName);
     XCTAssertFalse(mismatchingName);
+}
+
+- (void)testDiagnosticDistinguishedNames_whenRawAndNormalizedDiffer_shouldPreferRawMatch
+{
+    NSData *acceptable = [@"acceptable-raw" dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *otherRaw = [@"different-raw" dataUsingEncoding:NSUTF8StringEncoding];
+
+    NSDictionary *summary =
+        [MSIDCertAuthDiagnostics
+            distinguishedNameMatchSummaryWithAcceptableNames:@[acceptable]
+                                            rawIdentityNames:@[otherRaw]
+                                     normalizedIdentityNames:@[acceptable]];
+
+    XCTAssertEqualObjects(summary[@"acceptable_dn_match"], @"NO");
+    XCTAssertEqualObjects(summary[@"acceptable_dn_match_normalized"], @"YES");
+}
+
+- (void)testDiagnosticDistinguishedNameHashes_whenCertificateAvailable_shouldHashRawAndNormalizedSequences
+{
+    NSDictionary *summary =
+        [MSIDCertAuthDiagnostics
+            distinguishedNameHashSummaryForCertificate:(SecCertificateRef)self.testIdentity];
+
+    NSString *normalizedIssuer = summary[@"issuer_normalized"];
+    NSString *normalizedSubject = summary[@"subject_normalized"];
+    XCTAssertEqual(normalizedIssuer.length, 64u);
+    XCTAssertEqual(normalizedSubject.length, 64u);
+
+    BOOL rawSequenceAvailable = dlsym(RTLD_DEFAULT, "SecCertificateCopyIssuerSequence")
+        && dlsym(RTLD_DEFAULT, "SecCertificateCopySubjectSequence");
+    NSString *rawIssuer = summary[@"issuer_raw"];
+    NSString *rawSubject = summary[@"subject_raw"];
+    if (rawSequenceAvailable)
+    {
+        XCTAssertEqual(rawIssuer.length, 64u);
+        XCTAssertEqual(rawSubject.length, 64u);
+    }
+    else
+    {
+        XCTAssertEqualObjects(rawIssuer, @"unavailable");
+        XCTAssertEqualObjects(rawSubject, @"unavailable");
+    }
+}
+
+- (void)testDiagnosticProductionQuerySummary_whenQueryFails_shouldReportErrorAndEmptyCandidates
+{
+    NSString *summary =
+        [MSIDCertAuthDiagnostics productionQuerySummaryForStatus:errSecItemNotFound
+                                                     resultCount:0
+                                                        pivCount:0
+                                            candidateFingerprints:@[]
+                                          candidateTokenIDHashes:@[]];
+
+    XCTAssertTrue([summary containsString:@"status=-25300"]);
+    XCTAssertTrue([summary containsString:@"result_count=0"]);
+    XCTAssertTrue([summary containsString:@"piv_count=0"]);
+    XCTAssertTrue([summary containsString:@"candidate_fingerprints=("]);
+    XCTAssertTrue([summary containsString:@"candidate_token_id_hashes=("]);
+}
+
+- (void)testDiagnosticPreferredIdentitySummary_whenFallbackBlocked_shouldDescribeDecision
+{
+    NSString *summary =
+        [MSIDCertAuthDiagnostics
+            preferredIdentityDecisionSummaryWithPersistenceEnabled:YES
+                                                   exactHostResult:@"missed"
+                                                  fallbackAttempted:NO
+                                                     fallbackResult:@"not_attempted"
+                                                fallbackBlockReason:@"cross_host_origin_policy"
+                                                     validityResult:@"not_attempted"
+                                                    fingerprintHash:nil
+                                                      preferredUsed:NO];
+
+    XCTAssertTrue([summary containsString:@"persistence_enabled=YES"]);
+    XCTAssertTrue([summary containsString:@"exact_host_preference=missed"]);
+    XCTAssertTrue([summary containsString:@"url_fallback_attempted=NO"]);
+    XCTAssertTrue([summary containsString:@"url_fallback_block_reason=cross_host_origin_policy"]);
+    XCTAssertTrue([summary containsString:@"preferred_fingerprint=unavailable"]);
+    XCTAssertTrue([summary containsString:@"preferred_identity_used=NO"]);
+}
+
+- (void)testDiagnosticPanelOutcome_whenWebAuthFailsOrUserCancels_shouldClassifySeparately
+{
+    XCTAssertEqualObjects([MSIDCertificateChooserHelper panelOutcomeForReturnCode:NSModalResponseCancel
+                                                                  webAuthFailure:NO
+                                                                      hasIdentity:NO],
+                          @"cancelled");
+    XCTAssertEqualObjects([MSIDCertificateChooserHelper panelOutcomeForReturnCode:NSModalResponseCancel
+                                                                  webAuthFailure:YES
+                                                                      hasIdentity:NO],
+                          @"web_auth_failure");
+    XCTAssertEqualObjects([MSIDCertificateChooserHelper panelOutcomeForReturnCode:NSModalResponseOK
+                                                                  webAuthFailure:NO
+                                                                      hasIdentity:NO],
+                          @"no_identity");
+    XCTAssertEqualObjects([MSIDCertificateChooserHelper panelOutcomeForReturnCode:NSModalResponseOK
+                                                                  webAuthFailure:NO
+                                                                      hasIdentity:YES],
+                          @"selected");
+}
+
+- (void)testDiagnosticTrustChain_whenLegacyEnumerationForced_shouldReturnCertificate
+{
+    SecCertificateRef certificate = (SecCertificateRef)self.testIdentity;
+    SecPolicyRef policy = SecPolicyCreateBasicX509();
+    SecTrustRef trust = NULL;
+    OSStatus status = SecTrustCreateWithCertificates(certificate, policy, &trust);
+    CFRelease(policy);
+    XCTAssertEqual(status, errSecSuccess);
+    XCTAssertNotNil((__bridge id)trust);
+    XCTAssertEqual(SecTrustSetNetworkFetchAllowed(trust, false), errSecSuccess);
+
+    NSArray *certificates = [MSIDCertAuthDiagnostics certificatesFromTrust:trust
+                                                           useModernAPI:NO];
+    XCTAssertGreaterThanOrEqual(certificates.count, 1u);
+    if (certificates.count > 0)
+    {
+        XCTAssertEqual(CFGetTypeID((__bridge CFTypeRef)certificates[0]), SecCertificateGetTypeID());
+    }
+    if (trust)
+    {
+        CFRelease(trust);
+    }
 }
 
 - (void)testDiagnosticStageSummary_shouldIncludeStatusCountsAndNoInputValues
