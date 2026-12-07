@@ -97,8 +97,8 @@
     }
 
     // Validate the primary successful response before saving even its auxiliary tokens.
-    if ([NSString msidIsStringNilOrBlank:decryptedResponse[@"broker_error_domain"]]
-        && [decryptedResponse[@"success"] boolValue]
+    if ([NSString msidIsStringNilOrBlank:decryptedResponse[MSID_BROKER_ERROR_DOMAIN_KEY]]
+        && [decryptedResponse[MSID_BROKER_SUCCESS_KEY] boolValue]
         && ![MSIDClaimsRequest validateAgeAssuranceIdToken:decryptedResponse[MSID_OAUTH2_ID_TOKEN]
                                          expectedTargets:self.ageAssuranceTargetIdentifiers
                                            correlationId:correlationID
@@ -109,13 +109,13 @@
 
     // Save additional tokens,
     // assuming they could come in both successful case and failure case.
-    if (decryptedResponse[@"additional_tokens"])
+    if (decryptedResponse[MSID_BROKER_ADDITIONAL_TOKENS_KEY])
     {
         NSError *additionalTokensError = nil;
         
         MSIDJsonSerializer *serializer = [MSIDJsonSerializer new];
         serializer.keysPreservingNull = [NSSet setWithObject:MSID_OAUTH2_ID_TOKEN];
-        NSDictionary *additionalTokensDict = [serializer deserializeFromJSONString:decryptedResponse[@"additional_tokens"] error:nil];
+        NSDictionary *additionalTokensDict = [serializer deserializeFromJSONString:decryptedResponse[MSID_BROKER_ADDITIONAL_TOKENS_KEY] error:nil];
         if (additionalTokensDict)
         {
             if (![MSIDClaimsRequest validateAgeAssuranceIdToken:additionalTokensDict[MSID_OAUTH2_ID_TOKEN]

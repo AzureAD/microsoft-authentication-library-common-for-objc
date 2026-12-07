@@ -171,20 +171,25 @@
             return nil;
         }
 
-        NSMutableDictionary *normalizedJSON = [[json msidNormalizedJSONDictionary] mutableCopy];
-        for (NSString *key in self.keysPreservingNull)
-        {
-            if (json[key] == NSNull.null)
-            {
-                normalizedJSON[key] = NSNull.null;
-            }
-        }
-        return normalizedJSON;
+        return [self normalizedJSONPreservingNullKeys:json];
     }
     
     return [NSJSONSerialization JSONObjectWithData:data
                                            options:NSJSONReadingMutableContainers
                                              error:error];
+}
+
+- (NSDictionary *)normalizedJSONPreservingNullKeys:(NSDictionary *)json
+{
+    NSMutableDictionary *normalizedJSON = [[json msidNormalizedJSONDictionary] mutableCopy];
+    for (NSString *key in self.keysPreservingNull)
+    {
+        if (json[key] == NSNull.null)
+        {
+            normalizedJSON[key] = NSNull.null;
+        }
+    }
+    return normalizedJSON;
 }
 
 @end

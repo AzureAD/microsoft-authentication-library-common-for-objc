@@ -94,8 +94,8 @@
     }
 
     NSUUID *correlationId = [[NSUUID alloc] initWithUUIDString:[resumeState objectForKey:@"correlation_id"]];
-    id targets = resumeState[@"age_assurance_targets"];
-    if (targets && ![targets isKindOfClass:NSArray.class])
+    NSArray<NSString *> *targets = [resumeState msidObjectForKey:MSID_BROKER_AGE_ASSURANCE_TARGETS_KEY ofClass:NSArray.class];
+    if (resumeState[MSID_BROKER_AGE_ASSURANCE_TARGETS_KEY] && !targets)
     {
         MSIDFillAndLogError(error, MSIDErrorBrokerBadResumeStateFound, @"Invalid age-assurance resume state.", correlationId);
         return nil;

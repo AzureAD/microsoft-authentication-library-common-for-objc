@@ -25,6 +25,12 @@
 #import "MSIDIndividualClaimRequestAdditionalInfo.h"
 #import "MSIDIndividualClaimRequest.h"
 
+static NSString *const MSIDAgeAssuranceRequestClaim = @"xms_agvs";
+static NSString *const MSIDAgeAssuranceReceiptClaim = @"xms_agvt";
+static NSString *const MSIDAgeAssuranceTargetPrefix = @"target-";
+static NSString *const MSIDAgeAssuranceDefaultTarget = @"all";
+static NSString *const MSIDAgeAssuranceTargetMismatchError = @"age_assurance_target_mismatch";
+
 @interface MSIDClaimsRequest()
 
 @property (nonatomic) NSMutableDictionary<NSNumber *, NSMutableSet *> *claimsRequestsDict;
@@ -38,37 +44,104 @@
     NSMutableSet<NSString *> *targets = [NSMutableSet new];
     for (MSIDIndividualClaimRequest *claim in [self claimsRequestsForTarget:MSIDClaimsRequestTargetIdToken])
     {
-        if (![claim.name isEqualToString:@"xms_agvs"])
+        if (![claim.name isEqualToString:MSIDAgeAssuranceRequestClaim])
         {
             continue;
         }
 
-        for (id property in claim.additionalInfo.additionalProperties)
+        for (NSString *targetProperty in claim.additionalInfo.additionalProperties)
         {
-            if (![property isKindOfClass:NSString.class])
+            if ([NSString msidIsStringNilOrBlank:targetProperty])
             {
                 continue;
             }
-            NSString *targetProperty = property;
-            if ([targetProperty.lowercaseString hasPrefix:@"target-"])
+            if ([targetProperty.lowercaseString hasPrefix:MSIDAgeAssuranceTargetPrefix])
             {
                 // Preserve malformed explicit targets so they fail closed, rather than disabling validation.
-                [targets addObject:[[[targetProperty substringFromIndex:7] lowercaseString] copy]];
+                [targets addObject:[[[targetProperty substringFromIndex:MSIDAgeAssuranceTargetPrefix.length] lowercaseString] copy]];
             }
         }
     }
     return [targets copy];
 }
 
++ (BOOL)hasAgeAssuranceOutcomePrefix:(NSString *)identifier
+{
+    return [identifier hasPrefix:@"+"] || [identifier hasPrefix:@"-"];
+}
+
 + (BOOL)isAgeAssuranceTargetIdentifier:(NSString *)identifier
 {
-    if (![identifier isKindOfClass:NSString.class] || identifier.length == 0)
+    if ([NSString msidIsStringNilOrBlank:identifier])
     {
         return NO;
     }
-    return ![identifier hasPrefix:@"+"] && ![identifier hasPrefix:@"-"]
-        && [identifier rangeOfString:@","].location == NSNotFound
-        && [identifier rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location == NSNotFound;
+    BOOL hasOutcomePrefix = [self hasAgeAssuranceOutcomePrefix:identifier];
+    BOOL hasSeparator = [identifier rangeOfString:@","].location != NSNotFound;
+    BOOL hasWhitespace = [identifier rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound;
+    return !hasOutcomePrefix && !hasSeparator && !hasWhitespace;
+}
+
++ (NSDictionary *)ageAssurancePayloadFromIdToken:(NSString *)idToken
+{
+    if ([NSString msidIsStringNilOrBlank:idToken])
+    {
+        return nil;
+    }
+
+    // Read the JWT payload only. Header parameters are not ID-token claims.
+    NSArray<NSString *> *parts = [idToken componentsSeparatedByString:@"."];
+    if (parts.count != 3)
+    {
+        return nil;
+    }
+
+    NSData *data = [[parts[1] msidBase64UrlDecode] dataUsingEncoding:NSUTF8StringEncoding];
+    NSDictionary *payload = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    return [payload isKindOfClass:NSDictionary.class] ? payload : nil;
+}
+
++ (NSSet<NSString *> *)ageAssuranceTargetsFromReceipt:(NSString *)receipt
+{
+    if (receipt.length == 0)
+    {
+        return nil;
+    }
+
+    NSMutableSet<NSString *> *actualTargets = [NSMutableSet new];
+    for (NSString *entry in [receipt componentsSeparatedByString:@","])
+    {
+        BOOL hasOutcomePrefix = [self hasAgeAssuranceOutcomePrefix:entry];
+        if (entry.length < 2 || !hasOutcomePrefix)
+        {
+            return nil;
+        }
+        NSString *identity = [[entry substringFromIndex:1] lowercaseString];
+        if (![self isAgeAssuranceTargetIdentifier:identity] || [actualTargets containsObject:identity])
+        {
+            return nil;
+        }
+        [actualTargets addObject:identity];
+    }
+    return [actualTargets copy];
+}
+
++ (BOOL)ageAssuranceReceipt:(NSString *)receipt matchesExpectedTargets:(NSSet<NSString *> *)expectedTargets
+{
+    NSSet<NSString *> *actualTargets = [self ageAssuranceTargetsFromReceipt:receipt];
+    if (!actualTargets)
+    {
+        return NO;
+    }
+    for (NSString *identity in expectedTargets)
+    {
+        if (![self isAgeAssuranceTargetIdentifier:identity])
+        {
+            return NO;
+        }
+    }
+    NSSet<NSString *> *requiredTargets = expectedTargets.count == 0 ? [NSSet setWithObject:MSIDAgeAssuranceDefaultTarget] : expectedTargets;
+    return [actualTargets isEqualToSet:requiredTargets];
 }
 
 + (BOOL)validateAgeAssuranceIdToken:(NSString *)idToken
@@ -81,60 +154,23 @@
         return YES;
     }
 
-    // Read the JWT payload only. Header parameters are not ID-token claims.
-    NSArray<NSString *> *parts = [idToken isKindOfClass:NSString.class] ? [idToken componentsSeparatedByString:@"."] : nil;
-    NSDictionary *payload = nil;
-    if (parts.count == 3)
-    {
-        NSData *data = [[parts[1] msidBase64UrlDecode] dataUsingEncoding:NSUTF8StringEncoding];
-        id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-        if ([json isKindOfClass:NSDictionary.class])
-        {
-            payload = json;
-        }
-    }
-
-    id receiptValue = payload[@"xms_agvt"];
-    NSString *receipt = [receiptValue isKindOfClass:NSString.class] ? receiptValue : nil;
-    if (payload && expectedTargets.count == 0 && (!receiptValue || (receipt && receipt.length == 0)))
+    NSDictionary *payload = [self ageAssurancePayloadFromIdToken:idToken];
+    NSString *receipt = [payload msidStringObjectForKey:MSIDAgeAssuranceReceiptClaim];
+    BOOL receiptIsAbsentOrEmpty = !payload[MSIDAgeAssuranceReceiptClaim] || (receipt && receipt.length == 0);
+    if (payload && expectedTargets.count == 0 && receiptIsAbsentOrEmpty)
     {
         return YES;
     }
-
-    BOOL valid = receipt.length > 0;
-    NSMutableSet<NSString *> *actualTargets = [NSMutableSet new];
-    if (valid)
-    {
-        for (NSString *entry in [receipt componentsSeparatedByString:@","])
-        {
-            if (entry.length < 2 || (![entry hasPrefix:@"+"] && ![entry hasPrefix:@"-"]))
-            {
-                valid = NO;
-                break;
-            }
-            NSString *identity = [[entry substringFromIndex:1] lowercaseString];
-            if (![self isAgeAssuranceTargetIdentifier:identity] || [actualTargets containsObject:identity])
-            {
-                valid = NO;
-                break;
-            }
-            [actualTargets addObject:identity];
-        }
-    }
-    for (NSString *identity in expectedTargets)
-    {
-        valid = valid && [self isAgeAssuranceTargetIdentifier:identity];
-    }
-    NSSet<NSString *> *requiredTargets = expectedTargets.count == 0 ? [NSSet setWithObject:@"all"] : expectedTargets;
-    if (valid && [actualTargets isEqualToSet:requiredTargets])
+    if ([self ageAssuranceReceipt:receipt matchesExpectedTargets:expectedTargets])
     {
         return YES;
     }
+    MSID_LOG_WITH_CORR(MSIDLogLevelError, correlationId, @"The ID-token age-assurance receipt does not match the request.");
     if (error)
     {
         *error = MSIDCreateError(MSIDOAuthErrorDomain, MSIDErrorAgeAssuranceTargetMismatch,
                                  @"The ID-token age-assurance receipt does not match the request.",
-                                 @"age_assurance_target_mismatch", nil, nil, correlationId, nil, NO);
+                                 MSIDAgeAssuranceTargetMismatchError, nil, nil, correlationId, nil, NO);
     }
     return NO;
 }
@@ -250,28 +286,40 @@
     MSIDClaimsRequest *item = [MSIDClaimsRequest new];
     for (NSNumber *target in self.claimsRequestsDict)
     {
-        NSMutableSet *requests = [NSMutableSet new];
-        for (MSIDIndividualClaimRequest *request in self.claimsRequestsDict[target])
-        {
-            MSIDIndividualClaimRequest *requestCopy = [[MSIDIndividualClaimRequest alloc] initWithName:[request.name copy]];
-            if (request.additionalInfo)
-            {
-                MSIDIndividualClaimRequestAdditionalInfo *info = [MSIDIndividualClaimRequestAdditionalInfo new];
-                info.essential = request.additionalInfo.essential;
-                info.value = request.additionalInfo.value;
-                info.values = [request.additionalInfo.values copy];
-                if (request.additionalInfo.additionalProperties)
-                {
-                    // Copy strings as well as the array so mutable target identifiers cannot change in flight.
-                    info.additionalProperties = [[NSArray alloc] initWithArray:request.additionalInfo.additionalProperties copyItems:YES];
-                }
-                requestCopy.additionalInfo = info;
-            }
-            [requests addObject:requestCopy];
-        }
-        item.claimsRequestsDict[target] = requests;
+        item.claimsRequestsDict[target] = [self copyClaimRequests:self.claimsRequestsDict[target]];
     }
     return item;
+}
+
+- (NSMutableSet *)copyClaimRequests:(NSSet<MSIDIndividualClaimRequest *> *)requests
+{
+    NSMutableSet *copies = [NSMutableSet new];
+    for (MSIDIndividualClaimRequest *request in requests)
+    {
+        MSIDIndividualClaimRequest *requestCopy = [[MSIDIndividualClaimRequest alloc] initWithName:[request.name copy]];
+        requestCopy.additionalInfo = [self copyAdditionalInfo:request.additionalInfo];
+        [copies addObject:requestCopy];
+    }
+    return copies;
+}
+
+- (MSIDIndividualClaimRequestAdditionalInfo *)copyAdditionalInfo:(MSIDIndividualClaimRequestAdditionalInfo *)additionalInfo
+{
+    if (!additionalInfo)
+    {
+        return nil;
+    }
+
+    MSIDIndividualClaimRequestAdditionalInfo *info = [MSIDIndividualClaimRequestAdditionalInfo new];
+    info.essential = additionalInfo.essential;
+    info.value = additionalInfo.value;
+    info.values = [additionalInfo.values copy];
+    if (additionalInfo.additionalProperties)
+    {
+        // Copy strings as well as the array so mutable target identifiers cannot change in flight.
+        info.additionalProperties = [[NSArray alloc] initWithArray:additionalInfo.additionalProperties copyItems:YES];
+    }
+    return info;
 }
 
 #pragma mark - MSIDJsonSerializable

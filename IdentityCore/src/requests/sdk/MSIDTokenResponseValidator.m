@@ -268,8 +268,9 @@
                                  saveSSOStateOnly:(BOOL)saveSSOStateOnly
                                             error:(NSError *__autoreleasing*)error
 {
-    if (tokenResponse && !tokenResponse.error
-        && ![parameters validateAgeAssuranceIdToken:tokenResponse.idToken error:error])
+    BOOL validateReceipt = tokenResponse && !tokenResponse.error;
+    BOOL receiptIsValid = !validateReceipt || [parameters validateAgeAssuranceIdToken:tokenResponse.idToken error:error];
+    if (!receiptIsValid)
     {
         return nil;
     }

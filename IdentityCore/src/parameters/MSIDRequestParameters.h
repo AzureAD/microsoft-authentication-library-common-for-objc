@@ -105,7 +105,6 @@
 @property (nonatomic) MSIDClaimsRequest *claimsRequest;
 /** Snapshot captured when claims are assigned; never derived from returned tokens. */
 @property (nonatomic, copy, readonly) NSSet<NSString *> *ageAssuranceTargetIdentifiers;
-- (BOOL)validateAgeAssuranceIdToken:(NSString *)idToken error:(NSError *__autoreleasing *)error;
 @property (nonatomic) NSArray *clientCapabilities;
 
 #pragma mark Configuration
@@ -158,5 +157,7 @@
               intuneAppIdentifier:(NSString *)intuneApplicationIdentifier
                       requestType:(MSIDRequestType)requestType
                             error:(NSError *__autoreleasing*)error;
+
+- (BOOL)validateAgeAssuranceIdToken:(NSString *)idToken error:(NSError *__autoreleasing *)error;
 
 @end

@@ -158,7 +158,7 @@
             return nil;
         }
         
-        id suppliedIdToken = json[MSID_OAUTH2_ID_TOKEN];
+        NSString *suppliedIdToken = json[MSID_OAUTH2_ID_TOKEN];
         if (suppliedIdToken && [NSString msidIsStringNilOrBlank:suppliedIdToken])
         {
             // Reject malformed supplied values before normalization can turn them into absence.

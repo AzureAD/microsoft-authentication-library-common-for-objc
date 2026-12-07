@@ -109,7 +109,14 @@
         if (!additionalInfoJson) return nil;
         
         // Clearing the last optional field restores a default claim, not an invalid empty object.
-        claimJson[self.name] = additionalInfoJson.count > 0 ? (id)additionalInfoJson : NSNull.null;
+        if (additionalInfoJson.count > 0)
+        {
+            claimJson[self.name] = additionalInfoJson;
+        }
+        else
+        {
+            claimJson[self.name] = NSNull.null;
+        }
     }
     else
     {
