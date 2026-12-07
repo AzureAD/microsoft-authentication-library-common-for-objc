@@ -43,6 +43,12 @@ NSString * const MSID_INTUNE_URL_KEY = @"intuneRedirectUrl";
 NSString * const MSID_IN_APP_KEY = @"in-app";
 NSString * const MSID_INTUNE_DEVICE_ID_KEY = @"intuneDeviceId";
 NSString * const MSID_INTUNE_PROFILE_INSTALL_URL_KEY = @"continueUrl";
+NSString * const MSID_WEBAUTHN_QUERY_PARAM_KEY = @"webauthn";
+
+#pragma mark - Embedded WebView Owner Headers & Cookies
+
+NSString * const MSID_EWV_OWNER_APP_ID_HEADER_NAME = @"Sec-MS-AppId";
+NSString * const MSID_EWV_OWNER_COOKIE_NAME = @"EwvOwner";
 
 #pragma mark - Enrollment Completion Query Parameters
 

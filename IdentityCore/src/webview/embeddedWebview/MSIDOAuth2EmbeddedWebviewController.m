@@ -47,6 +47,9 @@
 #import "MSIDExecutionFlowConstants.h"
 #import "MSIDExecutionFlowLogger.h"
 #import "MSIDAADAuthority.h"
+#import "MSIDWebviewConstants.h"
+#import "MSIDMobileOnboardingState.h"
+#import "NSURL+MSIDExtensions.h"
 #if TARGET_OS_IPHONE && !MSID_EXCLUDE_WEBKIT
 #import "MSIDWebCPScriptMessageHandler.h"
 #import "MSIDWebCPOnboardingReadinessContract.h"
@@ -56,7 +59,13 @@
 
 @interface MSIDOAuth2EmbeddedWebviewController()
 
-@property (nonatomic) NSDictionary<NSString *, NSString *> *customHeaders;
+@property (nonatomic, copy) NSDictionary<NSString *, NSString *> *customHeaders;
+@property (nonatomic) NSLock *ownerHeaderLock;
+@property (nonatomic, copy) NSString *pendingInitialAuthorizeOwnerAppId;
+@property (nonatomic, copy) NSURL *initialAuthorizeWireGateURL;
+@property (nonatomic) BOOL allowInitialAuthorizeWireOwnerHeader;
+@property (nonatomic) BOOL usedCustomHeaderProviderReloadForOwnerHeader;
+@property (nonatomic) NSUInteger navigationLifecycleGeneration;
 #if TARGET_OS_IPHONE
 @property (nonatomic) MSIDWebCPScriptMessageHandler *webCPScriptMessageHandler;
 #endif
@@ -114,17 +123,199 @@ NSString *const SDM_CAMERA_CONSENT_PROMPT_SUPPRESS_KEY = @"Microsoft.Broker.Feat
     {
         self.webView = webview;
         _startURL = startURL;
+        _initialAuthorizeURL = [startURL copy];
         _endURL = endURL;
-        _customHeaders = customHeaders;
+        self.customHeaders = customHeaders;
         
         _completionLock = [[NSLock alloc] init];
+        _ownerHeaderLock = [[NSLock alloc] init];
 
         _context = context;
         
-        _complete = NO;
+        self.complete = NO;
+        _navigationLifecycleGeneration = 0;
     }
     
     return self;
+}
+
+- (void)setCustomHeaders:(NSDictionary<NSString *, NSString *> *)customHeaders
+{
+    _customHeaders = [MSIDBaseWebRequestConfiguration dictionaryByStrippingEwvOwnerHeader:customHeaders];
+}
+
+- (void)setPendingInitialAuthorizeOwnerAppId:(NSString *)appId
+{
+    [self.ownerHeaderLock lock];
+    _pendingInitialAuthorizeOwnerAppId = [appId copy];
+    [self.ownerHeaderLock unlock];
+}
+
+- (NSString *)consumePendingInitialAuthorizeOwnerAppId
+{
+    [self.ownerHeaderLock lock];
+    NSString *appId = _pendingInitialAuthorizeOwnerAppId;
+    _pendingInitialAuthorizeOwnerAppId = nil;
+    [self.ownerHeaderLock unlock];
+    return appId;
+}
+
++ (BOOL)isURL:(NSURL *)candidate equivalentToInitialAuthorizeURL:(NSURL *)expected
+{
+    if (![candidate msidIsStrictHTTPSURL] || ![expected msidIsStrictHTTPSURL])
+    {
+        return NO;
+    }
+
+    if ([candidate.host caseInsensitiveCompare:expected.host] != NSOrderedSame)
+    {
+        return NO;
+    }
+
+    NSURLComponents *candidateComponents = [NSURLComponents componentsWithURL:candidate resolvingAgainstBaseURL:NO];
+    NSURLComponents *expectedComponents = [NSURLComponents componentsWithURL:expected resolvingAgainstBaseURL:NO];
+    if (!candidateComponents || !expectedComponents)
+    {
+        return NO;
+    }
+
+    NSString *candidatePath = candidateComponents.percentEncodedPath.length ? candidateComponents.percentEncodedPath : @"/";
+    NSString *expectedPath = expectedComponents.percentEncodedPath.length ? expectedComponents.percentEncodedPath : @"/";
+    if (![candidatePath isEqualToString:expectedPath])
+    {
+        return NO;
+    }
+
+    NSString *candidateQuery = candidateComponents.percentEncodedQuery ?: @"";
+    NSString *expectedQuery = expectedComponents.percentEncodedQuery ?: @"";
+    return [candidateQuery isEqualToString:expectedQuery];
+}
+
++ (void)purgeEwvOwnerCookiesFromCookieStore:(WKHTTPCookieStore *)cookieStore
+                                 completion:(void (^)(void))completion
+{
+    if (!cookieStore)
+    {
+        if (completion)
+        {
+            completion();
+        }
+        return;
+    }
+
+    [MSIDMainThreadUtil executeOnMainThreadIfNeeded:^{
+        [cookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+            NSMutableArray<NSHTTPCookie *> *matchingCookies = [NSMutableArray new];
+            for (NSHTTPCookie *cookie in cookies)
+            {
+                if ([cookie.name caseInsensitiveCompare:MSID_EWV_OWNER_COOKIE_NAME] == NSOrderedSame)
+                {
+                    [matchingCookies addObject:cookie];
+                }
+            }
+
+            if (matchingCookies.count == 0)
+            {
+                if (completion)
+                {
+                    completion();
+                }
+                return;
+            }
+
+            dispatch_group_t group = dispatch_group_create();
+            for (NSHTTPCookie *cookie in matchingCookies)
+            {
+                dispatch_group_enter(group);
+                [cookieStore deleteCookie:cookie completionHandler:^{
+                    dispatch_group_leave(group);
+                }];
+            }
+
+            dispatch_group_notify(group, dispatch_get_main_queue(), ^{
+                if (completion)
+                {
+                    completion();
+                }
+            });
+        }];
+    }];
+}
+
+- (BOOL)requestContainsEwvOwnerHeader:(NSURLRequest *)request
+{
+    for (NSString *headerKey in request.allHTTPHeaderFields)
+    {
+        if ([headerKey caseInsensitiveCompare:MSID_EWV_OWNER_APP_ID_HEADER_NAME] == NSOrderedSame)
+        {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (NSMutableURLRequest *)mutableRequestByStrippingEwvOwnerHeader:(NSURLRequest *)request
+{
+    NSMutableURLRequest *mutableRequest = [request mutableCopy];
+    NSArray<NSString *> *keys = [mutableRequest.allHTTPHeaderFields.allKeys copy];
+    for (NSString *key in keys)
+    {
+        if ([key caseInsensitiveCompare:MSID_EWV_OWNER_APP_ID_HEADER_NAME] == NSOrderedSame)
+        {
+            [mutableRequest setValue:nil forHTTPHeaderField:key];
+        }
+    }
+    return mutableRequest;
+}
+
+- (BOOL)enforceEwvOwnerHeaderWireGateForNavigationAction:(WKNavigationAction *)navigationAction
+                                         decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler
+{
+    BOOL isMainFrame = (!navigationAction.targetFrame || navigationAction.targetFrame.isMainFrame);
+    if (![self requestContainsEwvOwnerHeader:navigationAction.request])
+    {
+        if (isMainFrame)
+        {
+            self.allowInitialAuthorizeWireOwnerHeader = NO;
+            self.initialAuthorizeWireGateURL = nil;
+        }
+        return YES;
+    }
+
+    BOOL isEligible = self.allowInitialAuthorizeWireOwnerHeader
+        && isMainFrame
+        && [MSIDAADAuthority isRecognizedAADHost:navigationAction.request.URL.host]
+        && [self.class isURL:navigationAction.request.URL equivalentToInitialAuthorizeURL:self.initialAuthorizeWireGateURL];
+
+    self.allowInitialAuthorizeWireOwnerHeader = NO;
+    self.initialAuthorizeWireGateURL = nil;
+
+    if (isEligible)
+    {
+        return YES;
+    }
+
+    MSID_LOG_WITH_CTX(MSIDLogLevelWarning, self.context, @"Stripping Sec-MS-AppId header from non-initial or mismatched navigation.");
+    decisionHandler(WKNavigationActionPolicyCancel);
+    if (navigationAction.request.HTTPBodyStream)
+    {
+        NSError *streamError = MSIDCreateError(MSIDErrorDomain,
+                                               MSIDErrorInternal,
+                                               @"Blocked unexpected Sec-MS-AppId header on streamed navigation request.",
+                                               nil,
+                                               nil,
+                                               nil,
+                                               self.context.correlationId,
+                                               nil,
+                                               NO);
+        [self endWebAuthWithURL:nil error:streamError];
+    }
+    else
+    {
+        NSMutableURLRequest *sanitizedRequest = [self mutableRequestByStrippingEwvOwnerHeader:navigationAction.request];
+        [self loadRequest:sanitizedRequest];
+    }
+    return NO;
 }
 
 -(void)dealloc
@@ -171,7 +362,48 @@ NSString *const SDM_CAMERA_CONSENT_PROMPT_SUPPRESS_KEY = @"Microsoft.Broker.Feat
         
         NSMutableURLRequest *request = [[NSMutableURLRequest alloc] initWithURL:self.startURL];
         for (NSString *headerKey in self.customHeaders)
+        {
             [request addValue:self.customHeaders[headerKey] forHTTPHeaderField:headerKey];
+        }
+
+        self.initialAuthorizeWireGateURL = nil;
+        self.allowInitialAuthorizeWireOwnerHeader = NO;
+        self.usedCustomHeaderProviderReloadForOwnerHeader = NO;
+
+        NSString *pendingOwnerAppId = [self consumePendingInitialAuthorizeOwnerAppId];
+        MSIDInteractiveRequestParameters *interactiveParams = [self.context isKindOfClass:MSIDInteractiveRequestParameters.class]
+            ? (MSIDInteractiveRequestParameters *)self.context
+            : nil;
+
+        if (![NSString msidIsStringNilOrBlank:pendingOwnerAppId]
+            && [self.startURL msidIsStrictHTTPSURL]
+            && [MSIDAADAuthority isRecognizedAADHost:self.startURL.host])
+        {
+            [request setValue:pendingOwnerAppId forHTTPHeaderField:MSID_EWV_OWNER_APP_ID_HEADER_NAME];
+            self.initialAuthorizeWireGateURL = self.startURL;
+            self.allowInitialAuthorizeWireOwnerHeader = YES;
+            if (self.webView)
+            {
+                interactiveParams.mobileOnboardingState.didSendEwvOwnerHeaderInWebView = YES;
+            }
+        }
+
+        MSIDMobileOnboardingState *onboardingState = interactiveParams.mobileOnboardingState;
+        WKHTTPCookieStore *cookieStore = self.webView.configuration.websiteDataStore.httpCookieStore;
+        if (onboardingState.hasRecordedInitialAuthorizeOwnerDecision
+            && !onboardingState.isEwvOwnerProtocolEnabled
+            && cookieStore)
+        {
+            NSUInteger generation = self.navigationLifecycleGeneration;
+            [self.class purgeEwvOwnerCookiesFromCookieStore:cookieStore completion:^{
+                if (self.complete || self.navigationLifecycleGeneration != generation)
+                {
+                    return;
+                }
+                [self startRequest:request];
+            }];
+            return;
+        }
         
         [self startRequest:request];
         
@@ -254,6 +486,10 @@ NSString *const SDM_CAMERA_CONSENT_PROMPT_SUPPRESS_KEY = @"Microsoft.Broker.Feat
         [webCPHandler detachFromWebView:readinessWebView];
     }];
 #endif
+    self.navigationLifecycleGeneration++;
+    self.allowInitialAuthorizeWireOwnerHeader = NO;
+    self.initialAuthorizeWireGateURL = nil;
+    [self consumePendingInitialAuthorizeOwnerAppId];
     self.complete = YES;
     
     // Record the terminal onboarding step on the shared builder
@@ -587,24 +823,36 @@ NSString *const SDM_CAMERA_CONSENT_PROMPT_SUPPRESS_KEY = @"Microsoft.Broker.Feat
                 MSIDExecutionFlowInsertTag(MSIDCustomHeaderTagToString(MSIDCustomHeaderSkippedUntrustedHostTag), nil, self.context.correlationId);
             }
 
+            if (![self enforceEwvOwnerHeaderWireGateForNavigationAction:navigationAction decisionHandler:decisionHandler])
+            {
+                return;
+            }
             decisionHandler(WKNavigationActionPolicyAllow);
             return;
         }
 
+        NSUInteger generation = self.navigationLifecycleGeneration;
         [self.customHeaderProvider getCustomHeaders:navigationAction.request
                                             forHost:requestURL.host
                                     completionBlock:^(NSDictionary<NSString *, NSString *> *extraHeaders, NSError *error){
             [MSIDMainThreadUtil executeOnMainThreadIfNeeded:^{
-                if (extraHeaders && extraHeaders.count > 0)
+                if (self.complete || self.navigationLifecycleGeneration != generation)
+                {
+                    decisionHandler(WKNavigationActionPolicyCancel);
+                    return;
+                }
+
+                NSDictionary<NSString *, NSString *> *sanitizedExtraHeaders = [MSIDBaseWebRequestConfiguration dictionaryByStrippingEwvOwnerHeader:extraHeaders];
+                if (sanitizedExtraHeaders && sanitizedExtraHeaders.count > 0)
                 {
                     NSMutableURLRequest *newUrlRequest = [navigationAction.request mutableCopy];
                     BOOL didApplyHeader = NO;
 
-                    for (NSString *headerKey in extraHeaders)
+                    for (NSString *headerKey in sanitizedExtraHeaders)
                     {
-                        if (![NSString msidIsStringNilOrBlank:extraHeaders[headerKey]])
+                        if (![NSString msidIsStringNilOrBlank:sanitizedExtraHeaders[headerKey]])
                         {
-                            [newUrlRequest setValue:extraHeaders[headerKey] forHTTPHeaderField:headerKey];
+                            [newUrlRequest setValue:sanitizedExtraHeaders[headerKey] forHTTPHeaderField:headerKey];
                             didApplyHeader = YES;
                         }
                     }
@@ -614,6 +862,41 @@ NSString *const SDM_CAMERA_CONSENT_PROMPT_SUPPRESS_KEY = @"Microsoft.Broker.Feat
                     // looping on every navigation while falsely recording that headers were added.
                     if (didApplyHeader)
                     {
+                        if ([self requestContainsEwvOwnerHeader:newUrlRequest])
+                        {
+                            BOOL isMainFrame = (!navigationAction.targetFrame || navigationAction.targetFrame.isMainFrame);
+                            BOOL canPreserveOwnerHeaderOnReload = self.allowInitialAuthorizeWireOwnerHeader
+                                && !self.usedCustomHeaderProviderReloadForOwnerHeader
+                                && isMainFrame
+                                && [MSIDAADAuthority isRecognizedAADHost:navigationAction.request.URL.host]
+                                && [self.class isURL:navigationAction.request.URL equivalentToInitialAuthorizeURL:self.initialAuthorizeWireGateURL];
+                            if (canPreserveOwnerHeaderOnReload)
+                            {
+                                self.usedCustomHeaderProviderReloadForOwnerHeader = YES;
+                            }
+                            else
+                            {
+                                self.allowInitialAuthorizeWireOwnerHeader = NO;
+                                self.initialAuthorizeWireGateURL = nil;
+                                if (navigationAction.request.HTTPBodyStream)
+                                {
+                                    decisionHandler(WKNavigationActionPolicyCancel);
+                                    NSError *streamError = MSIDCreateError(MSIDErrorDomain,
+                                                                           MSIDErrorInternal,
+                                                                           @"Blocked unexpected Sec-MS-AppId header on streamed navigation request.",
+                                                                           nil,
+                                                                           nil,
+                                                                           nil,
+                                                                           self.context.correlationId,
+                                                                           nil,
+                                                                           NO);
+                                    [self endWebAuthWithURL:nil error:streamError];
+                                    return;
+                                }
+                                newUrlRequest = [self mutableRequestByStrippingEwvOwnerHeader:newUrlRequest];
+                            }
+                        }
+
                         if (self.context.correlationId)
                         {
                             MSIDExecutionFlowInsertTag(MSIDCustomHeaderTagToString(MSIDCustomHeaderAddedTag), nil, self.context.correlationId);
@@ -630,6 +913,10 @@ NSString *const SDM_CAMERA_CONSENT_PROMPT_SUPPRESS_KEY = @"Microsoft.Broker.Feat
                     MSID_LOG_WITH_CTX_PII(MSIDLogLevelError, nil, @"Error received while getting custom headers in embedded webview: %@", MSID_PII_LOG_MASKABLE(error));
                 }
                 
+                if (![self enforceEwvOwnerHeaderWireGateForNavigationAction:navigationAction decisionHandler:decisionHandler])
+                {
+                    return;
+                }
                 decisionHandler(WKNavigationActionPolicyAllow);
                 return;
             }];
@@ -637,6 +924,10 @@ NSString *const SDM_CAMERA_CONSENT_PROMPT_SUPPRESS_KEY = @"Microsoft.Broker.Feat
     }
     else
     {
+        if (![self enforceEwvOwnerHeaderWireGateForNavigationAction:navigationAction decisionHandler:decisionHandler])
+        {
+            return;
+        }
         decisionHandler(WKNavigationActionPolicyAllow);
     }
 }

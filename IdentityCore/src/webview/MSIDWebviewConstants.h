@@ -45,6 +45,12 @@ extern NSString * const MSID_INTUNE_URL_KEY;
 extern NSString * const MSID_IN_APP_KEY;
 extern NSString * const MSID_INTUNE_DEVICE_ID_KEY;
 extern NSString * const MSID_INTUNE_PROFILE_INSTALL_URL_KEY;
+extern NSString * const MSID_WEBAUTHN_QUERY_PARAM_KEY;
+
+#pragma mark - Embedded WebView Owner Headers & Cookies
+
+extern NSString * const MSID_EWV_OWNER_APP_ID_HEADER_NAME;
+extern NSString * const MSID_EWV_OWNER_COOKIE_NAME;
 
 #pragma mark - Enrollment Completion Query Parameters
 

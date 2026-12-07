@@ -35,7 +35,10 @@
 #import "MSIDOAuth2EmbeddedWebviewController.h"
 #import "MSIDFlightManager.h"
 #import "MSIDInteractiveRequestParameters.h"
+#import "MSIDMobileOnboardingState.h"
+#import "MSIDBaseWebRequestConfiguration.h"
 #import "MSIDOAuth2Constants.h"
+#import "NSURL+MSIDExtensions.h"
 
 #if !MSID_EXCLUDE_WEBKIT
 
@@ -208,7 +211,16 @@
 
     // Add enrollment-specific parameters.
     allQueryParams[MSID_IN_APP_KEY] = @"true";
-    allQueryParams[@"webauthn"] = @"1";
+    BOOL shouldArmNestedDuna = [self configureMobileOnboardingAuthParamsInQueryParams:allQueryParams
+                                                                      intuneURLString:decodedIntuneURL
+                                                                         isEnrollFlow:YES
+                                                            embeddedWebviewController:embeddedWebviewController];
+
+    id contextObject = embeddedWebviewController.context;
+    MSIDInteractiveRequestParameters *interactiveRequestParameters =
+        [contextObject isKindOfClass:[MSIDInteractiveRequestParameters class]]
+            ? (MSIDInteractiveRequestParameters *)contextObject : nil;
+    MSIDMobileOnboardingState *onboardingState = interactiveRequestParameters.mobileOnboardingState;
     
     // Re-attach intuneDeviceId from keychain if it was captured during a prior
     // profile download complete redirect and is not already present in the URL.
@@ -235,14 +247,16 @@
         }
     }
 
-    // Prepare additional headers for enrollment.
+    // Prepare additional headers for enrollment (strip any smuggled Sec-MS-AppId).
     NSMutableDictionary *headers = [NSMutableDictionary dictionary];
+    NSDictionary<NSString *, NSString *> *sanitizedAdditionalHeaders =
+        [MSIDBaseWebRequestConfiguration dictionaryByStrippingEwvOwnerHeader:additionalHeaders];
 
     // Merge caller-supplied headers first, then stamp the SDK-controlled values so they
     // are authoritative and cannot be overridden by a caller.
-    if (additionalHeaders.count > 0)
+    if (sanitizedAdditionalHeaders.count > 0)
     {
-        [headers addEntriesFromDictionary:additionalHeaders];
+        [headers addEntriesFromDictionary:sanitizedAdditionalHeaders];
     }
     
     NSString *platformName = [MSIDVersion platformName];
@@ -257,35 +271,13 @@
         headers[MSID_VERSION_KEY] = sdkVersion;
     }
 
-    // Build the final request with all query params and headers.
-    NSURLRequest *request = [self buildRequestForURL:decodedIntuneURL
-                                        extraHeaders:headers
-                                         extraParams:allQueryParams
-                                             context:embeddedWebviewController.context];
-
-    if (!request)
-    {
-        [onboardingBlobBuilder addStep:MSIDOnboardingBlobStepMdmEnrollmentRequestMalformed timestamp:[NSDate date]];
-        MSID_LOG_WITH_CTX(MSIDLogLevelError, nil, @"[Enroll] Failed to build enrollment request from intuneUrl: %@", MSID_PII_LOG_MASKABLE(decodedIntuneURL));
-        NSError *error = MSIDCreateError(MSIDErrorDomain,
-                                         MSIDErrorInvalidInternalParameter,
-                                         @"Failed to construct enrollment request URL.",
-                                         nil, nil, nil, nil, nil, YES);
-        return [MSIDWebviewNavigationDecision failWithError:error];
-    }
-
-    NSURLRequest *updatedRequest = [self externallyOverriddenRequestForRequest:request
-                                                    embeddedWebviewController:embeddedWebviewController
-                                                                    flowName:@"Enroll"];
-    if (updatedRequest)
-    {
-        [onboardingBlobBuilder addStep:MSIDOnboardingBlobStepJITTroubleshootingFlowStarted timestamp:[NSDate date]];
-        return [MSIDWebviewNavigationDecision loadRequest:updatedRequest];
-    }
-
-    [onboardingBlobBuilder addStep:MSIDOnboardingBlobStepMdmEnrollmentStarted timestamp:[NSDate date]];
-    MSID_LOG_WITH_CTX(MSIDLogLevelInfo, nil, @"[Enroll] Built enrollment request for host '%@'.", request.URL.host);
-    return [MSIDWebviewNavigationDecision loadRequest:request];
+    return [self finalizeIntuneOnboardingDecisionForURLString:decodedIntuneURL
+                                                 extraHeaders:headers
+                                                  extraParams:allQueryParams
+                                          shouldArmNestedDuna:shouldArmNestedDuna
+                                                 isEnrollFlow:YES
+                                              onboardingState:onboardingState
+                                    embeddedWebviewController:embeddedWebviewController];
 }
 
 - (MSIDWebviewNavigationDecision *)decisionForProfileDownloadComplete:(NSDictionary *)params
@@ -376,6 +368,12 @@
 {
     MSIDOnboardingBlobBuilder *onboardingBlobBuilder = embeddedWebviewController.onboardingBlobBuilder;
     MSID_LOG_WITH_CTX(MSIDLogLevelInfo, nil, @"[EnrollmentCompletion] Processing enrollment completion redirect.");
+
+    id contextObject = embeddedWebviewController.context;
+    MSIDInteractiveRequestParameters *interactiveRequestParameters =
+        [contextObject isKindOfClass:[MSIDInteractiveRequestParameters class]]
+            ? (MSIDInteractiveRequestParameters *)contextObject : nil;
+    [interactiveRequestParameters.mobileOnboardingState clearNestedIntuneDuna];
 
     // Cancel any previously scheduled MDM profile installed notification
     id<MSIDUXCallbackProtocol> provider = MSIDUXCallbackProvider.uxCallbackProvider;
@@ -475,43 +473,92 @@
     MSIDInteractiveRequestParameters *interactiveRequestParameters =
         [contextObject isKindOfClass:[MSIDInteractiveRequestParameters class]]
             ? (MSIDInteractiveRequestParameters *)contextObject : nil;
+    MSIDMobileOnboardingState *onboardingState = interactiveRequestParameters.mobileOnboardingState;
     BOOL allowComplianceInAppAlways =
         [[MSIDFlightManager sharedInstance] boolForKey:MSID_FLIGHT_DISABLE_ENROLL_ONLY_MOBILE_ONBOARDING];
     if (interactiveRequestParameters.isNewMobileOnboardingFlow || allowComplianceInAppAlways)
     {
         allQueryParams[MSID_IN_APP_KEY] = @"true";
     }
+    BOOL shouldArmNestedDuna = [self configureMobileOnboardingAuthParamsInQueryParams:allQueryParams
+                                                                      intuneURLString:decodedIntuneURL
+                                                                         isEnrollFlow:NO
+                                                            embeddedWebviewController:embeddedWebviewController];
 
-    // Build the final request with all query params.
+    return [self finalizeIntuneOnboardingDecisionForURLString:decodedIntuneURL
+                                                 extraHeaders:nil
+                                                  extraParams:allQueryParams
+                                          shouldArmNestedDuna:shouldArmNestedDuna
+                                                 isEnrollFlow:NO
+                                              onboardingState:onboardingState
+                                    embeddedWebviewController:embeddedWebviewController];
+}
+
+#pragma mark - Helper Methods
+
+- (MSIDWebviewNavigationDecision *)finalizeIntuneOnboardingDecisionForURLString:(NSString *)decodedIntuneURL
+                                                                   extraHeaders:(NSDictionary *)extraHeaders
+                                                                    extraParams:(NSDictionary *)extraParams
+                                                            shouldArmNestedDuna:(BOOL)shouldArmNestedDuna
+                                                                   isEnrollFlow:(BOOL)isEnrollFlow
+                                                                onboardingState:(MSIDMobileOnboardingState * _Nullable)onboardingState
+                                                      embeddedWebviewController:(MSIDOAuth2EmbeddedWebviewController * _Nullable)embeddedWebviewController
+{
+    MSIDOnboardingBlobBuilder *onboardingBlobBuilder = embeddedWebviewController.onboardingBlobBuilder;
+    NSString *flowName = isEnrollFlow ? @"Enroll" : @"Compliance";
+    NSString *flowDescription = isEnrollFlow ? @"enrollment" : @"compliance";
+
     NSURLRequest *request = [self buildRequestForURL:decodedIntuneURL
-                                        extraHeaders:nil
-                                         extraParams:allQueryParams
+                                        extraHeaders:extraHeaders
+                                         extraParams:extraParams
                                              context:embeddedWebviewController.context];
-
     if (!request)
     {
-        [onboardingBlobBuilder addStep:MSIDOnboardingBlobStepComplianceRemediationRequestMalformed timestamp:[NSDate date]];
-        MSID_LOG_WITH_CTX(MSIDLogLevelError, nil, @"[Compliance] Failed to build compliance request from intuneUrl: %@", MSID_PII_LOG_MASKABLE(decodedIntuneURL));
+        [onboardingState clearNestedIntuneDuna];
+        NSString *malformedStep = isEnrollFlow
+            ? MSIDOnboardingBlobStepMdmEnrollmentRequestMalformed
+            : MSIDOnboardingBlobStepComplianceRemediationRequestMalformed;
+        [onboardingBlobBuilder addStep:malformedStep timestamp:[NSDate date]];
+        MSID_LOG_WITH_CTX(MSIDLogLevelError, nil, @"[%@] Failed to build %@ request from intuneUrl: %@",
+                          flowName, flowDescription, MSID_PII_LOG_MASKABLE(decodedIntuneURL));
+        NSString *errorDescription = [NSString stringWithFormat:@"Failed to construct %@ request URL.", flowDescription];
         NSError *error = MSIDCreateError(MSIDErrorDomain,
                                          MSIDErrorInvalidInternalParameter,
-                                         @"Failed to construct compliance request URL.",
+                                         errorDescription,
                                          nil, nil, nil, nil, nil, YES);
         return [MSIDWebviewNavigationDecision failWithError:error];
     }
 
     NSURLRequest *updatedRequest = [self externallyOverriddenRequestForRequest:request
                                                     embeddedWebviewController:embeddedWebviewController
-                                                                    flowName:@"Compliance"];
+                                                                    flowName:flowName];
     if (updatedRequest)
     {
+        [onboardingState clearNestedIntuneDuna];
+        if (isEnrollFlow)
+        {
+            [onboardingBlobBuilder addStep:MSIDOnboardingBlobStepJITTroubleshootingFlowStarted timestamp:[NSDate date]];
+        }
         return [MSIDWebviewNavigationDecision loadRequest:updatedRequest];
     }
 
-    MSID_LOG_WITH_CTX(MSIDLogLevelInfo, nil, @"[Compliance] Built compliance request for host '%@'.", request.URL.host);
+    if (shouldArmNestedDuna)
+    {
+        [onboardingState armNestedIntuneDunaIfEligible];
+    }
+    else
+    {
+        [onboardingState clearNestedIntuneDuna];
+    }
+
+    if (isEnrollFlow)
+    {
+        [onboardingBlobBuilder addStep:MSIDOnboardingBlobStepMdmEnrollmentStarted timestamp:[NSDate date]];
+    }
+
+    MSID_LOG_WITH_CTX(MSIDLogLevelInfo, nil, @"[%@] Built %@ request for host '%@'.", flowName, flowDescription, request.URL.host);
     return [MSIDWebviewNavigationDecision loadRequest:request];
 }
-
-#pragma mark - Helper Methods
 
 - (NSURLRequest * _Nullable)externallyOverriddenRequestForRequest:(NSURLRequest *)request
                                        embeddedWebviewController:(MSIDOAuth2EmbeddedWebviewController * _Nullable)embeddedWebviewController
@@ -547,6 +594,88 @@
     return updatedRequest;
 }
 
+- (BOOL)isTrustedIntuneHTTPSURLString:(NSString *)urlString
+{
+    if ([NSString msidIsStringNilOrBlank:urlString])
+    {
+        return NO;
+    }
+
+    NSURLComponents *components = [NSURLComponents componentsWithString:urlString];
+    if (![NSURL msidIsStrictHTTPSComponents:components])
+    {
+        return NO;
+    }
+
+    return [MSIDASWebAuthenticationConstants.asWebAuthAllowedDomains containsObject:components.host.lowercaseString];
+}
+
+- (BOOL)configureMobileOnboardingAuthParamsInQueryParams:(NSMutableDictionary *)allQueryParams
+                                         intuneURLString:(NSString *)decodedIntuneURL
+                                            isEnrollFlow:(BOOL)isEnrollFlow
+                               embeddedWebviewController:(MSIDOAuth2EmbeddedWebviewController * _Nullable)embeddedWebviewController
+{
+    // Strip any untrusted smuggled webauthn or switch_browser parameters from the redirect URL.
+    for (NSString *key in [allQueryParams.allKeys copy])
+    {
+        if ([key caseInsensitiveCompare:MSID_WEBAUTHN_QUERY_PARAM_KEY] == NSOrderedSame
+            || [key caseInsensitiveCompare:MSID_BROWSER_RESPONSE_SWITCH_BROWSER] == NSOrderedSame)
+        {
+            [allQueryParams removeObjectForKey:key];
+        }
+    }
+
+    id contextObject = embeddedWebviewController.context;
+    MSIDInteractiveRequestParameters *interactiveParams =
+        [contextObject isKindOfClass:[MSIDInteractiveRequestParameters class]]
+            ? (MSIDInteractiveRequestParameters *)contextObject : nil;
+    MSIDMobileOnboardingState *onboardingState = interactiveParams.mobileOnboardingState;
+
+    BOOL allowComplianceInAppAlways =
+        [[MSIDFlightManager sharedInstance] boolForKey:MSID_FLIGHT_DISABLE_ENROLL_ONLY_MOBILE_ONBOARDING];
+    BOOL isEmbeddedContinuation = isEnrollFlow ? YES : (interactiveParams.isNewMobileOnboardingFlow || allowComplianceInAppAlways);
+    BOOL isTrustedIntuneHTTPS = [self isTrustedIntuneHTTPSURLString:decodedIntuneURL];
+
+    if (!isTrustedIntuneHTTPS || !isEmbeddedContinuation)
+    {
+        return NO;
+    }
+
+    BOOL initialHadWebAuthn = NO;
+    BOOL initialHadSwitchBrowser = NO;
+    NSURL *authorizeURL = embeddedWebviewController.initialAuthorizeURL ?: embeddedWebviewController.startURL;
+    if (authorizeURL)
+    {
+        NSURLComponents *authorizeComponents = [NSURLComponents componentsWithURL:authorizeURL resolvingAgainstBaseURL:NO];
+        for (NSURLQueryItem *item in authorizeComponents.queryItems)
+        {
+            if ([item.name caseInsensitiveCompare:MSID_WEBAUTHN_QUERY_PARAM_KEY] == NSOrderedSame
+                && [item.value isEqualToString:@"1"])
+            {
+                initialHadWebAuthn = YES;
+            }
+            else if ([item.name caseInsensitiveCompare:MSID_BROWSER_RESPONSE_SWITCH_BROWSER] == NSOrderedSame
+                     && [item.value isEqualToString:@"1"])
+            {
+                initialHadSwitchBrowser = YES;
+            }
+        }
+    }
+
+    if (isEnrollFlow || initialHadWebAuthn)
+    {
+        allQueryParams[MSID_WEBAUTHN_QUERY_PARAM_KEY] = @"1";
+    }
+
+    if (onboardingState.isEwvOwnerProtocolEnabled && initialHadWebAuthn && initialHadSwitchBrowser)
+    {
+        allQueryParams[MSID_BROWSER_RESPONSE_SWITCH_BROWSER] = @"1";
+        return YES;
+    }
+
+    return NO;
+}
+
 - (nullable NSURLRequest *)buildRequestForURL:(NSString *)URLString
                                  extraHeaders:(nullable NSDictionary<NSString *, NSString *> *)extraHeaders
                                   extraParams:(nullable NSDictionary<NSString *, NSString *> *)extraParams
@@ -567,6 +696,14 @@
     }
 
     NSMutableArray<NSURLQueryItem *> *queryItems = [components.queryItems mutableCopy] ?: [NSMutableArray new];
+    // Strip any smuggled or duplicate webauthn/switch_browser items embedded inside intuneRedirectUrl.
+    NSIndexSet *smuggledAuthParamIndexes = [queryItems indexesOfObjectsPassingTest:^BOOL(NSURLQueryItem *queryItem, NSUInteger __unused idx, BOOL * __unused stop)
+    {
+        return [queryItem.name caseInsensitiveCompare:MSID_WEBAUTHN_QUERY_PARAM_KEY] == NSOrderedSame
+            || [queryItem.name caseInsensitiveCompare:MSID_BROWSER_RESPONSE_SWITCH_BROWSER] == NSOrderedSame;
+    }];
+    [queryItems removeObjectsAtIndexes:smuggledAuthParamIndexes];
+
     for (NSString *key in extraParams)
     {
         NSString *value = extraParams[key];

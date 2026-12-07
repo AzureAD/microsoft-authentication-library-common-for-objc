@@ -27,6 +27,9 @@
 #import "MSIDSwitchBrowserResumeResponse.h"
 #import "MSIDWebviewFactory.h"
 #import "MSIDInteractiveTokenRequestParameters.h"
+#import "MSIDMobileOnboardingState.h"
+#import "MSIDAuthorizeWebRequestConfiguration.h"
+#import "MSIDMainThreadUtil.h"
 #import "MSIDWebResponseOperationFactory.h"
 #import "MSIDConstants.h"
 #import "MSIDFlightManager.h"
@@ -89,9 +92,70 @@
      webviewResponseCompletionBlock:(nonnull MSIDWebviewAuthCompletionHandler)webviewResponseCompletionBlock
    authorizationCodeCompletionBlock:(nonnull MSIDInteractiveAuthorizationCodeCompletionBlock)authorizationCodeCompletionBlock
 {
-    if ([MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_SUPPORT_STATE_DUNA_CBA])
+    // Always consume any active nested switch_browser state on entry so it is strictly single-use.
+    [requestParameters.mobileOnboardingState clearActiveNestedSwitchBrowserState];
+
+    MSIDSwitchBrowserResponse *parentResponse = (MSIDSwitchBrowserResponse *)self.switchBrowserResumeResponse.parentResponse;
+    BOOL isNestedFlow = parentResponse.isNestedIntuneSwitchBrowser || self.switchBrowserResumeResponse.isNestedIntuneSwitchBrowser;
+    if (isNestedFlow)
     {
-        MSIDSwitchBrowserResponse *parentResponse = (MSIDSwitchBrowserResponse *)self.switchBrowserResumeResponse.parentResponse;
+        if (!parentResponse.isNestedIntuneSwitchBrowser || !self.switchBrowserResumeResponse.isNestedIntuneSwitchBrowser)
+        {
+            NSError *mismatchError = MSIDCreateError(MSIDOAuthErrorDomain,
+                                                     MSIDErrorServerInvalidState,
+                                                     @"Mismatched nested switch_browser parent/resume state.",
+                                                     nil,
+                                                     MSID_SWITCH_BROWSER_SUB_ERROR_STATE_MISMATCH,
+                                                     nil,
+                                                     requestParameters.correlationId,
+                                                     nil,
+                                                     YES);
+            if (webviewResponseCompletionBlock)
+            {
+                webviewResponseCompletionBlock(nil, mismatchError);
+            }
+            return;
+        }
+
+        if ([NSString msidIsStringNilOrBlank:parentResponse.state]
+            || [NSString msidIsStringNilOrBlank:self.switchBrowserResumeResponse.state])
+        {
+            NSError *missingError = MSIDCreateError(MSIDOAuthErrorDomain,
+                                                    MSIDErrorServerInvalidState,
+                                                    @"Missing state in nested switch_browser_resume flow.",
+                                                    nil,
+                                                    MSID_SWITCH_BROWSER_SUB_ERROR_STATE_MISSING,
+                                                    nil,
+                                                    requestParameters.correlationId,
+                                                    nil,
+                                                    YES);
+            if (webviewResponseCompletionBlock)
+            {
+                webviewResponseCompletionBlock(nil, missingError);
+            }
+            return;
+        }
+
+        if (![self.switchBrowserResumeResponse.state isEqualToString:parentResponse.state])
+        {
+            NSError *mismatchError = MSIDCreateError(MSIDOAuthErrorDomain,
+                                                     MSIDErrorServerInvalidState,
+                                                     @"State parameter mismatch in nested switch_browser_resume flow.",
+                                                     nil,
+                                                     MSID_SWITCH_BROWSER_SUB_ERROR_STATE_MISMATCH,
+                                                     nil,
+                                                     requestParameters.correlationId,
+                                                     nil,
+                                                     YES);
+            if (webviewResponseCompletionBlock)
+            {
+                webviewResponseCompletionBlock(nil, mismatchError);
+            }
+            return;
+        }
+    }
+    else if ([MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_SUPPORT_STATE_DUNA_CBA])
+    {
         NSError *stateValidationError = nil;
         
         BOOL stateValidated = [MSIDSwitchBrowserResponse validateStateParameter:self.switchBrowserResumeResponse.state
@@ -100,12 +164,37 @@
         if (!stateValidated)
         {
             MSID_LOG_WITH_CTX(MSIDLogLevelError, requestParameters, @"Resume operation rejected due to state validation failure");
-            if (webviewResponseCompletionBlock) webviewResponseCompletionBlock(nil, stateValidationError);
+            if (webviewResponseCompletionBlock)
+            {
+                webviewResponseCompletionBlock(nil, stateValidationError);
+            }
             return;
         }
     }
+
+    BOOL requireAbsoluteAADHTTPS = isNestedFlow || (self.switchBrowserResumeResponse.context != nil);
+    if (![MSIDSwitchBrowserResponse isValidSwitchBrowserActionURI:self.switchBrowserResumeResponse.actionUri
+                                          requireAbsoluteAADHTTPS:requireAbsoluteAADHTTPS])
+    {
+        NSError *invalidActionError = MSIDCreateError(MSIDOAuthErrorDomain,
+                                                      MSIDErrorServerInvalidResponse,
+                                                      @"action_uri is invalid or untrusted.",
+                                                      nil,
+                                                      MSID_SWITCH_BROWSER_SUB_ERROR_INVALID_ACTION_URI,
+                                                      nil,
+                                                      requestParameters.correlationId,
+                                                      nil,
+                                                      YES);
+        if (webviewResponseCompletionBlock)
+        {
+            webviewResponseCompletionBlock(nil, invalidActionError);
+        }
+        return;
+    }
     
     webRequestConfiguration.startURL = [[NSURL alloc] initWithString:self.switchBrowserResumeResponse.actionUri];
+    // Never carry Sec-MS-AppId onto switch_browser_resume requests.
+    [webRequestConfiguration consumePendingInitialAuthorizeOwnerAppId];
     NSMutableDictionary *customHeaders = [webRequestConfiguration.customHeaders mutableCopy] ?: [NSMutableDictionary new];
     customHeaders[@"Authorization"] = [NSString stringWithFormat:@"Bearer %@", self.switchBrowserResumeResponse.switchBrowserSessionToken];
 
@@ -127,8 +216,18 @@
     if (!webView)
     {
         NSError *error = MSIDCreateError(MSIDErrorDomain, MSIDErrorInternal, @"Unexpected error. Didn't find any supported web browsers.", nil, nil, nil, nil, nil, YES);
-        if (webviewResponseCompletionBlock) webviewResponseCompletionBlock(nil, error);
+        if (webviewResponseCompletionBlock)
+        {
+            webviewResponseCompletionBlock(nil, error);
+        }
         return;
+    }
+
+    if (requestParameters.webviewConfigurationBlock)
+    {
+        [MSIDMainThreadUtil executeOnMainThreadIfNeeded:^{
+            requestParameters.webviewConfigurationBlock(webView);
+        }];
     }
     
     [MSIDWebviewAuthorization startSessionWithWebView:webView

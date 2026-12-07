@@ -138,8 +138,8 @@ NSString *const MSID_FLIGHT_SPINNER_FIX = @"enable_spinner_fix";
 NSString *const MSID_FLIGHT_DISABLE_OPEN_NEW_WINDOW_IN_BROWSER = @"disable_open_new_window_in_browser";
 
 NSString *const MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING = @"disable_mobile_onboarding";
-
 NSString *const MSID_FLIGHT_DISABLE_ENROLL_ONLY_MOBILE_ONBOARDING = @"disable_enroll_only_mobile_onboarding";
+NSString *const MSID_FLIGHT_DISABLE_EWV_OWNER_HEADER = @"disable_ewv_owner_header";
 
 NSString *const MSID_FLIGHT_DISABLE_WEBCP_ONBOARDING_READINESS = @"disable_webcp_onboarding_readiness";
 

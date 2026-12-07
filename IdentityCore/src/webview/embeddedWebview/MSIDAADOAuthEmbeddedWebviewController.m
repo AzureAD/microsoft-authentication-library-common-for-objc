@@ -143,6 +143,16 @@
     BOOL isComplianceRedirect = isBrokerUrl
         && [MSID_COMPLIANCE_HOST caseInsensitiveCompare:requestURL.host] == NSOrderedSame;
     BOOL isServerRedirectFromNewOnboardingFlow = isEnrollRedirect || isComplianceRedirect;
+    if (isServerRedirectFromNewOnboardingFlow
+        && ((navigationAction.sourceFrame && !navigationAction.sourceFrame.isMainFrame)
+            || (navigationAction.targetFrame && !navigationAction.targetFrame.isMainFrame)))
+    {
+        MSID_LOG_WITH_CTX(MSIDLogLevelWarning, self.context,
+                          @"Rejecting mobile onboarding redirect outside the main frame.");
+        decisionHandler(WKNavigationActionPolicyCancel);
+        return YES;
+    }
+
     BOOL clientOnboardingDisabled =
         [[MSIDFlightManager sharedInstance] boolForKey:MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING];
 

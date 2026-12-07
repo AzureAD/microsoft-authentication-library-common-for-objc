@@ -26,8 +26,48 @@
 //------------------------------------------------------------------------------
 
 #import "MSIDBaseWebRequestConfiguration.h"
+#import "MSIDWebviewConstants.h"
 
 @implementation MSIDBaseWebRequestConfiguration
+
+- (void)setCustomHeaders:(NSDictionary<NSString *, NSString *> *)customHeaders
+{
+    _customHeaders = [self.class dictionaryByStrippingEwvOwnerHeader:customHeaders];
+}
+
++ (NSDictionary<NSString *, NSString *> *)dictionaryByStrippingEwvOwnerHeader:(NSDictionary<NSString *, NSString *> *)headers
+{
+    if (!headers)
+    {
+        return nil;
+    }
+
+    BOOL foundOwnerHeader = NO;
+    for (NSString *key in headers)
+    {
+        if ([key caseInsensitiveCompare:MSID_EWV_OWNER_APP_ID_HEADER_NAME] == NSOrderedSame)
+        {
+            foundOwnerHeader = YES;
+            break;
+        }
+    }
+
+    if (!foundOwnerHeader)
+    {
+        return headers;
+    }
+
+    NSMutableDictionary<NSString *, NSString *> *sanitized = [NSMutableDictionary dictionaryWithCapacity:headers.count];
+    [headers enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSString *obj, BOOL * __unused stop)
+    {
+        if ([key caseInsensitiveCompare:MSID_EWV_OWNER_APP_ID_HEADER_NAME] != NSOrderedSame)
+        {
+            sanitized[key] = obj;
+        }
+    }];
+
+    return [sanitized copy];
+}
 
 - (instancetype)initWithStartURL:(NSURL *)startURL
                   endRedirectUri:(NSString *)endRedirectUri

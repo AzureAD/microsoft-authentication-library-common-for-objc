@@ -36,6 +36,8 @@ extern NSString * const MSID_SWITCH_BROWSER_SUB_ERROR_STATE_MISMATCH;
 extern NSString * const MSID_SWITCH_BROWSER_SUB_ERROR_STATE_MISSING;
 /*! The response did not carry the action_uri needed to continue the flow. */
 extern NSString * const MSID_SWITCH_BROWSER_SUB_ERROR_MISSING_ACTION_URI;
+/*! The response carried an invalid or untrusted action_uri. */
+extern NSString * const MSID_SWITCH_BROWSER_SUB_ERROR_INVALID_ACTION_URI;
 /*! The response did not carry the switch-browser session token (code). */
 extern NSString * const MSID_SWITCH_BROWSER_SUB_ERROR_MISSING_CODE;
 
@@ -50,6 +52,7 @@ typedef NS_OPTIONS(NSInteger, MSIDSwitchBrowserModes) {
 @property (nonatomic, readonly) NSString *switchBrowserSessionToken;
 @property (nonatomic, readonly) BOOL useEphemeralWebBrowserSession;
 @property (nonatomic, readonly) NSString *state;
+@property (nonatomic, readonly) BOOL isNestedIntuneSwitchBrowser;
 
 - (instancetype )init NS_UNAVAILABLE;
 + (instancetype)new NS_UNAVAILABLE;
@@ -69,4 +72,7 @@ typedef NS_OPTIONS(NSInteger, MSIDSwitchBrowserModes) {
 + (BOOL)validateStateParameter:(NSString *)receivedState
                  expectedState:(NSString *)expectedState
                          error:(NSError *__autoreleasing*)error;
+
++ (BOOL)isValidSwitchBrowserActionURI:(NSString *)actionUri
+              requireAbsoluteAADHTTPS:(BOOL)requireAbsoluteAADHTTPS;
 @end

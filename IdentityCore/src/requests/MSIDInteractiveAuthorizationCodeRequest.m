@@ -43,6 +43,11 @@
 #import "MSIDWebResponseBaseOperation.h"
 #import "MSIDMainThreadUtil.h"
 #import "MSIDWebMDMEnrollmentCompletionResponse.h"
+#import "MSIDOAuth2EmbeddedWebviewController.h"
+#import "MSIDMobileOnboardingState.h"
+#if !MSID_EXCLUDE_WEBKIT
+#import <WebKit/WebKit.h>
+#endif
 
 #if TARGET_OS_IPHONE
 #import "MSIDAppExtensionUtil.h"
@@ -114,17 +119,38 @@
     self.webViewConfiguration = [self.oauthFactory.webviewFactory authorizeWebRequestConfigurationWithRequestParameters:self.requestParameters];
     
     __typeof__(self) __weak weakSelf = self;
+    MSIDInteractiveAuthorizationCodeCompletionBlock wrappedCompletionBlock = ^(MSIDAuthorizationCodeResult *result,
+                                                                               NSError *error,
+                                                                               MSIDWebWPJResponse *msidResponse)
+    {
+        __typeof__(self) strongSelf = weakSelf;
+        if (!strongSelf)
+        {
+            if (completionBlock)
+            {
+                completionBlock(result, error, msidResponse);
+            }
+            return;
+        }
+        [strongSelf cleanupMobileOnboardingSessionForError:error completion:^{
+            if (completionBlock)
+            {
+                completionBlock(result, error, msidResponse);
+            }
+        }];
+    };
+
     [self showWebComponentWithCompletion:^(MSIDWebviewResponse *response, NSError *error)
      {
         __typeof__(self) strongSelf = weakSelf;
         
         if ([response useV2WebResponseHandling])
         {
-            [strongSelf handleWebReponseV2:response error:error completionBlock:completionBlock];
+            [strongSelf handleWebReponseV2:response error:error completionBlock:wrappedCompletionBlock];
         }
         else
         {
-            [strongSelf handleWebReponseV1:response error:error completionBlock:completionBlock];
+            [strongSelf handleWebReponseV1:response error:error completionBlock:wrappedCompletionBlock];
         }
     }];
 }
@@ -365,6 +391,61 @@
                                 YES);
         returnErrorBlock(error);
         return;
+    }
+}
+
+- (void)cleanupMobileOnboardingSessionForError:(NSError *)error
+                                    completion:(dispatch_block_t)completion
+{
+    MSIDMobileOnboardingState *onboardingState = self.requestParameters.mobileOnboardingState;
+    if (!onboardingState)
+    {
+        if (completion)
+        {
+            completion();
+        }
+        return;
+    }
+
+    // Preserve EwvOwner cookie across non-terminal sso_nonce retry continuations.
+    BOOL isSsoNonceContinuation = ![NSString msidIsStringNilOrBlank:error.userInfo[MSID_SSO_NONCE_QUERY_PARAM_KEY]];
+    if (isSsoNonceContinuation)
+    {
+        [onboardingState clearActiveNestedSwitchBrowserState];
+        if (completion)
+        {
+            completion();
+        }
+        return;
+    }
+
+    [onboardingState clearNestedIntuneDuna];
+
+#if !MSID_EXCLUDE_WEBKIT
+    if (onboardingState.didSendEwvOwnerHeaderInWebView)
+    {
+        onboardingState.didSendEwvOwnerHeaderInWebView = NO;
+        [MSIDMainThreadUtil executeOnMainThreadIfNeeded:^{
+            WKHTTPCookieStore *customStore = self.requestParameters.customWebview.configuration.websiteDataStore.httpCookieStore;
+            WKHTTPCookieStore *defaultStore = WKWebsiteDataStore.defaultDataStore.httpCookieStore;
+            [MSIDOAuth2EmbeddedWebviewController purgeEwvOwnerCookiesFromCookieStore:customStore completion:^{
+                if (defaultStore && defaultStore != customStore)
+                {
+                    [MSIDOAuth2EmbeddedWebviewController purgeEwvOwnerCookiesFromCookieStore:defaultStore completion:completion];
+                }
+                else if (completion)
+                {
+                    completion();
+                }
+            }];
+        }];
+        return;
+    }
+#endif
+
+    if (completion)
+    {
+        completion();
     }
 }
 

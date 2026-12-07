@@ -324,6 +324,9 @@ extern NSString * _Nonnull const MSID_FLIGHT_DISABLE_ENROLL_ONLY_MOBILE_ONBOARDI
 /// Kill switch for the app-hosted WebCP onboarding-readiness WebKit bridge. Default: OFF.
 extern NSString * _Nonnull const MSID_FLIGHT_DISABLE_WEBCP_ONBOARDING_READINESS;
 
+/// Kill switch to disable sending Sec-MS-AppId on initial embedded /authorize requests and nested Intune DUNA. Default: OFF.
+extern NSString * _Nonnull const MSID_FLIGHT_DISABLE_EWV_OWNER_HEADER;
+
 /// Enables the compliant iOS extension's MFA activation universal-link handoff.
 /// Default: OFF until ECS enables it.
 extern NSString * _Nonnull const MSID_FLIGHT_ENABLE_MFA_ACTIVATION_HANDOFF;

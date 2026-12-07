@@ -46,7 +46,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic) NSString *endRedirectUrl;
 
 // Embedded webview
-@property (nonatomic, readwrite) NSDictionary<NSString *, NSString *> *customHeaders;
+@property (nonatomic, readwrite, nullable) NSDictionary<NSString *, NSString *> *customHeaders;
 @property (nonatomic) id<MSIDCustomHeaderProviding> customHeaderProvider; // provide extra headers for subsequent requests rather than the intial request
 
 @property (nonatomic, weak) MSIDViewController *parentController;
@@ -90,6 +90,8 @@ NS_ASSUME_NONNULL_BEGIN
                                                 factory:(MSIDWebviewFactory *)factory
                                                 context:(nullable id<MSIDRequestContext>)context
                                                   error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
++ (nullable NSDictionary<NSString *, NSString *> *)dictionaryByStrippingEwvOwnerHeader:(nullable NSDictionary<NSString *, NSString *> *)headers;
 
 @end
 

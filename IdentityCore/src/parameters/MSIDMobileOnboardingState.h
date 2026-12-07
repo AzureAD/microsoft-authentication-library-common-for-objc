@@ -26,9 +26,20 @@
 NS_ASSUME_NONNULL_BEGIN
 
 // Shared mutable state for mobile onboarding flow.
-@interface MSIDMobileOnboardingState : NSObject
+@interface MSIDMobileOnboardingState : NSObject <NSCopying>
 
 @property (nonatomic) BOOL isNewMobileOnboardingFlow;
+@property (nonatomic, readonly) BOOL isEwvOwnerProtocolEnabled;
+@property (nonatomic, readonly) BOOL hasRecordedInitialAuthorizeOwnerDecision;
+@property (nonatomic, readonly) BOOL isNestedIntuneDunaArmed;
+@property (nonatomic, copy, readonly, nullable) NSString *activeNestedSwitchBrowserState;
+@property (nonatomic) BOOL didSendEwvOwnerHeaderInWebView;
+
+- (BOOL)tryConsumeInitialAuthorizeOwnerHeaderSlotWithDecision:(BOOL)enabled;
+- (BOOL)armNestedIntuneDunaIfEligible;
+- (void)clearNestedIntuneDuna;
+- (BOOL)beginNestedSwitchBrowserWithState:(nullable NSString *)state;
+- (void)clearActiveNestedSwitchBrowserState;
 
 @end
 

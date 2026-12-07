@@ -22,7 +22,9 @@
 // THE SOFTWARE.
 
 #import "MSIDAADWebviewFactory.h"
+#import "MSIDAADAuthority.h"
 #import "MSIDAuthorizeWebRequestConfiguration.h"
+#import "MSIDMobileOnboardingState.h"
 #import "NSOrderedSet+MSIDExtensions.h"
 #import "MSIDWebWPJResponse.h"
 #import "MSIDWebMDMEnrollmentCompletionResponse.h"
@@ -38,6 +40,7 @@
 #import "MSIDClaimsRequest+ClientCapabilities.h"
 #import "MSIDSignoutWebRequestConfiguration.h"
 #import "NSURL+MSIDAADUtils.h"
+#import "NSURL+MSIDExtensions.h"
 #import "MSIDInteractiveTokenRequestParameters.h"
 #import "MSIDSwitchBrowserResponse.h"
 #import "MSIDSwitchBrowserResumeResponse.h"
@@ -49,6 +52,55 @@
 #endif
 
 @implementation MSIDAADWebviewFactory
+
++ (BOOL)isEwvOwnerHeaderDisabledForParameters:(MSIDInteractiveRequestParameters *)parameters
+{
+    if ([[MSIDFlightManager sharedInstance] boolForKey:MSID_FLIGHT_DISABLE_EWV_OWNER_HEADER])
+    {
+        return YES;
+    }
+
+    NSString *utid = parameters.accountIdentifier.utid;
+    if (![NSString msidIsStringNilOrBlank:utid]
+        && [[MSIDFlightManager sharedInstanceByQueryKey:utid keyType:MSIDFlightManagerQueryKeyTypeTenantId] boolForKey:MSID_FLIGHT_DISABLE_EWV_OWNER_HEADER])
+    {
+        return YES;
+    }
+
+    NSString *realm = parameters.authority.realm;
+    if (![NSString msidIsStringNilOrBlank:realm]
+        && [[MSIDFlightManager sharedInstanceByQueryKey:realm keyType:MSIDFlightManagerQueryKeyTypeTenantId] boolForKey:MSID_FLIGHT_DISABLE_EWV_OWNER_HEADER])
+    {
+        return YES;
+    }
+
+    return NO;
+}
+
+- (MSIDAuthorizeWebRequestConfiguration *)authorizeWebRequestConfigurationWithRequestParameters:(MSIDInteractiveTokenRequestParameters *)parameters
+{
+    MSIDAuthorizeWebRequestConfiguration *configuration = [super authorizeWebRequestConfigurationWithRequestParameters:parameters];
+    if (!configuration)
+    {
+        return nil;
+    }
+
+    BOOL isAADAuthority = [parameters.authority isKindOfClass:[MSIDAADAuthority class]];
+    BOOL isEligible = isAADAuthority
+        && ![parameters isNestedAuthProtocol]
+        && ![NSString msidIsStringNilOrBlank:parameters.clientId]
+        && [configuration.startURL msidIsStrictHTTPSURL]
+        && [MSIDAADAuthority isRecognizedAADHost:configuration.startURL.host]
+        && ![self.class isEwvOwnerHeaderDisabledForParameters:parameters];
+
+    MSIDMobileOnboardingState *onboardingState = [parameters ensureMobileOnboardingState];
+    if ([onboardingState tryConsumeInitialAuthorizeOwnerHeaderSlotWithDecision:isEligible])
+    {
+        [configuration setPendingInitialAuthorizeOwnerAppId:parameters.clientId];
+    }
+
+    return configuration;
+}
 
 #pragma mark - Private Methods
 
@@ -160,6 +212,16 @@
                                                           customHeaders:configuration.customHeaders
                                                          platfromParams:platformParams
                                                                 context:context];
+
+    if ([configuration isKindOfClass:MSIDAuthorizeWebRequestConfiguration.class])
+    {
+        MSIDAuthorizeWebRequestConfiguration *authConfiguration = (MSIDAuthorizeWebRequestConfiguration *)configuration;
+        if (authConfiguration.initialAuthorizeURL)
+        {
+            embeddedWebviewController.initialAuthorizeURL = authConfiguration.initialAuthorizeURL;
+        }
+        [embeddedWebviewController setPendingInitialAuthorizeOwnerAppId:[authConfiguration consumePendingInitialAuthorizeOwnerAppId]];
+    }
                                                                 
 #if MSAL_JS_AUTOMATION
     embeddedWebviewController.clientAutomationScript = configuration.clientAutomationScript;
@@ -261,7 +323,18 @@
                                                                                             error:nil];
     if (browserResponse) return browserResponse;
         
-    if ([self isDUNASupportedForTenantId:nil])
+    MSIDInteractiveRequestParameters *interactiveParams = [context isKindOfClass:MSIDInteractiveRequestParameters.class]
+        ? (MSIDInteractiveRequestParameters *)context
+        : nil;
+    MSIDRequestParameters *requestParams = [context isKindOfClass:MSIDRequestParameters.class]
+        ? (MSIDRequestParameters *)context
+        : nil;
+    BOOL isNestedIntuneDunaSupported = interactiveParams.mobileOnboardingState.isEwvOwnerProtocolEnabled
+        && interactiveParams.mobileOnboardingState.isNestedIntuneDunaArmed;
+
+    if ([self isDUNASupportedForTenantId:requestParams.accountIdentifier.utid]
+        || [self isDUNASupportedForTenantId:requestParams.authority.realm]
+        || isNestedIntuneDunaSupported)
     {
         // Only surface initializer errors for URLs that are actually switch-browser action URLs.
         // isDUNAActionUrl: is a cheap path-component check, so a non-DUNA URL still falls through to the

@@ -61,6 +61,11 @@ typedef NSURLRequest *(^MSIDExternalDecidePolicyForBrowserActionBlock)(MSIDOAuth
                                 webview:(WKWebView *)webView
                         decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler;
 
+- (void)setPendingInitialAuthorizeOwnerAppId:(NSString *)appId;
++ (BOOL)isURL:(NSURL *)candidate equivalentToInitialAuthorizeURL:(NSURL *)expected;
++ (void)purgeEwvOwnerCookiesFromCookieStore:(WKHTTPCookieStore *)cookieStore
+                                 completion:(void (^)(void))completion;
+
 /**
  Applies the navigation decision returned by the delegate.
  
@@ -77,6 +82,7 @@ typedef NSURLRequest *(^MSIDExternalDecidePolicyForBrowserActionBlock)(MSIDOAuth
 
 @property (atomic, readonly) NSURL *startURL;
 @property (atomic, readonly) NSURL *endURL;
+@property (nonatomic, copy) NSURL *initialAuthorizeURL;
 @property (nonatomic, readonly) NSDictionary<NSString *, NSString *> *customHeaders;
 @property (nonatomic, copy) MSIDNavigationResponseBlock navigationResponseBlock;
 @property (nonatomic, copy) MSIDExternalDecidePolicyForBrowserActionBlock externalDecidePolicyForBrowserAction;

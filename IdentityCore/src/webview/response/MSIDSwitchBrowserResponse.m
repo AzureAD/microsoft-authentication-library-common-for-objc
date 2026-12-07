@@ -24,16 +24,22 @@
 
 
 #import "MSIDSwitchBrowserResponse.h"
+#import "MSIDSwitchBrowserResumeResponse.h"
 #import "MSIDWebResponseOperationFactory.h"
 #import "MSIDConstants.h"
 #import "MSIDFlightManager.h"
+#import "MSIDInteractiveRequestParameters.h"
+#import "MSIDMobileOnboardingState.h"
+#import "MSIDAADAuthority.h"
 #import "NSData+MSIDExtensions.h"
+#import "NSURL+MSIDExtensions.h"
 
 @implementation MSIDSwitchBrowserResponse
 
 NSString * const MSID_SWITCH_BROWSER_SUB_ERROR_STATE_MISMATCH     = @"switch_browser_state_mismatch";
 NSString * const MSID_SWITCH_BROWSER_SUB_ERROR_STATE_MISSING      = @"switch_browser_state_missing";
 NSString * const MSID_SWITCH_BROWSER_SUB_ERROR_MISSING_ACTION_URI = @"switch_browser_missing_action_uri";
+NSString * const MSID_SWITCH_BROWSER_SUB_ERROR_INVALID_ACTION_URI = @"switch_browser_invalid_action_uri";
 NSString * const MSID_SWITCH_BROWSER_SUB_ERROR_MISSING_CODE       = @"switch_browser_missing_code";
 
 + (NSString *)operation
@@ -54,11 +60,90 @@ NSString * const MSID_SWITCH_BROWSER_SUB_ERROR_MISSING_CODE       = @"switch_bro
     if (self)
     {
         if (![self isMyUrl:url redirectUri:redirectUri]) return nil;
-        
-        if ([MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_SUPPORT_STATE_DUNA_CBA])
+
+        BOOL isResumeResponse = [self isKindOfClass:MSIDSwitchBrowserResumeResponse.class];
+        MSIDInteractiveRequestParameters *interactiveParams =
+            [context isKindOfClass:MSIDInteractiveRequestParameters.class]
+                ? (MSIDInteractiveRequestParameters *)context : nil;
+        MSIDMobileOnboardingState *onboardingState = interactiveParams.mobileOnboardingState;
+        NSString *receivedState = self.parameters[MSID_OAUTH2_STATE];
+
+        if (isResumeResponse && ![NSString msidIsStringNilOrBlank:onboardingState.activeNestedSwitchBrowserState])
+        {
+            if ([NSString msidIsStringNilOrBlank:receivedState])
+            {
+                if (error)
+                {
+                    *error = MSIDCreateError(MSIDOAuthErrorDomain,
+                                             MSIDErrorServerInvalidState,
+                                             @"Missing state in nested switch_browser_resume response.",
+                                             nil,
+                                             MSID_SWITCH_BROWSER_SUB_ERROR_STATE_MISSING,
+                                             nil,
+                                             context.correlationId,
+                                             nil,
+                                             YES);
+                }
+                return nil;
+            }
+
+            if (![receivedState isEqualToString:onboardingState.activeNestedSwitchBrowserState])
+            {
+                if (error)
+                {
+                    *error = MSIDCreateError(MSIDOAuthErrorDomain,
+                                             MSIDErrorServerInvalidState,
+                                             @"State parameter mismatch in nested switch_browser_resume response.",
+                                             nil,
+                                             MSID_SWITCH_BROWSER_SUB_ERROR_STATE_MISMATCH,
+                                             nil,
+                                             context.correlationId,
+                                             nil,
+                                             YES);
+                }
+                return nil;
+            }
+
+            _isNestedIntuneSwitchBrowser = YES;
+        }
+        else if (!isResumeResponse && onboardingState.isEwvOwnerProtocolEnabled && onboardingState.isNestedIntuneDunaArmed)
+        {
+            if (![NSString msidIsStringNilOrBlank:requestState]
+                && ![NSString msidIsStringNilOrBlank:receivedState]
+                && [MSIDSwitchBrowserResponse validateStateParameter:receivedState
+                                                       expectedState:requestState
+                                                               error:nil])
+            {
+                _isNestedIntuneSwitchBrowser = NO;
+                [onboardingState clearActiveNestedSwitchBrowserState];
+            }
+            else
+            {
+                if ([NSString msidIsStringNilOrBlank:receivedState])
+                {
+                    if (error)
+                    {
+                        *error = MSIDCreateError(MSIDOAuthErrorDomain,
+                                                 MSIDErrorServerInvalidState,
+                                                 @"Missing state in nested switch_browser response.",
+                                                 nil,
+                                                 MSID_SWITCH_BROWSER_SUB_ERROR_STATE_MISSING,
+                                                 nil,
+                                                 context.correlationId,
+                                                 nil,
+                                                 YES);
+                    }
+                    return nil;
+                }
+
+                _isNestedIntuneSwitchBrowser = YES;
+            }
+        }
+        else if ([MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_SUPPORT_STATE_DUNA_CBA]
+                 || (isResumeResponse && onboardingState.isNestedIntuneDunaArmed))
         {
             NSError *stateCheckError = nil;
-            BOOL stateValidated = [MSIDSwitchBrowserResponse validateStateParameter:self.parameters[MSID_OAUTH2_STATE]
+            BOOL stateValidated = [MSIDSwitchBrowserResponse validateStateParameter:receivedState
                                                                       expectedState:requestState
                                                                               error:&stateCheckError];
             if (!stateValidated)
@@ -73,7 +158,7 @@ NSString * const MSID_SWITCH_BROWSER_SUB_ERROR_MISSING_CODE       = @"switch_bro
         
         _actionUri = self.parameters[@"action_uri"];
         _useEphemeralWebBrowserSession = YES;
-        _state = self.parameters[MSID_OAUTH2_STATE];
+        _state = receivedState;
         
         NSString* browserOptionsString = self.parameters[@"browser_modes"];
         if (browserOptionsString)
@@ -88,14 +173,38 @@ NSString * const MSID_SWITCH_BROWSER_SUB_ERROR_MISSING_CODE       = @"switch_bro
         
         if ([NSString msidIsStringNilOrBlank:_actionUri])
         {
-            if (error) *error = MSIDCreateError(MSIDOAuthErrorDomain, MSIDErrorServerInvalidResponse, @"action_uri is nil.", nil, MSID_SWITCH_BROWSER_SUB_ERROR_MISSING_ACTION_URI, nil, context.correlationId, nil, YES);
+            if (error)
+            {
+                *error = MSIDCreateError(MSIDOAuthErrorDomain, MSIDErrorServerInvalidResponse, @"action_uri is nil.", nil, MSID_SWITCH_BROWSER_SUB_ERROR_MISSING_ACTION_URI, nil, context.correlationId, nil, YES);
+            }
+            return nil;
+        }
+
+        BOOL requireAbsoluteAADHTTPS = (context != nil) || _isNestedIntuneSwitchBrowser;
+        if (![self.class isValidSwitchBrowserActionURI:_actionUri requireAbsoluteAADHTTPS:requireAbsoluteAADHTTPS])
+        {
+            if (error)
+            {
+                *error = MSIDCreateError(MSIDOAuthErrorDomain,
+                                         MSIDErrorServerInvalidResponse,
+                                         @"action_uri is invalid or untrusted.",
+                                         nil,
+                                         MSID_SWITCH_BROWSER_SUB_ERROR_INVALID_ACTION_URI,
+                                         nil,
+                                         context.correlationId,
+                                         nil,
+                                         YES);
+            }
             return nil;
         }
         
         _switchBrowserSessionToken = self.parameters[MSID_OAUTH2_CODE];
         if ([NSString msidIsStringNilOrBlank:_switchBrowserSessionToken])
         {
-            if (error) *error = MSIDCreateError(MSIDOAuthErrorDomain, MSIDErrorServerInvalidResponse, @"code is nil.", nil, MSID_SWITCH_BROWSER_SUB_ERROR_MISSING_CODE, nil, context.correlationId, nil, YES);
+            if (error)
+            {
+                *error = MSIDCreateError(MSIDOAuthErrorDomain, MSIDErrorServerInvalidResponse, @"code is nil.", nil, MSID_SWITCH_BROWSER_SUB_ERROR_MISSING_CODE, nil, context.correlationId, nil, YES);
+            }
             return nil;
         }
     }
@@ -106,9 +215,41 @@ NSString * const MSID_SWITCH_BROWSER_SUB_ERROR_MISSING_CODE       = @"switch_bro
 - (BOOL)useV2WebResponseHandling
 {
     BOOL useV2WebResponseHandling = [super useV2WebResponseHandling];
-        useV2WebResponseHandling |= [MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_SUPPORT_DUNA_CBA];
+    useV2WebResponseHandling |= [MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_SUPPORT_DUNA_CBA];
+    useV2WebResponseHandling |= self.isNestedIntuneSwitchBrowser;
     
     return useV2WebResponseHandling;
+}
+
++ (BOOL)isValidSwitchBrowserActionURI:(NSString *)actionUri
+              requireAbsoluteAADHTTPS:(BOOL)requireAbsoluteAADHTTPS
+{
+    if ([NSString msidIsStringNilOrBlank:actionUri])
+    {
+        return NO;
+    }
+
+    NSURLComponents *components = [NSURLComponents componentsWithString:actionUri];
+    if (!components || !components.URL)
+    {
+        return NO;
+    }
+
+    if (!requireAbsoluteAADHTTPS
+        && !components.scheme
+        && !components.host
+        && ![actionUri containsString:@":"]
+        && ![actionUri containsString:@"//"])
+    {
+        return YES;
+    }
+
+    if (![NSURL msidIsStrictHTTPSComponents:components] || components.fragment != nil)
+    {
+        return NO;
+    }
+
+    return [MSIDAADAuthority isRecognizedAADHost:components.host];
 }
 
 + (BOOL)isDUNAActionUrl:(NSURL *)url operation:(NSString *)operation

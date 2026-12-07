@@ -33,6 +33,8 @@
 
 @interface MSIDAuthorizeWebRequestConfiguration : MSIDBaseWebRequestConfiguration
 
+@property (nonatomic, readonly) NSURL *initialAuthorizeURL;
+
 // PKCE Support
 @property (atomic, readonly) MSIDPkce *pkce;
 
@@ -42,5 +44,8 @@
                            state:(NSString *)state
               ignoreInvalidState:(BOOL)ignoreInvalidState
                       ssoContext:(MSIDExternalSSOContext *)ssoContext;
+
+- (void)setPendingInitialAuthorizeOwnerAppId:(NSString *)appId;
+- (NSString *)consumePendingInitialAuthorizeOwnerAppId;
 
 @end

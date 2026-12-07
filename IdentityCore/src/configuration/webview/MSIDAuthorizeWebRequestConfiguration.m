@@ -34,7 +34,15 @@
 #import "MSIDCertAuthManager.h"
 #endif
 
+@interface MSIDAuthorizeWebRequestConfiguration ()
+
+@property (nonatomic, copy) NSString *pendingInitialAuthorizeOwnerAppId;
+
+@end
+
 @implementation MSIDAuthorizeWebRequestConfiguration
+
+@synthesize pendingInitialAuthorizeOwnerAppId = _pendingInitialAuthorizeOwnerAppId;
 
 - (instancetype)initWithStartURL:(NSURL *)startURL
                   endRedirectUri:(NSString *)endRedirectUri
@@ -51,10 +59,29 @@
     
     if (self)
     {
+        _initialAuthorizeURL = [startURL copy];
         _pkce = pkce;
     }
     
     return self;
+}
+
+- (void)setPendingInitialAuthorizeOwnerAppId:(NSString *)appId
+{
+    @synchronized (self)
+    {
+        _pendingInitialAuthorizeOwnerAppId = [appId copy];
+    }
+}
+
+- (NSString *)consumePendingInitialAuthorizeOwnerAppId
+{
+    @synchronized (self)
+    {
+        NSString *appId = _pendingInitialAuthorizeOwnerAppId;
+        _pendingInitialAuthorizeOwnerAppId = nil;
+        return appId;
+    }
 }
 
 - (MSIDWebviewResponse *)responseWithResultURL:(NSURL *)url

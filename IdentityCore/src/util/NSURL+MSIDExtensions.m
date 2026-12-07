@@ -245,4 +245,29 @@
     return components.URL;
 }
 
++ (BOOL)msidIsStrictHTTPSComponents:(NSURLComponents *)components
+{
+    if (!components || !components.URL)
+    {
+        return NO;
+    }
+
+    if (!components.scheme
+        || [components.scheme caseInsensitiveCompare:@"https"] != NSOrderedSame
+        || components.user != nil
+        || components.password != nil
+        || (components.port != nil && components.port.integerValue != 443))
+    {
+        return NO;
+    }
+
+    return ![NSString msidIsStringNilOrBlank:components.host];
+}
+
+- (BOOL)msidIsStrictHTTPSURL
+{
+    NSURLComponents *components = [NSURLComponents componentsWithURL:self resolvingAgainstBaseURL:NO];
+    return [NSURL msidIsStrictHTTPSComponents:components];
+}
+
 @end

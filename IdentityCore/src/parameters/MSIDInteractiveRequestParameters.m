@@ -30,18 +30,30 @@
 
 @dynamic isNewMobileOnboardingFlow;
 
+- (MSIDMobileOnboardingState *)ensureMobileOnboardingState
+{
+    @synchronized (self)
+    {
+        if (!_mobileOnboardingState)
+        {
+            _mobileOnboardingState = [MSIDMobileOnboardingState new];
+        }
+
+        return _mobileOnboardingState;
+    }
+}
+
 - (BOOL)isNewMobileOnboardingFlow
 {
-    return self.mobileOnboardingState.isNewMobileOnboardingFlow;
+    @synchronized (self)
+    {
+        return _mobileOnboardingState.isNewMobileOnboardingFlow;
+    }
 }
 
 - (void)setIsNewMobileOnboardingFlow:(BOOL)isNewMobileOnboardingFlow
 {
-    if (!self.mobileOnboardingState)
-    {
-        self.mobileOnboardingState = [MSIDMobileOnboardingState new];
-    }
-    self.mobileOnboardingState.isNewMobileOnboardingFlow = isNewMobileOnboardingFlow;
+    [self ensureMobileOnboardingState].isNewMobileOnboardingFlow = isNewMobileOnboardingFlow;
 }
 
 @end

@@ -25,4 +25,6 @@
 
 @interface MSIDAADWebviewFactory : MSIDWebviewFactory
 
++ (BOOL)isEwvOwnerHeaderDisabledForParameters:(nullable MSIDInteractiveRequestParameters *)parameters;
+
 @end
