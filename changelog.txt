@@ -1,3 +1,6 @@
+TBD:
+Use the registered `pop` JOSE type for proof-of-possession signed HTTP requests.
+
 Version 2.19.2
 * (iOS) Resume pending broker requests in Authenticator after installation instead of reopening the App Store when the calling app returns to the foreground. (AzureAD/microsoft-authentication-library-for-objc#3160)
 
