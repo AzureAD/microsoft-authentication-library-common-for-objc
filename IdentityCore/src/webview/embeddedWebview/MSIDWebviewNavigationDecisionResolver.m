@@ -501,15 +501,10 @@
                    embeddedWebviewController:(MSIDOAuth2EmbeddedWebviewController *)embeddedWebviewController
 {
     NSDictionary *authorizeParams = [embeddedWebviewController.startURL msidQueryParameters];
-    NSString *webAuthn = params[@"webauthn"] ?: authorizeParams[@"webauthn"];
-    NSString *switchBrowser = params[MSID_BROWSER_RESPONSE_SWITCH_BROWSER]
-        ?: authorizeParams[MSID_BROWSER_RESPONSE_SWITCH_BROWSER];
-    BOOL supportsWebAuthn = [webAuthn isEqualToString:@"1"];
-    BOOL supportsSwitchBrowser = [switchBrowser isEqualToString:@"1"];
-    if (supportsWebAuthn && supportsSwitchBrowser)
+    for (NSString *capability in @[@"webauthn", MSID_BROWSER_RESPONSE_SWITCH_BROWSER])
     {
-        params[@"webauthn"] = @"1";
-        params[MSID_BROWSER_RESPONSE_SWITCH_BROWSER] = @"1";
+        BOOL supported = [authorizeParams[capability] isEqualToString:@"1"];
+        params[capability] = supported ? @"1" : nil;
     }
 }
 
@@ -565,23 +560,28 @@
         return nil;
     }
 
-    // Append additional query parameters while preserving any existing ones.
-    if (extraParams.count > 0)
+    // Replace target-URL capability flags with the app-advertised values.
+    NSMutableArray<NSURLQueryItem *> *queryItems = [NSMutableArray new];
+    for (NSURLQueryItem *item in components.queryItems)
     {
-        NSMutableArray<NSURLQueryItem *> *queryItems =
-            [NSMutableArray arrayWithArray:components.queryItems ?: @[]];
-
-        for (NSString *key in extraParams)
+        BOOL isBrowserCapability = [item.name isEqualToString:@"webauthn"]
+            || [item.name isEqualToString:MSID_BROWSER_RESPONSE_SWITCH_BROWSER];
+        if (!isBrowserCapability)
         {
-            NSString *value = extraParams[key];
-            if (key.length > 0 && value != nil)
-            {
-                [queryItems addObject:[NSURLQueryItem queryItemWithName:key value:value]];
-            }
+            [queryItems addObject:item];
         }
-
-        components.queryItems = queryItems;
     }
+
+    for (NSString *key in extraParams)
+    {
+        NSString *value = extraParams[key];
+        if (key.length > 0 && value != nil)
+        {
+            [queryItems addObject:[NSURLQueryItem queryItemWithName:key value:value]];
+        }
+    }
+
+    components.queryItems = queryItems.count > 0 ? queryItems : nil;
 
     // Create the final URL from components.
     NSURL *finalURL = components.URL;

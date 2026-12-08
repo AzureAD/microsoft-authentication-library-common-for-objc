@@ -169,21 +169,24 @@
 
 #pragma mark - Enroll host
 
-- (void)testIntuneRedirect_whenAuthorizeCapabilitiesVary_shouldAppendBothOnlyWhenEnabled
+- (void)testIntuneRedirect_whenAuthorizeCapabilitiesVary_shouldPropagateEachAdvertisedCapability
 {
-    NSArray<NSString *> *authorizeQueries = @[
-        @"webauthn=1&switch_browser=1",
-        @"webauthn=1",
-        @"switch_browser=1",
-        @"webauthn=0&switch_browser=1",
-        @"webauthn=1&switch_browser=0",
-        @""
+    NSArray<NSDictionary *> *cases = @[
+        @{@"query": @"webauthn=1&switch_browser=1", @"expected": @{@"webauthn": @"1", @"switch_browser": @"1"}},
+        @{@"query": @"webauthn=1", @"expected": @{@"webauthn": @"1"}},
+        @{@"query": @"switch_browser=1", @"expected": @{@"switch_browser": @"1"}},
+        @{@"query": @"webauthn=0&switch_browser=1", @"expected": @{@"switch_browser": @"1"}},
+        @{@"query": @"webauthn=1&switch_browser=0", @"expected": @{@"webauthn": @"1"}},
+        @{@"query": @"webauthn=0&switch_browser=0", @"expected": @{}},
+        @{@"query": @"", @"expected": @{}}
     ];
 
     for (NSString *host in @[MSID_MDM_ENROLL_HOST, MSID_COMPLIANCE_HOST])
     {
-        for (NSString *query in authorizeQueries)
+        for (NSDictionary *testCase in cases)
         {
+            NSString *query = testCase[@"query"];
+            NSDictionary *expected = testCase[@"expected"];
             NSURL *startURL = [NSURL URLWithString:
                 [@"https://login.microsoftonline.com/common/oauth2/authorize?" stringByAppendingString:query]];
             MSIDOAuth2EmbeddedWebviewController *controller =
@@ -208,40 +211,67 @@
 
             XCTAssertEqual(decision.type, MSIDWebviewNavigationDecisionLoadRequest);
             NSDictionary *params = [decision.request.URL msidQueryParameters];
-            BOOL bothEnabled = [query isEqualToString:authorizeQueries.firstObject];
-            XCTAssertEqualObjects(params[@"webauthn"], bothEnabled ? @"1" : nil, @"%@ %@", host, query);
-            XCTAssertEqualObjects(params[@"switch_browser"], bothEnabled ? @"1" : nil, @"%@ %@", host, query);
+            XCTAssertEqualObjects(params[@"webauthn"], expected[@"webauthn"], @"%@ %@", host, query);
+            XCTAssertEqualObjects(params[@"switch_browser"], expected[@"switch_browser"], @"%@ %@", host, query);
             XCTAssertEqualObjects(params[@"existing"], @"preserved");
         }
     }
 }
 
-- (void)testIntuneRedirect_whenRedirectEnablesCapabilities_shouldPreserveBothWithoutDuplicates
+- (void)testIntuneRedirect_whenRedirectCapabilitiesConflict_shouldUseOnlyAppCapabilitiesWithoutDuplicates
 {
+    NSArray<NSDictionary *> *cases = @[
+        @{@"query": @"", @"expected": @{}},
+        @{@"query": @"webauthn=1", @"expected": @{@"webauthn": @"1"}},
+        @{@"query": @"switch_browser=1", @"expected": @{@"switch_browser": @"1"}},
+        @{@"query": @"webauthn=1&switch_browser=1", @"expected": @{@"webauthn": @"1", @"switch_browser": @"1"}}
+    ];
+
     for (NSString *host in @[MSID_MDM_ENROLL_HOST, MSID_COMPLIANCE_HOST])
     {
-        NSURLComponents *redirect = [NSURLComponents new];
-        redirect.scheme = MSID_SCHEME_MSAUTH;
-        redirect.host = host;
-        redirect.queryItems = @[
-            [NSURLQueryItem queryItemWithName:MSID_INTUNE_URL_KEY value:@"https://manage.microsoft.com/redirect"],
-            [NSURLQueryItem queryItemWithName:@"webauthn" value:@"1"],
-            [NSURLQueryItem queryItemWithName:@"switch_browser" value:@"1"]
-        ];
+        for (NSDictionary *testCase in cases)
+        {
+            NSString *query = testCase[@"query"];
+            NSDictionary *expected = testCase[@"expected"];
+            MSIDOAuth2EmbeddedWebviewController *controller = nil;
+            if (query.length > 0)
+            {
+                NSURL *startURL = [NSURL URLWithString:
+                    [@"https://login.microsoftonline.com/common/oauth2/authorize?" stringByAppendingString:query]];
+                controller = [[MSIDOAuth2EmbeddedWebviewController alloc] initWithStartURL:startURL
+                                                                                  endURL:[NSURL URLWithString:@"endurl://host"]
+                                                                                 webview:nil
+                                                                           customHeaders:nil
+                                                                          platfromParams:nil
+                                                                                 context:nil];
+            }
 
-        MSIDWebviewNavigationDecision *decision =
-            [self.resolver resolveDecisionForURL:redirect.URL
-                      embeddedWebviewController:nil
-                              additionalHeaders:nil];
+            NSString *redirectValue = query.length > 0 ? @"0" : @"1";
+            NSURLComponents *redirect = [NSURLComponents new];
+            redirect.scheme = MSID_SCHEME_MSAUTH;
+            redirect.host = host;
+            redirect.queryItems = @[
+                [NSURLQueryItem queryItemWithName:MSID_INTUNE_URL_KEY
+                                           value:@"https://manage.microsoft.com/redirect?existing=preserved&webauthn=1&switch_browser=1&webauthn=0&switch_browser=0"],
+                [NSURLQueryItem queryItemWithName:@"webauthn" value:redirectValue],
+                [NSURLQueryItem queryItemWithName:@"switch_browser" value:redirectValue]
+            ];
 
-        XCTAssertEqual(decision.type, MSIDWebviewNavigationDecisionLoadRequest);
-        NSDictionary *params = [decision.request.URL msidQueryParameters];
-        XCTAssertEqualObjects(params[@"webauthn"], @"1");
-        XCTAssertEqualObjects(params[@"switch_browser"], @"1");
-        NSArray<NSURLQueryItem *> *items =
-            [NSURLComponents componentsWithURL:decision.request.URL resolvingAgainstBaseURL:NO].queryItems;
-        NSPredicate *capabilityItems = [NSPredicate predicateWithFormat:@"name IN %@", @[@"webauthn", @"switch_browser"]];
-        XCTAssertEqual([items filteredArrayUsingPredicate:capabilityItems].count, 2u);
+            MSIDWebviewNavigationDecision *decision =
+                [self.resolver resolveDecisionForURL:redirect.URL
+                          embeddedWebviewController:controller
+                                  additionalHeaders:nil];
+
+            XCTAssertEqual(decision.type, MSIDWebviewNavigationDecisionLoadRequest);
+            NSDictionary *params = [decision.request.URL msidQueryParameters];
+            XCTAssertEqualObjects(params[@"webauthn"], expected[@"webauthn"], @"%@ %@", host, query);
+            XCTAssertEqualObjects(params[@"switch_browser"], expected[@"switch_browser"], @"%@ %@", host, query);
+            XCTAssertEqualObjects(params[@"existing"], @"preserved");
+            NSArray<NSURLQueryItem *> *items =
+                [NSURLComponents componentsWithURL:decision.request.URL resolvingAgainstBaseURL:NO].queryItems;
+            NSPredicate *capabilityItems = [NSPredicate predicateWithFormat:@"name IN %@", @[@"webauthn", @"switch_browser"]];
+            XCTAssertEqual([items filteredArrayUsingPredicate:capabilityItems].count, expected.count);
+        }
     }
 }
 
