@@ -620,3 +620,168 @@
 }
 
 @end
+
+// An in-memory data source whose account metadata saves fail while `accountMetadataSaveError` is set.
+@interface MSIDFailingMetadataTestCacheDataSource : MSIDTestCacheDataSource
+
+@property (nonatomic) NSError *accountMetadataSaveError;
+
+@end
+
+@implementation MSIDFailingMetadataTestCacheDataSource
+
+- (BOOL)saveAccountMetadata:(MSIDAccountMetadataCacheItem *)item
+                        key:(MSIDCacheKey *)key
+                 serializer:(id<MSIDExtendedCacheItemSerializing>)serializer
+                    context:(id<MSIDRequestContext>)context
+                      error:(NSError *__autoreleasing *)error
+{
+    if (self.accountMetadataSaveError)
+    {
+        if (error) *error = self.accountMetadataSaveError;
+        return NO;
+    }
+    
+    return [super saveAccountMetadata:item key:key serializer:serializer context:context error:error];
+}
+
+@end
+
+// Runs on every platform with an in-memory data source, so these tests don't touch the Keychain.
+@interface MSIDAccountMetadataCacheAccessorInMemoryTests : XCTestCase
+
+@property (nonatomic) MSIDFailingMetadataTestCacheDataSource *dataSource;
+@property (nonatomic) MSIDAccountMetadataCacheAccessor *accountMetadataCache;
+
+@end
+
+@implementation MSIDAccountMetadataCacheAccessorInMemoryTests
+
+- (void)setUp {
+    self.dataSource = [[MSIDFailingMetadataTestCacheDataSource alloc] init];
+    self.accountMetadataCache = [[MSIDAccountMetadataCacheAccessor alloc] initWithDataSource:self.dataSource];
+}
+
+- (void)testUpdateAuthorityURL_whenResultEqualsRequestAndStaleMappingExists_shouldReplaceMapping {
+    // A CIAM guest signed in with a version that stored the home tenant as the cache authority.
+    NSURL *ciamURL = [NSURL URLWithString:@"https://contoso.ciamlogin.com/ciam-tenant-id"];
+    NSURL *homeTenantURL = [NSURL URLWithString:@"https://contoso.ciamlogin.com/home-tenant-id"];
+    NSError *error;
+    XCTAssertTrue([self.accountMetadataCache updateAuthorityURL:homeTenantURL
+                                                  forRequestURL:ciamURL
+                                                  homeAccountId:@"uid.home-tenant-id"
+                                                       clientId:@"my-client-id"
+                                                  instanceAware:NO
+                                                        context:nil
+                                                          error:&error]);
+    XCTAssertNil(error);
+    
+    // Reauthentication now resolves the request authority to itself.
+    XCTAssertTrue([self.accountMetadataCache updateAuthorityURL:ciamURL
+                                                  forRequestURL:ciamURL
+                                                  homeAccountId:@"uid.home-tenant-id"
+                                                       clientId:@"my-client-id"
+                                                  instanceAware:NO
+                                                        context:nil
+                                                          error:&error]);
+    XCTAssertNil(error);
+    
+    // Also after a restart: a new accessor reads the record from the data source.
+    MSIDAccountMetadataCacheAccessor *recreated = [[MSIDAccountMetadataCacheAccessor alloc] initWithDataSource:self.dataSource];
+    NSURL *retrievedCacheURL = [recreated getAuthorityURL:ciamURL
+                                            homeAccountId:@"uid.home-tenant-id"
+                                                 clientId:@"my-client-id"
+                                            instanceAware:NO
+                                                  context:nil
+                                                    error:&error];
+    XCTAssertEqualObjects(retrievedCacheURL, ciamURL);
+    XCTAssertNil(error);
+}
+
+- (void)testUpdateAuthorityURL_whenReplacingStaleMappingFailsToSave_shouldKeepMappingAndSucceedOnRetry {
+    NSURL *ciamURL = [NSURL URLWithString:@"https://contoso.ciamlogin.com/ciam-tenant-id"];
+    NSURL *homeTenantURL = [NSURL URLWithString:@"https://contoso.ciamlogin.com/home-tenant-id"];
+    NSError *error;
+    XCTAssertTrue([self.accountMetadataCache updateAuthorityURL:homeTenantURL
+                                                  forRequestURL:ciamURL
+                                                  homeAccountId:@"uid.home-tenant-id"
+                                                       clientId:@"my-client-id"
+                                                  instanceAware:NO
+                                                        context:nil
+                                                          error:&error]);
+    XCTAssertNil(error);
+    
+    // The repair fails to save.
+    NSError *saveError = MSIDCreateError(MSIDErrorDomain, MSIDErrorInternal, @"Save failed", nil, nil, nil, nil, nil, NO);
+    self.dataSource.accountMetadataSaveError = saveError;
+    XCTAssertFalse([self.accountMetadataCache updateAuthorityURL:ciamURL
+                                                   forRequestURL:ciamURL
+                                                   homeAccountId:@"uid.home-tenant-id"
+                                                        clientId:@"my-client-id"
+                                                   instanceAware:NO
+                                                         context:nil
+                                                           error:&error]);
+    XCTAssertEqualObjects(error, saveError);
+    
+    // The stored mapping is unchanged, in this accessor and in a new one.
+    error = nil;
+    XCTAssertEqualObjects([self.accountMetadataCache getAuthorityURL:ciamURL
+                                                       homeAccountId:@"uid.home-tenant-id"
+                                                            clientId:@"my-client-id"
+                                                       instanceAware:NO
+                                                             context:nil
+                                                               error:&error], homeTenantURL);
+    XCTAssertNil(error);
+    MSIDAccountMetadataCacheAccessor *afterFailure = [[MSIDAccountMetadataCacheAccessor alloc] initWithDataSource:self.dataSource];
+    XCTAssertEqualObjects([afterFailure getAuthorityURL:ciamURL
+                                          homeAccountId:@"uid.home-tenant-id"
+                                               clientId:@"my-client-id"
+                                          instanceAware:NO
+                                                context:nil
+                                                  error:&error], homeTenantURL);
+    XCTAssertNil(error);
+    
+    // The same accessor retries once saving works again.
+    self.dataSource.accountMetadataSaveError = nil;
+    XCTAssertTrue([self.accountMetadataCache updateAuthorityURL:ciamURL
+                                                  forRequestURL:ciamURL
+                                                  homeAccountId:@"uid.home-tenant-id"
+                                                       clientId:@"my-client-id"
+                                                  instanceAware:NO
+                                                        context:nil
+                                                          error:&error]);
+    XCTAssertNil(error);
+    
+    MSIDAccountMetadataCacheAccessor *recreated = [[MSIDAccountMetadataCacheAccessor alloc] initWithDataSource:self.dataSource];
+    XCTAssertEqualObjects([recreated getAuthorityURL:ciamURL
+                                       homeAccountId:@"uid.home-tenant-id"
+                                            clientId:@"my-client-id"
+                                       instanceAware:NO
+                                             context:nil
+                                               error:&error], ciamURL);
+    XCTAssertNil(error);
+}
+
+- (void)testUpdateAuthorityURL_whenResultEqualsRequestAndNoMappingExists_shouldNotStoreMapping {
+    NSURL *requestURL = [NSURL URLWithString:@"https://contoso.ciamlogin.com/ciam-tenant-id"];
+    NSError *error;
+    XCTAssertTrue([self.accountMetadataCache updateAuthorityURL:requestURL
+                                                  forRequestURL:requestURL
+                                                  homeAccountId:@"uid.utid"
+                                                       clientId:@"my-client-id"
+                                                  instanceAware:NO
+                                                        context:nil
+                                                          error:&error]);
+    XCTAssertNil(error);
+    
+    MSIDAccountMetadataCacheAccessor *recreated = [[MSIDAccountMetadataCacheAccessor alloc] initWithDataSource:self.dataSource];
+    XCTAssertNil([recreated getAuthorityURL:requestURL
+                              homeAccountId:@"uid.utid"
+                                   clientId:@"my-client-id"
+                              instanceAware:NO
+                                    context:nil
+                                      error:&error]);
+    XCTAssertNil(error);
+}
+
+@end
