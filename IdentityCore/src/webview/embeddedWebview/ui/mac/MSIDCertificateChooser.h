@@ -31,6 +31,15 @@
                  correlationId:(NSUUID *)correlationId
              completionHandler:(void (^)(SecIdentityRef identity))completionHandler;
 
+// diagnosticChallengeKey ties picker diagnostics to the CBA challenge that opened the
+// picker (see MSIDCertAuthDiagnostics). nil falls back to the current challenge.
++ (void)showCertSelectionSheet:(NSArray *)identities
+                          host:(NSString *)host
+                       webview:(WKWebView *)webview
+                 correlationId:(NSUUID *)correlationId
+        diagnosticChallengeKey:(NSString *)diagnosticChallengeKey
+             completionHandler:(void (^)(SecIdentityRef identity))completionHandler;
+
 + (NSString *)panelOutcomeForReturnCode:(NSInteger)returnCode
                        webAuthFailure:(BOOL)webAuthFailure
                            hasIdentity:(BOOL)hasIdentity;

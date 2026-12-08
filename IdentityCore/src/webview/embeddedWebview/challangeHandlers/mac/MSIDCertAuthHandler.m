@@ -38,7 +38,12 @@ static NSString *const MSIDCBADiagnosticUnavailable = @"unavailable";
 static MSIDLogLevel MSIDCBADiagnosticDefaultLogLevel = MSIDLogLevelWarning;
 static dispatch_queue_t MSIDCBADiagnosticStateQueue = nil;
 static NSMutableSet<NSString *> *MSIDCBADiagnosticSeenCorrelationIds = nil;
+// Per-challenge state, keyed by "<correlation id>#<challenge index>". The inventory is
+// deduplicated per correlation id, but every challenge keeps its own state so a retry can
+// never overwrite the summary of an earlier challenge.
 static NSMutableDictionary<NSString *, NSMutableDictionary *> *MSIDCBADiagnosticChallengeStates = nil;
+static NSMutableDictionary<NSString *, NSNumber *> *MSIDCBADiagnosticCurrentChallengeIndexes = nil;
+static NSMutableDictionary<NSString *, NSDictionary *> *MSIDCBADiagnosticInventoryValues = nil;
 
 static dispatch_queue_t MSIDGetCBADiagnosticStateQueue(void)
 {
@@ -57,6 +62,38 @@ static dispatch_queue_t MSIDGetCBADiagnosticStateQueue(void)
 static NSString *MSIDCBACorrelationKey(NSUUID *correlationId)
 {
     return correlationId.UUIDString;
+}
+
+// The functions below must only be called on MSIDGetCBADiagnosticStateQueue().
+static void MSIDCBAEnsureDiagnosticStateContainers(void)
+{
+    if (!MSIDCBADiagnosticSeenCorrelationIds)
+    {
+        MSIDCBADiagnosticSeenCorrelationIds = [NSMutableSet new];
+    }
+    if (!MSIDCBADiagnosticChallengeStates)
+    {
+        MSIDCBADiagnosticChallengeStates = [NSMutableDictionary new];
+    }
+    if (!MSIDCBADiagnosticCurrentChallengeIndexes)
+    {
+        MSIDCBADiagnosticCurrentChallengeIndexes = [NSMutableDictionary new];
+    }
+    if (!MSIDCBADiagnosticInventoryValues)
+    {
+        MSIDCBADiagnosticInventoryValues = [NSMutableDictionary new];
+    }
+}
+
+static NSString *MSIDCBAChallengeStateKey(NSString *correlationKey, NSUInteger challengeIndex)
+{
+    return [NSString stringWithFormat:@"%@#%lu", correlationKey, (unsigned long)challengeIndex];
+}
+
+static NSString *MSIDCBACurrentChallengeStateKey(NSString *correlationKey)
+{
+    NSUInteger challengeIndex = [MSIDCBADiagnosticCurrentChallengeIndexes[correlationKey] unsignedIntegerValue];
+    return challengeIndex > 0 ? MSIDCBAChallengeStateKey(correlationKey, challengeIndex) : nil;
 }
 
 typedef CFDataRef (*MSIDCertificateCopySequenceFunction)(SecCertificateRef);
@@ -242,9 +279,12 @@ static void MSIDCollectReadableDERValues(NSData *data,
 + (void)captureIdentityInventoryWithDistinguishedNames:(NSArray<NSData *> *)names correlationId:(NSUUID *)correlationId;
 + (BOOL)beginIdentityInventoryCaptureForCorrelationId:(NSUUID *)correlationId;
 + (nullable NSDictionary *)pickerSummaryForQueryResult:(nullable id)queryResult;
-+ (void)logPickerOutcomeForSummary:(NSDictionary *)summary selectedIdentity:(nullable SecIdentityRef)identity correlationId:(NSUUID *)correlationId;
-+ (void)logProductionQueryForStatus:(OSStatus)status query:(NSDictionary *)query summary:(NSDictionary *)summary correlationId:(NSUUID *)correlationId;
++ (void)logPickerOutcomeForSummary:(NSDictionary *)summary selectedIdentity:(nullable SecIdentityRef)identity challengeKey:(nullable NSString *)challengeKey correlationId:(NSUUID *)correlationId;
++ (void)logProductionQueryForStatus:(OSStatus)status query:(NSDictionary *)query summary:(NSDictionary *)summary challengeKey:(nullable NSString *)challengeKey correlationId:(NSUUID *)correlationId;
++ (void)recordChallengeValues:(NSDictionary *)values forChallengeKey:(nullable NSString *)challengeKey;
++ (void)completeChallengeForChallengeKey:(nullable NSString *)challengeKey correlationId:(nullable NSUUID *)correlationId outcome:(NSString *)outcome;
 + (NSArray *)referencesFromQueryResult:(nullable id)queryResult;
++ (NSArray<NSDictionary *> *)stageEntriesFromQueryResult:(nullable id)queryResult;
 + (NSDictionary *)identityQueryWithIssuers:(nullable NSArray<NSData *> *)issuers validityFilter:(BOOL)validityFilter;
 + (NSDictionary *)stageResultForName:(NSString *)name
                                query:(NSDictionary *)query
@@ -278,6 +318,9 @@ static void MSIDCollectReadableDERValues(NSData *data,
 + (void)recordInventoryValues:(NSDictionary *)values correlationId:(NSUUID *)correlationId;
 + (void)completeChallengeWithCorrelationId:(NSUUID *)correlationId outcome:(NSString *)outcome;
 + (void)logSummaryIfReadyForCorrelationId:(NSUUID *)correlationId;
++ (void)logSummaryIfReadyForStateKey:(NSString *)stateKey correlationId:(NSUUID *)correlationId;
++ (nullable NSDictionary *)challengeStateForCorrelationId:(NSUUID *)correlationId challengeIndex:(NSUInteger)challengeIndex;
++ (NSDictionary *)details:(NSDictionary *)details byApplyingStageAttributes:(nullable NSDictionary *)attributes;
 + (void)resetDiagnosticState;
 @end
 @implementation MSIDCertAuthDiagnostics
@@ -508,17 +551,37 @@ static void MSIDCollectReadableDERValues(NSData *data,
                                  issuerFilterStatus:(int32_t)issuerFilterStatus
                             issuerFilteredPIVCount:(NSUInteger)issuerFilteredPIVCount
 {
+    // Classify from the production-style stages first. The token stages only explain
+    // why a PIV identity is missing from the unfiltered query, so they must never hide
+    // a PIV identity that the production-style query can already see.
+    if ([self isCompletedStageStatus:unfilteredStatus] && unfilteredPIVCount > 0)
+    {
+        return [self stageClassificationForUnfilteredStatus:unfilteredStatus
+                                         unfilteredPIVCount:unfilteredPIVCount
+                                        currentValidStatus:currentValidStatus
+                                     currentValidPIVCount:currentValidPIVCount
+                                       issuerFilterStatus:issuerFilterStatus
+                               issuerFilteredPIVCount:issuerFilteredPIVCount];
+    }
     if (![self isCompletedStageStatus:tokenGroupStatus])
     {
         return @"token_group_query_unavailable";
+    }
+    if (tokenGroupPIVCount > 0)
+    {
+        return @"piv_only_via_token_group";
     }
     if (![self isCompletedStageStatus:tokenCertStatus])
     {
         return @"token_certs_query_unavailable";
     }
-    if (tokenGroupPIVCount == 0)
+    if (tokenCertPIVCount > 0)
     {
-        return tokenCertPIVCount > 0 ? @"cert_without_identity" : @"no_token_access";
+        return @"cert_without_identity";
+    }
+    if ([self isCompletedStageStatus:unfilteredStatus])
+    {
+        return @"no_token_access";
     }
     return [self stageClassificationForUnfilteredStatus:unfilteredStatus
                                        unfilteredPIVCount:unfilteredPIVCount
@@ -559,7 +622,7 @@ static void MSIDCollectReadableDERValues(NSData *data,
 
 + (NSString *)challengeSummaryForValues:(NSDictionary<NSString *, id> *)values
 {
-    return [NSString stringWithFormat:@"CBA summary path=%@ smartcard_ent=%@ sandboxed=%@ prod_status=%@ prod_count=%@ prod_piv=%@ token_group_piv=%@ token_certs_piv=%@ unfiltered_piv=%@ valid_piv=%@ issuer_piv=%@ classification=%@ preferred_used=%@ picker_shown=%@ outcome=%@ correlation_id=%@",
+    return [NSString stringWithFormat:@"CBA summary path=%@ smartcard_ent=%@ sandboxed=%@ prod_status=%@ prod_count=%@ prod_piv=%@ token_group_piv=%@ token_certs_piv=%@ unfiltered_piv=%@ valid_piv=%@ issuer_piv=%@ classification=%@ preferred_used=%@ picker_shown=%@ outcome=%@ challenge_index=%@ correlation_id=%@",
             values[@"path"] ?: @"unknown",
             values[@"smartcard_ent"] ?: MSIDCBADiagnosticUnavailable,
             values[@"sandboxed"] ?: MSIDCBADiagnosticUnavailable,
@@ -575,6 +638,7 @@ static void MSIDCollectReadableDERValues(NSData *data,
             values[@"preferred_used"] ?: @"NO",
             values[@"picker_shown"] ?: @"NO",
             values[@"outcome"] ?: @"pending",
+            values[@"challenge_index"] ?: @1,
             values[@"correlation_id"] ?: MSIDCBADiagnosticUnavailable];
 }
 
@@ -587,41 +651,67 @@ static void MSIDCollectReadableDERValues(NSData *data,
     }
 
     __block BOOL shouldCapture = NO;
+    __block NSString *supersededStateKey = nil;
     dispatch_sync(MSIDGetCBADiagnosticStateQueue(), ^{
-        if (!MSIDCBADiagnosticSeenCorrelationIds)
+        MSIDCBAEnsureDiagnosticStateContainers();
+
+        NSUInteger previousIndex = [MSIDCBADiagnosticCurrentChallengeIndexes[correlationKey] unsignedIntegerValue];
+        if (previousIndex > 0)
         {
-            MSIDCBADiagnosticSeenCorrelationIds = [NSMutableSet new];
+            // A previous challenge that never reached an outcome is closed here, so it still
+            // gets its own summary instead of being merged into this one.
+            NSString *previousStateKey = MSIDCBAChallengeStateKey(correlationKey, previousIndex);
+            NSMutableDictionary *previousState = MSIDCBADiagnosticChallengeStates[previousStateKey];
+            if (previousState && ![previousState[@"terminal_complete"] boolValue])
+            {
+                previousState[@"outcome"] = @"superseded_by_next_challenge";
+                previousState[@"terminal_complete"] = @YES;
+                supersededStateKey = previousStateKey;
+            }
         }
-        if (!MSIDCBADiagnosticChallengeStates)
+
+        NSUInteger challengeIndex = previousIndex + 1;
+        NSMutableDictionary *state =
+            [@{@"correlation_id": correlationKey,
+               @"path": @"embedded",
+               @"smartcard_ent": MSIDCBADiagnosticUnavailable,
+               @"sandboxed": MSIDCBADiagnosticUnavailable,
+               @"prod_status": @"not_run",
+               @"prod_count": @0,
+               @"prod_piv": @0,
+               @"token_group_piv": @0,
+               @"token_certs_piv": @0,
+               @"unfiltered_piv": @0,
+               @"valid_piv": @0,
+               @"issuer_piv": @0,
+               @"classification": MSIDCBADiagnosticUnavailable,
+               @"preferred_used": @"NO",
+               @"picker_shown": @"NO",
+               @"outcome": @"pending",
+               @"challenge_index": @(challengeIndex),
+               @"inventory_complete": @NO,
+               @"terminal_complete": @NO,
+               @"summary_logged": @NO} mutableCopy];
+        NSDictionary *inventoryValues = MSIDCBADiagnosticInventoryValues[correlationKey];
+        if (inventoryValues)
         {
-            MSIDCBADiagnosticChallengeStates = [NSMutableDictionary new];
+            // Reuse the inventory already captured for this request.
+            [state addEntriesFromDictionary:inventoryValues];
         }
+        MSIDCBADiagnosticChallengeStates[MSIDCBAChallengeStateKey(correlationKey, challengeIndex)] = state;
+        MSIDCBADiagnosticCurrentChallengeIndexes[correlationKey] = @(challengeIndex);
+
         if (![MSIDCBADiagnosticSeenCorrelationIds containsObject:correlationKey])
         {
             [MSIDCBADiagnosticSeenCorrelationIds addObject:correlationKey];
-            MSIDCBADiagnosticChallengeStates[correlationKey] =
-                [@{@"correlation_id": correlationKey,
-                   @"path": @"embedded",
-                   @"smartcard_ent": MSIDCBADiagnosticUnavailable,
-                   @"sandboxed": MSIDCBADiagnosticUnavailable,
-                   @"prod_status": @"not_run",
-                   @"prod_count": @0,
-                   @"prod_piv": @0,
-                   @"token_group_piv": @0,
-                   @"token_certs_piv": @0,
-                   @"unfiltered_piv": @0,
-                   @"valid_piv": @0,
-                   @"issuer_piv": @0,
-                   @"classification": MSIDCBADiagnosticUnavailable,
-                   @"preferred_used": @"NO",
-                   @"picker_shown": @"NO",
-                   @"outcome": @"pending",
-                   @"inventory_complete": @NO,
-                   @"terminal_complete": @NO,
-                   @"summary_logged": @NO} mutableCopy];
             shouldCapture = YES;
         }
     });
+
+    if (supersededStateKey)
+    {
+        [self logSummaryIfReadyForStateKey:supersededStateKey correlationId:correlationId];
+    }
     return shouldCapture;
 }
 
@@ -781,17 +871,39 @@ static void MSIDCollectReadableDERValues(NSData *data,
             usage.unsignedLongLongValue];
 }
 
-+ (void)recordChallengeValues:(NSDictionary *)values
-               correlationId:(NSUUID *)correlationId
++ (nullable NSString *)currentChallengeKeyForCorrelationId:(nullable NSUUID *)correlationId
 {
     NSString *correlationKey = MSIDCBACorrelationKey(correlationId);
     if (correlationKey.length == 0)
     {
+        return nil;
+    }
+
+    __block NSString *stateKey = nil;
+    dispatch_sync(MSIDGetCBADiagnosticStateQueue(), ^{
+        stateKey = MSIDCBACurrentChallengeStateKey(correlationKey);
+    });
+    return stateKey;
+}
+
++ (void)recordChallengeValues:(NSDictionary *)values
+               correlationId:(NSUUID *)correlationId
+{
+    [self recordChallengeValues:values
+                forChallengeKey:[self currentChallengeKeyForCorrelationId:correlationId]];
+}
+
++ (void)recordChallengeValues:(NSDictionary *)values
+             forChallengeKey:(nullable NSString *)challengeKey
+{
+    if (challengeKey.length == 0)
+    {
         return;
     }
     dispatch_sync(MSIDGetCBADiagnosticStateQueue(), ^{
-        NSMutableDictionary *state = MSIDCBADiagnosticChallengeStates[correlationKey];
-        if (state)
+        NSMutableDictionary *state = MSIDCBADiagnosticChallengeStates[challengeKey];
+        // A late write to a challenge that was already summarized can't change its summary.
+        if (state && ![state[@"summary_logged"] boolValue])
         {
             [state addEntriesFromDictionary:values];
         }
@@ -807,10 +919,38 @@ static void MSIDCollectReadableDERValues(NSData *data,
 + (void)recordInventoryValues:(NSDictionary *)values
                correlationId:(NSUUID *)correlationId
 {
+    NSString *correlationKey = MSIDCBACorrelationKey(correlationId);
+    if (correlationKey.length == 0)
+    {
+        return;
+    }
+
     NSMutableDictionary *inventoryValues = [values mutableCopy];
     inventoryValues[@"inventory_complete"] = @YES;
-    [self recordChallengeValues:inventoryValues correlationId:correlationId];
-    [self logSummaryIfReadyForCorrelationId:correlationId];
+    NSMutableArray<NSString *> *stateKeys = [NSMutableArray new];
+    dispatch_sync(MSIDGetCBADiagnosticStateQueue(), ^{
+        MSIDCBAEnsureDiagnosticStateContainers();
+        MSIDCBADiagnosticInventoryValues[correlationKey] = [inventoryValues copy];
+
+        // The inventory belongs to the whole request: apply it to every challenge of this
+        // correlation id that has not been summarized yet.
+        NSUInteger currentIndex = [MSIDCBADiagnosticCurrentChallengeIndexes[correlationKey] unsignedIntegerValue];
+        for (NSUInteger challengeIndex = 1; challengeIndex <= currentIndex; challengeIndex++)
+        {
+            NSString *stateKey = MSIDCBAChallengeStateKey(correlationKey, challengeIndex);
+            NSMutableDictionary *state = MSIDCBADiagnosticChallengeStates[stateKey];
+            if (state && ![state[@"summary_logged"] boolValue])
+            {
+                [state addEntriesFromDictionary:inventoryValues];
+                [stateKeys addObject:stateKey];
+            }
+        }
+    });
+
+    for (NSString *stateKey in stateKeys)
+    {
+        [self logSummaryIfReadyForStateKey:stateKey correlationId:correlationId];
+    }
 }
 
 + (void)recordPreferredIdentityForCorrelationId:(nullable NSUUID *)correlationId
@@ -829,48 +969,107 @@ static void MSIDCollectReadableDERValues(NSData *data,
                                   resultCount:(NSUInteger)resultCount
                                      pivCount:(NSUInteger)pivCount
 {
+    [self recordProductionQueryForChallengeKey:nil
+                                 correlationId:correlationId
+                                        status:status
+                                   resultCount:resultCount
+                                      pivCount:pivCount];
+}
+
++ (void)recordProductionQueryForChallengeKey:(nullable NSString *)challengeKey
+                               correlationId:(nullable NSUUID *)correlationId
+                                      status:(OSStatus)status
+                                 resultCount:(NSUInteger)resultCount
+                                    pivCount:(NSUInteger)pivCount
+{
+    NSString *stateKey = challengeKey ?: [self currentChallengeKeyForCorrelationId:correlationId];
     [self recordChallengeValues:@{@"prod_status": @(status),
                                   @"prod_count": @(resultCount),
                                   @"prod_piv": @(pivCount)}
-                  correlationId:correlationId];
+                forChallengeKey:stateKey];
     if (status != errSecSuccess)
     {
         NSString *outcome = status == errSecItemNotFound
             ? @"production_query_not_found" : @"production_query_error";
-        [self completeChallengeWithCorrelationId:correlationId outcome:outcome];
+        [self completeChallengeForChallengeKey:stateKey correlationId:correlationId outcome:outcome];
     }
 }
 
 + (void)recordPickerShownForCorrelationId:(nullable NSUUID *)correlationId
                                     shown:(BOOL)shown
 {
+    [self recordPickerShownForChallengeKey:nil correlationId:correlationId shown:shown];
+}
+
++ (void)recordPickerShownForChallengeKey:(nullable NSString *)challengeKey
+                           correlationId:(nullable NSUUID *)correlationId
+                                   shown:(BOOL)shown
+{
+    NSString *stateKey = challengeKey ?: [self currentChallengeKeyForCorrelationId:correlationId];
     [self recordChallengeValues:@{@"picker_shown": shown ? @"YES" : @"NO"}
-                  correlationId:correlationId];
+                forChallengeKey:stateKey];
 }
 
 + (void)recordOutcomeForCorrelationId:(nullable NSUUID *)correlationId
                               outcome:(NSString *)outcome
 {
-    [self completeChallengeWithCorrelationId:correlationId outcome:outcome];
+    [self recordOutcomeForChallengeKey:nil correlationId:correlationId outcome:outcome];
+}
+
++ (void)recordOutcomeForChallengeKey:(nullable NSString *)challengeKey
+                       correlationId:(nullable NSUUID *)correlationId
+                             outcome:(NSString *)outcome
+{
+    NSString *stateKey = challengeKey ?: [self currentChallengeKeyForCorrelationId:correlationId];
+    [self completeChallengeForChallengeKey:stateKey correlationId:correlationId outcome:outcome];
 }
 
 + (void)completeChallengeWithCorrelationId:(nullable NSUUID *)correlationId
                                   outcome:(NSString *)outcome
 {
-    NSString *correlationKey = MSIDCBACorrelationKey(correlationId);
-    if (correlationKey.length == 0)
+    [self completeChallengeForChallengeKey:[self currentChallengeKeyForCorrelationId:correlationId]
+                             correlationId:correlationId
+                                   outcome:outcome];
+}
+
++ (void)completeChallengeForChallengeKey:(nullable NSString *)challengeKey
+                           correlationId:(nullable NSUUID *)correlationId
+                                 outcome:(NSString *)outcome
+{
+    if (challengeKey.length == 0)
     {
         return;
     }
+    __block BOOL completed = NO;
+    __block NSString *lateOutcomeLog = nil;
     dispatch_sync(MSIDGetCBADiagnosticStateQueue(), ^{
-        NSMutableDictionary *state = MSIDCBADiagnosticChallengeStates[correlationKey];
-        if (state && ![state[@"terminal_complete"] boolValue])
+        NSMutableDictionary *state = MSIDCBADiagnosticChallengeStates[challengeKey];
+        if (!state)
+        {
+            return;
+        }
+        if (![state[@"terminal_complete"] boolValue])
         {
             state[@"outcome"] = outcome ?: @"unknown";
             state[@"terminal_complete"] = @YES;
+            completed = YES;
+        }
+        else if ([state[@"outcome"] isEqualToString:@"superseded_by_next_challenge"])
+        {
+            // The real outcome of a superseded challenge arrived after the next challenge
+            // began. Keep its summary as is, but don't lose the outcome.
+            lateOutcomeLog = [NSString stringWithFormat:@"CBA diagnostics late_outcome challenge_index=%@ outcome=%@",
+                              state[@"challenge_index"], outcome ?: @"unknown"];
         }
     });
-    [self logSummaryIfReadyForCorrelationId:correlationId];
+    if (lateOutcomeLog)
+    {
+        MSID_CBA_DIAGNOSTIC_LOG(correlationId, @"%@", lateOutcomeLog);
+    }
+    if (completed)
+    {
+        [self logSummaryIfReadyForStateKey:challengeKey correlationId:correlationId];
+    }
 }
 
 + (void)logSummaryIfReadyForCorrelationId:(nullable NSUUID *)correlationId
@@ -881,9 +1080,27 @@ static void MSIDCollectReadableDERValues(NSData *data,
         return;
     }
 
+    __block NSString *stateKey = nil;
+    dispatch_sync(MSIDGetCBADiagnosticStateQueue(), ^{
+        stateKey = MSIDCBACurrentChallengeStateKey(correlationKey);
+    });
+    if (stateKey)
+    {
+        [self logSummaryIfReadyForStateKey:stateKey correlationId:correlationId];
+    }
+}
+
++ (void)logSummaryIfReadyForStateKey:(NSString *)stateKey
+                       correlationId:(nullable NSUUID *)correlationId
+{
+    if (stateKey.length == 0)
+    {
+        return;
+    }
+
     __block NSString *summary = nil;
     dispatch_sync(MSIDGetCBADiagnosticStateQueue(), ^{
-        NSMutableDictionary *state = MSIDCBADiagnosticChallengeStates[correlationKey];
+        NSMutableDictionary *state = MSIDCBADiagnosticChallengeStates[stateKey];
         if (state
             && [state[@"inventory_complete"] boolValue]
             && [state[@"terminal_complete"] boolValue]
@@ -899,11 +1116,29 @@ static void MSIDCollectReadableDERValues(NSData *data,
     }
 }
 
++ (nullable NSDictionary *)challengeStateForCorrelationId:(NSUUID *)correlationId
+                                           challengeIndex:(NSUInteger)challengeIndex
+{
+    NSString *correlationKey = MSIDCBACorrelationKey(correlationId);
+    if (correlationKey.length == 0 || challengeIndex == 0)
+    {
+        return nil;
+    }
+
+    __block NSDictionary *snapshot = nil;
+    dispatch_sync(MSIDGetCBADiagnosticStateQueue(), ^{
+        snapshot = [MSIDCBADiagnosticChallengeStates[MSIDCBAChallengeStateKey(correlationKey, challengeIndex)] copy];
+    });
+    return snapshot;
+}
+
 + (void)resetDiagnosticState
 {
     dispatch_sync(MSIDGetCBADiagnosticStateQueue(), ^{
         MSIDCBADiagnosticSeenCorrelationIds = [NSMutableSet new];
         MSIDCBADiagnosticChallengeStates = [NSMutableDictionary new];
+        MSIDCBADiagnosticCurrentChallengeIndexes = [NSMutableDictionary new];
+        MSIDCBADiagnosticInventoryValues = [NSMutableDictionary new];
     });
 }
 
@@ -1005,20 +1240,86 @@ static void MSIDCollectReadableDERValues(NSData *data,
     return @[];
 }
 
++ (NSArray<NSDictionary *> *)stageEntriesFromQueryResult:(nullable id)result
+{
+    // With kSecReturnRef + kSecReturnAttributes the result is a dictionary per item
+    // (ref under kSecValueRef). Bare refs are wrapped so callers see one shape.
+    NSArray *items = [result isKindOfClass:NSArray.class] ? result : (result ? @[result] : @[]);
+    NSMutableArray<NSDictionary *> *entries = [NSMutableArray arrayWithCapacity:items.count];
+    for (id item in items)
+    {
+        if ([item isKindOfClass:NSDictionary.class])
+        {
+            if (((NSDictionary *)item)[(id)kSecValueRef])
+            {
+                [entries addObject:item];
+            }
+            continue;
+        }
+        CFTypeID typeID = CFGetTypeID((__bridge CFTypeRef)item);
+        if (typeID == SecIdentityGetTypeID() || typeID == SecCertificateGetTypeID())
+        {
+            [entries addObject:@{(id)kSecValueRef: item}];
+        }
+    }
+    return [entries copy];
+}
+
++ (NSDictionary *)details:(NSDictionary *)details byApplyingStageAttributes:(nullable NSDictionary *)attributes
+{
+    // The token ID returned by the stage query itself is authoritative for is_piv; the
+    // per-item lookup used to build details can miss token-group items.
+    id tokenIDValue = attributes[(id)kSecAttrTokenID];
+    if (![tokenIDValue isKindOfClass:NSString.class])
+    {
+        return details;
+    }
+
+    NSString *tokenID = tokenIDValue;
+    NSMutableDictionary *mergedDetails = [details mutableCopy] ?: [NSMutableDictionary new];
+    mergedDetails[@"token_hash"] = [self sha256HashForData:[tokenID dataUsingEncoding:NSUTF8StringEncoding]]
+        ?: MSIDCBADiagnosticUnavailable;
+    mergedDetails[@"is_piv"] = @([tokenID hasPrefix:MSIDCBADiagnosticPIVTokenIDPrefix]);
+    mergedDetails[@"token_status"] = @"stage_attributes";
+    return [mergedDetails copy];
+}
+
 + (NSDictionary *)stageResultForName:(NSString *)name
                                 query:(NSDictionary *)query
                              itemType:(CFTypeID)itemType
                       acceptableNames:(NSArray<NSData *> *)acceptableNames
                         correlationId:(NSUUID *)correlationId
 {
+    // Ask for attributes together with the ref. Token items found through the token access
+    // group may not be found again by a second kSecMatchItemList lookup, so the token ID
+    // must come from this stage's own result for is_piv to be reliable.
+    NSMutableDictionary *stageQuery = [query mutableCopy];
+    stageQuery[(id)kSecReturnAttributes] = @YES;
     CFTypeRef result = NULL;
-    OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
-    id retainedResult = result ? CFBridgingRelease(result) : nil;
-    NSArray *references = [self referencesFromQueryResult:retainedResult];
-    NSUInteger pivCount = 0;
-    for (id reference in references)
+    OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)stageQuery, &result);
+    BOOL attributesReturned = YES;
+    if (![self isCompletedStageStatus:status])
     {
-        if (CFGetTypeID((__bridge CFTypeRef)reference) != itemType)
+        // Some keychains may refuse ref + attributes together; retry with the original
+        // query so the stage still reports, and fall back to the per-item lookup.
+        if (result)
+        {
+            CFRelease(result);
+            result = NULL;
+        }
+        MSID_CBA_DIAGNOSTIC_LOG(correlationId,
+                                @"CBA diagnostics stage_attributes_unavailable stage=%@ status=%d",
+                                name, (int)status);
+        status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
+        attributesReturned = NO;
+    }
+    id retainedResult = result ? CFBridgingRelease(result) : nil;
+    NSArray *entries = [self stageEntriesFromQueryResult:retainedResult];
+    NSUInteger pivCount = 0;
+    for (NSDictionary *entry in entries)
+    {
+        id reference = entry[(id)kSecValueRef];
+        if (!reference || CFGetTypeID((__bridge CFTypeRef)reference) != itemType)
         {
             continue;
         }
@@ -1028,6 +1329,10 @@ static void MSIDCollectReadableDERValues(NSData *data,
             : [self certificateDiagnostics:(__bridge SecCertificateRef)reference
                            acceptableNames:acceptableNames
                                hashSummary:[self certificateHashSummary:(__bridge SecCertificateRef)reference]];
+        if (attributesReturned)
+        {
+            details = [self details:details byApplyingStageAttributes:entry];
+        }
         pivCount += [details[@"is_piv"] boolValue] ? 1 : 0;
         MSID_CBA_DIAGNOSTIC_LOG(correlationId,
                                 @"CBA diagnostics identity_stage stage=%@ fingerprint=%@ token_id_hash=%@ is_piv=%@ token_status=%@ issuer_dn=%@ client_auth_eku=%@ smart_card_logon_eku=%@ key_usage=%@ current_valid=%@ client_auth_trust=%@ trust_error_domain=%@ trust_error_code=%@ network_fetch=%@ chain_count=%lu chain_fingerprints=%@ issuer_dn_hash=%@ acceptable_dn_match=%@ acceptable_dn_match_chain=%@ trust_interpretation=%@",
@@ -1053,9 +1358,9 @@ static void MSIDCollectReadableDERValues(NSData *data,
     MSID_CBA_DIAGNOSTIC_LOG(correlationId, @"CBA diagnostics stage_summary %@",
                             [self stageSummaryForStage:name
                                                 status:status
-                                          identityCount:references.count
+                                          identityCount:entries.count
                                               pivCount:pivCount]);
-    return @{@"status": @(status), @"result_count": @(references.count), @"piv_count": @(pivCount)};
+    return @{@"status": @(status), @"result_count": @(entries.count), @"piv_count": @(pivCount)};
 }
 
 + (nullable NSString *)fingerprintForIdentity:(SecIdentityRef)identity
@@ -1405,6 +1710,7 @@ static void MSIDCollectReadableDERValues(NSData *data,
 + (void)logProductionQueryForStatus:(OSStatus)status
                             query:(NSDictionary *)query
                            summary:(NSDictionary *)summary
+                      challengeKey:(nullable NSString *)challengeKey
                      correlationId:(NSUUID *)correlationId
 {
     NSString *result = [self productionQuerySummaryForStatus:status
@@ -1416,14 +1722,16 @@ static void MSIDCollectReadableDERValues(NSData *data,
                                                   issuerCount:[query[(id)kSecMatchIssuers] count]];
     MSID_CBA_DIAGNOSTIC_LOG(correlationId,
                             @"CBA diagnostics production_query_summary %@", result);
-    [self recordProductionQueryForCorrelationId:correlationId
-                                         status:status
-                                    resultCount:[summary[@"result_count"] unsignedIntegerValue]
-                                       pivCount:[summary[@"piv_count"] unsignedIntegerValue]];
+    [self recordProductionQueryForChallengeKey:challengeKey
+                                 correlationId:correlationId
+                                        status:status
+                                   resultCount:[summary[@"result_count"] unsignedIntegerValue]
+                                      pivCount:[summary[@"piv_count"] unsignedIntegerValue]];
 }
 
 + (void)logPickerOutcomeForSummary:(NSDictionary *)summary
                   selectedIdentity:(nullable SecIdentityRef)selectedIdentity
+                      challengeKey:(nullable NSString *)challengeKey
                      correlationId:(NSUUID *)correlationId
 {
     NSString *selectedFingerprint = nil;
@@ -1443,8 +1751,9 @@ static void MSIDCollectReadableDERValues(NSData *data,
                                                                 outcome:selectedIdentity ? @"selected" : @"cancelled"
                                                     selectedFingerprint:selectedFingerprint];
     MSID_CBA_DIAGNOSTIC_LOG(correlationId, @"CBA diagnostics picker_summary %@", result);
-    [self recordOutcomeForCorrelationId:correlationId
-                                outcome:selectedIdentity ? @"selected" : @"cancelled"];
+    [self recordOutcomeForChallengeKey:challengeKey
+                         correlationId:correlationId
+                               outcome:selectedIdentity ? @"selected" : @"cancelled"];
 }
 
 + (BOOL)isCompletedStageStatus:(OSStatus)status
@@ -1481,12 +1790,22 @@ static void MSIDCollectReadableDERValues(NSData *data,
     NSString *host = challenge.protectionSpace.host;
     NSArray<NSData*> *distinguishedNames = challenge.protectionSpace.distinguishedNames;
     NSUUID *correlationId = context.correlationId;
+    NSString *diagnosticChallengeKey = nil;
+    if ([MSIDCertAuthDiagnostics isEnabled] && !correlationId)
+    {
+        // Without a correlation id the per-challenge state and summary can't be tracked.
+        correlationId = [NSUUID UUID];
+        MSID_CBA_DIAGNOSTIC_LOG(correlationId,
+                                @"CBA diagnostics context_correlation_id=missing generated_correlation_id=%@",
+                                correlationId.UUIDString);
+    }
     if ([MSIDCertAuthDiagnostics isEnabled])
     {
         [MSIDCertAuthDiagnostics captureIdentityInventoryWithDistinguishedNames:distinguishedNames
                                                                   correlationId:correlationId
                                                                      completion:nil];
         [MSIDCertAuthDiagnostics recordChallengeForCorrelationId:correlationId path:@"embedded"];
+        diagnosticChallengeKey = [MSIDCertAuthDiagnostics currentChallengeKeyForCorrelationId:correlationId];
         MSID_CBA_DIAGNOSTIC_LOG(correlationId,
                                 @"CBA diagnostics challenge path=embedded host=%@ authentication_method=%@ acceptable_dn_count=%lu acceptable_dns=%@ duna=%@ disable_preferred_identity=%@ origin_fix=%@ preferred_used=pending",
                                 host ?: MSIDCBADiagnosticUnavailable,
@@ -1601,13 +1920,14 @@ static void MSIDCollectReadableDERValues(NSData *data,
         [identityProvider promptUserForIdentity:distinguishedNames
                                host:host
                             webview:webview
-                      correlationId:context.correlationId
+                      correlationId:correlationId
                   completionHandler:^(SecIdentityRef selectedIdentity)
          {
              if (selectedIdentity == NULL)
              {
-                 [MSIDCertAuthDiagnostics recordOutcomeForCorrelationId:context.correlationId
-                                                                 outcome:@"no_identity"];
+                 [MSIDCertAuthDiagnostics recordOutcomeForChallengeKey:diagnosticChallengeKey
+                                                        correlationId:correlationId
+                                                              outcome:@"no_identity"];
                  MSID_LOG_WITH_CTX(MSIDLogLevelInfo, context, @"No identity returned from cert chooser");
                  
                  // If no identity comes back then we can't handle the request
@@ -1629,8 +1949,9 @@ static void MSIDCollectReadableDERValues(NSData *data,
              
              // Adding a retain count to match the retain count from SecIdentityCopyPreferred
              CFRetain(selectedIdentity);
-             [MSIDCertAuthDiagnostics recordOutcomeForCorrelationId:context.correlationId
-                                                             outcome:@"selected"];
+             [MSIDCertAuthDiagnostics recordOutcomeForChallengeKey:diagnosticChallengeKey
+                                                    correlationId:correlationId
+                                                          outcome:@"selected"];
              MSID_LOG_WITH_CTX(MSIDLogLevelInfo, context, @"Using user selected certificate");
              [self respondCertAuthChallengeWithIdentity:selectedIdentity context:context completionHandler:completionHandler];
          }];
@@ -1693,6 +2014,10 @@ static void MSIDCollectReadableDERValues(NSData *data,
     NSDictionary *query = [MSIDCertAuthDiagnostics productionIdentityQueryWithIssuers:issuers];
 
     BOOL diagnosticsEnabled = [MSIDCertAuthDiagnostics isEnabled];
+    // Captured synchronously, while this is still the challenge being handled, so the
+    // async query and picker callbacks below always write to this challenge's state.
+    NSString *diagnosticChallengeKey = diagnosticsEnabled
+        ? [MSIDCertAuthDiagnostics currentChallengeKeyForCorrelationId:correlationId] : nil;
     
     dispatch_async(dispatch_get_global_queue( DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(void){
         CFTypeRef result = NULL;
@@ -1706,6 +2031,7 @@ static void MSIDCollectReadableDERValues(NSData *data,
             [MSIDCertAuthDiagnostics logProductionQueryForStatus:status
                                                            query:query
                                                          summary:pickerSummary
+                                                    challengeKey:diagnosticChallengeKey
                                                    correlationId:correlationId];
         }
         
@@ -1731,6 +2057,7 @@ static void MSIDCollectReadableDERValues(NSData *data,
                 {
                     [MSIDCertAuthDiagnostics logPickerOutcomeForSummary:pickerSummary
                                                        selectedIdentity:selectedIdentity
+                                                           challengeKey:diagnosticChallengeKey
                                                           correlationId:correlationId];
                     completionHandler(selectedIdentity);
                 };
@@ -1741,6 +2068,7 @@ static void MSIDCollectReadableDERValues(NSData *data,
                                                              host:host
                                                           webview:webview
                                                     correlationId:correlationId
+                                           diagnosticChallengeKey:diagnosticChallengeKey
                                                 completionHandler:pickerCompletionHandler];
         });
     });

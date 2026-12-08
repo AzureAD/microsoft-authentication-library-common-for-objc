@@ -99,6 +99,23 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)recordOutcomeForCorrelationId:(nullable NSUUID *)correlationId
                               outcome:(NSString *)outcome;
 
+// Challenge-key variants. Async callbacks capture the key of the challenge they belong to
+// (currentChallengeKeyForCorrelationId: while that challenge is being handled) so a late
+// callback can't write into a newer challenge for the same correlation id. A nil key falls
+// back to the current challenge.
++ (nullable NSString *)currentChallengeKeyForCorrelationId:(nullable NSUUID *)correlationId;
++ (void)recordProductionQueryForChallengeKey:(nullable NSString *)challengeKey
+                               correlationId:(nullable NSUUID *)correlationId
+                                      status:(OSStatus)status
+                                 resultCount:(NSUInteger)resultCount
+                                    pivCount:(NSUInteger)pivCount;
++ (void)recordPickerShownForChallengeKey:(nullable NSString *)challengeKey
+                           correlationId:(nullable NSUUID *)correlationId
+                                   shown:(BOOL)shown;
++ (void)recordOutcomeForChallengeKey:(nullable NSString *)challengeKey
+                       correlationId:(nullable NSUUID *)correlationId
+                             outcome:(NSString *)outcome;
+
 @end
 #endif
 

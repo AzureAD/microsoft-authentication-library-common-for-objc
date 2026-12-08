@@ -30,6 +30,7 @@
 @implementation MSIDCertificateChooserHelper
 {
     NSUUID *_correlationId;
+    NSString *_diagnosticChallengeKey;
     NSWindow *_window;
     SFChooseIdentityPanel *_panel;
     void (^_completionHandler)(SecIdentityRef identity);
@@ -40,6 +41,21 @@
                           host:(NSString *)host
                        webview:(WKWebView *)webview
                  correlationId:(NSUUID *)correlationId
+             completionHandler:(void (^)(SecIdentityRef identity))completionHandler
+{
+    [self showCertSelectionSheet:identities
+                            host:host
+                         webview:webview
+                   correlationId:correlationId
+          diagnosticChallengeKey:nil
+               completionHandler:completionHandler];
+}
+
++ (void)showCertSelectionSheet:(NSArray *)identities
+                          host:(NSString *)host
+                       webview:(WKWebView *)webview
+                 correlationId:(NSUUID *)correlationId
+        diagnosticChallengeKey:(NSString *)diagnosticChallengeKey
              completionHandler:(void (^)(SecIdentityRef identity))completionHandler
 {
     NSString *localizedTemplate = NSLocalizedString(@"Please select a certificate for %1", @"certificate dialog selection prompt \"%1\" will be replaced with the URL host");
@@ -57,6 +73,7 @@
     
     MSIDCertificateChooserHelper *helper = [MSIDCertificateChooserHelper new];
     helper->_correlationId = correlationId;
+    helper->_diagnosticChallengeKey = [diagnosticChallengeKey copy];
     helper->_window = webview.window;
     helper->_completionHandler = completionHandler;
     [helper showCertSelectionSheet:identities message:message];
@@ -81,8 +98,9 @@
                                 @"CBA diagnostics picker_presented=%@ identity_count=%lu",
                                 _window ? @"YES" : @"NO",
                                 (unsigned long)identities.count);
-        [MSIDCertAuthDiagnostics recordPickerShownForCorrelationId:_correlationId
-                                                              shown:_window != nil];
+        [MSIDCertAuthDiagnostics recordPickerShownForChallengeKey:_diagnosticChallengeKey
+                                                    correlationId:_correlationId
+                                                            shown:_window != nil];
     }
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(webAuthDidFail:) name:MSIDNotifications.webAuthDidFailNotificationName object:nil];
 }
@@ -130,7 +148,9 @@
         MSID_CBA_DIAGNOSTIC_LOG(_correlationId,
                                 @"CBA diagnostics picker_panel return_code=%ld outcome=%@ identity_selected=%@",
                                 (long)returnCode, outcome, identity ? @"YES" : @"NO");
-        [MSIDCertAuthDiagnostics recordOutcomeForCorrelationId:_correlationId outcome:outcome];
+        [MSIDCertAuthDiagnostics recordOutcomeForChallengeKey:_diagnosticChallengeKey
+                                                correlationId:_correlationId
+                                                      outcome:outcome];
     }
 
     void (^completionHandler)(SecIdentityRef identity) = _completionHandler;
@@ -169,8 +189,9 @@
             {
                 MSID_CBA_DIAGNOSTIC_LOG(self->_correlationId,
                                         @"CBA diagnostics picker_panel return_code=unavailable outcome=web_auth_failure identity_selected=NO");
-                [MSIDCertAuthDiagnostics recordOutcomeForCorrelationId:self->_correlationId
-                                                                 outcome:@"web_auth_failure"];
+                [MSIDCertAuthDiagnostics recordOutcomeForChallengeKey:self->_diagnosticChallengeKey
+                                                        correlationId:self->_correlationId
+                                                              outcome:@"web_auth_failure"];
             }
             return;
         }

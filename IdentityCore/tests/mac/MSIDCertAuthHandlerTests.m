@@ -292,6 +292,11 @@ static BOOL gPromptInvoked = NO;
 + (NSDictionary *)distinguishedNameHashSummaryForCertificate:(SecCertificateRef)certificate;
 + (NSArray *)certificatesFromTrust:(SecTrustRef)trust useModernAPI:(BOOL)useModernAPI;
 + (void)resetDiagnosticState;
++ (BOOL)beginIdentityInventoryCaptureForCorrelationId:(NSUUID *)correlationId;
++ (void)recordInventoryValues:(NSDictionary *)values correlationId:(NSUUID *)correlationId;
++ (nullable NSDictionary *)challengeStateForCorrelationId:(NSUUID *)correlationId challengeIndex:(NSUInteger)challengeIndex;
++ (NSArray<NSDictionary *> *)stageEntriesFromQueryResult:(nullable id)queryResult;
++ (NSDictionary *)details:(NSDictionary *)details byApplyingStageAttributes:(nullable NSDictionary *)attributes;
 
 @end
 
@@ -639,6 +644,171 @@ static NSMutableArray<NSNumber *> *MSIDTestDiagnosticCapturedTokenStates = nil;
     XCTAssertEqualObjects([MSIDTestCertAuthDiagnostics capturedTokenStates], (@[@1, @2]));
 }
 
+- (void)testDiagnosticChallengeState_whenRetryFollowsFailedQueryBeforeInventory_shouldKeepFirstSummary
+{
+    NSUUID *correlationId = [NSUUID UUID];
+    NSDictionary *inventory = @{@"classification": @"piv_filtered_by_issuer", @"unfiltered_piv": @1};
+
+    XCTAssertTrue([MSIDCertAuthDiagnostics beginIdentityInventoryCaptureForCorrelationId:correlationId]);
+    [MSIDCertAuthDiagnostics recordProductionQueryForCorrelationId:correlationId
+                                                            status:errSecItemNotFound
+                                                       resultCount:0
+                                                          pivCount:0];
+
+    // Retry arrives while the first challenge's inventory is still running.
+    XCTAssertFalse([MSIDCertAuthDiagnostics beginIdentityInventoryCaptureForCorrelationId:correlationId]);
+    NSDictionary *first = [MSIDCertAuthDiagnostics challengeStateForCorrelationId:correlationId challengeIndex:1];
+    XCTAssertEqualObjects(first[@"outcome"], @"production_query_not_found");
+    XCTAssertEqualObjects(first[@"terminal_complete"], @YES);
+    XCTAssertEqualObjects(first[@"summary_logged"], @NO);
+
+    [MSIDCertAuthDiagnostics recordInventoryValues:inventory correlationId:correlationId];
+    first = [MSIDCertAuthDiagnostics challengeStateForCorrelationId:correlationId challengeIndex:1];
+    NSDictionary *second = [MSIDCertAuthDiagnostics challengeStateForCorrelationId:correlationId challengeIndex:2];
+    XCTAssertEqualObjects(first[@"summary_logged"], @YES);
+    XCTAssertEqualObjects(first[@"outcome"], @"production_query_not_found");
+    XCTAssertEqualObjects(first[@"classification"], @"piv_filtered_by_issuer");
+    XCTAssertEqualObjects(second[@"challenge_index"], @2);
+    XCTAssertEqualObjects(second[@"classification"], @"piv_filtered_by_issuer");
+    XCTAssertEqualObjects(second[@"outcome"], @"pending");
+    XCTAssertEqualObjects(second[@"summary_logged"], @NO);
+
+    [MSIDCertAuthDiagnostics recordProductionQueryForCorrelationId:correlationId
+                                                            status:errSecSuccess
+                                                       resultCount:2
+                                                          pivCount:1];
+    [MSIDCertAuthDiagnostics recordOutcomeForCorrelationId:correlationId outcome:@"selected"];
+    first = [MSIDCertAuthDiagnostics challengeStateForCorrelationId:correlationId challengeIndex:1];
+    second = [MSIDCertAuthDiagnostics challengeStateForCorrelationId:correlationId challengeIndex:2];
+    XCTAssertEqualObjects(first[@"outcome"], @"production_query_not_found");
+    XCTAssertEqualObjects(first[@"prod_status"], @(errSecItemNotFound));
+    XCTAssertEqualObjects(second[@"outcome"], @"selected");
+    XCTAssertEqualObjects(second[@"prod_status"], @(errSecSuccess));
+    XCTAssertEqualObjects(second[@"summary_logged"], @YES);
+}
+
+- (void)testDiagnosticChallengeState_whenNextChallengeArrivesBeforeOutcome_shouldSupersedePrevious
+{
+    NSUUID *correlationId = [NSUUID UUID];
+
+    XCTAssertTrue([MSIDCertAuthDiagnostics beginIdentityInventoryCaptureForCorrelationId:correlationId]);
+    [MSIDCertAuthDiagnostics recordInventoryValues:@{@"classification": @"piv_passed_to_picker"}
+                                     correlationId:correlationId];
+    XCTAssertFalse([MSIDCertAuthDiagnostics beginIdentityInventoryCaptureForCorrelationId:correlationId]);
+
+    NSDictionary *first = [MSIDCertAuthDiagnostics challengeStateForCorrelationId:correlationId challengeIndex:1];
+    NSDictionary *second = [MSIDCertAuthDiagnostics challengeStateForCorrelationId:correlationId challengeIndex:2];
+    XCTAssertEqualObjects(first[@"outcome"], @"superseded_by_next_challenge");
+    XCTAssertEqualObjects(first[@"summary_logged"], @YES);
+    XCTAssertEqualObjects(second[@"inventory_complete"], @YES);
+    XCTAssertEqualObjects(second[@"classification"], @"piv_passed_to_picker");
+    XCTAssertEqualObjects(second[@"outcome"], @"pending");
+}
+
+- (void)testDiagnosticChallengeState_whenLateCallbackUsesEarlierChallengeKey_shouldNotUpdateNewerChallenge
+{
+    NSUUID *correlationId = [NSUUID UUID];
+
+    XCTAssertTrue([MSIDCertAuthDiagnostics beginIdentityInventoryCaptureForCorrelationId:correlationId]);
+    NSString *firstKey = [MSIDCertAuthDiagnostics currentChallengeKeyForCorrelationId:correlationId];
+    XCTAssertFalse([MSIDCertAuthDiagnostics beginIdentityInventoryCaptureForCorrelationId:correlationId]);
+    NSString *secondKey = [MSIDCertAuthDiagnostics currentChallengeKeyForCorrelationId:correlationId];
+    XCTAssertNotNil(firstKey);
+    XCTAssertNotEqualObjects(firstKey, secondKey);
+
+    // Late callbacks from challenge 1 arrive after challenge 2 began.
+    [MSIDCertAuthDiagnostics recordProductionQueryForChallengeKey:firstKey
+                                                    correlationId:correlationId
+                                                           status:errSecItemNotFound
+                                                      resultCount:0
+                                                         pivCount:0];
+    [MSIDCertAuthDiagnostics recordPickerShownForChallengeKey:firstKey
+                                                correlationId:correlationId
+                                                        shown:YES];
+    [MSIDCertAuthDiagnostics recordOutcomeForChallengeKey:firstKey
+                                            correlationId:correlationId
+                                                  outcome:@"cancelled"];
+
+    NSDictionary *first = [MSIDCertAuthDiagnostics challengeStateForCorrelationId:correlationId challengeIndex:1];
+    NSDictionary *second = [MSIDCertAuthDiagnostics challengeStateForCorrelationId:correlationId challengeIndex:2];
+    XCTAssertEqualObjects(first[@"outcome"], @"superseded_by_next_challenge");
+    XCTAssertEqualObjects(first[@"prod_status"], @(errSecItemNotFound));
+    XCTAssertEqualObjects(second[@"prod_status"], @"not_run");
+    XCTAssertEqualObjects(second[@"picker_shown"], @"NO");
+    XCTAssertEqualObjects(second[@"outcome"], @"pending");
+    XCTAssertEqualObjects(second[@"terminal_complete"], @NO);
+
+    [MSIDCertAuthDiagnostics recordOutcomeForChallengeKey:secondKey
+                                            correlationId:correlationId
+                                                  outcome:@"selected"];
+    second = [MSIDCertAuthDiagnostics challengeStateForCorrelationId:correlationId challengeIndex:2];
+    XCTAssertEqualObjects(second[@"outcome"], @"selected");
+}
+
+- (void)testDiagnosticChallengeState_whenChallengeKeyIsNil_shouldFallBackToCurrentChallenge
+{
+    NSUUID *correlationId = [NSUUID UUID];
+
+    XCTAssertTrue([MSIDCertAuthDiagnostics beginIdentityInventoryCaptureForCorrelationId:correlationId]);
+    [MSIDCertAuthDiagnostics recordOutcomeForChallengeKey:nil
+                                            correlationId:correlationId
+                                                  outcome:@"cancelled"];
+
+    NSDictionary *first = [MSIDCertAuthDiagnostics challengeStateForCorrelationId:correlationId challengeIndex:1];
+    XCTAssertEqualObjects(first[@"outcome"], @"cancelled");
+    XCTAssertEqualObjects(first[@"terminal_complete"], @YES);
+}
+
+- (void)testDiagnosticStageEntries_whenResultShapesVary_shouldReturnRefEntries
+{
+    id certificate = (__bridge id)self.testIdentity;
+    NSDictionary *entry = @{(id)kSecValueRef: certificate,
+                            (id)kSecAttrTokenID: @"com.apple.pivtoken:ABC"};
+
+    NSArray<NSDictionary *> *bareRef = [MSIDCertAuthDiagnostics stageEntriesFromQueryResult:certificate];
+    XCTAssertEqual(bareRef.count, 1u);
+    XCTAssertEqualObjects(bareRef.firstObject[(id)kSecValueRef], certificate);
+    XCTAssertNil(bareRef.firstObject[(id)kSecAttrTokenID]);
+
+    NSArray<NSDictionary *> *singleDictionary = [MSIDCertAuthDiagnostics stageEntriesFromQueryResult:entry];
+    XCTAssertEqualObjects(singleDictionary, (@[entry]));
+
+    NSArray *mixed = @[entry, certificate, @{(id)kSecAttrTokenID: @"no-ref"}, @"unexpected"];
+    NSArray<NSDictionary *> *arrayEntries = [MSIDCertAuthDiagnostics stageEntriesFromQueryResult:mixed];
+    XCTAssertEqual(arrayEntries.count, 2u);
+    XCTAssertEqualObjects(arrayEntries[0], entry);
+    XCTAssertEqualObjects(arrayEntries[1][(id)kSecValueRef], certificate);
+
+    XCTAssertEqual([MSIDCertAuthDiagnostics stageEntriesFromQueryResult:nil].count, 0u);
+}
+
+- (void)testDiagnosticStageAttributes_whenPIVTokenIDPresent_shouldMarkIdentityAsPIV
+{
+    NSDictionary *details = @{@"is_piv": @NO, @"token_hash": @"unavailable", @"token_status": @(errSecItemNotFound)};
+    NSString *tokenID = @"com.apple.pivtoken:ABC";
+
+    NSDictionary *merged = [MSIDCertAuthDiagnostics details:details
+                                  byApplyingStageAttributes:@{(id)kSecAttrTokenID: tokenID}];
+
+    XCTAssertEqualObjects(merged[@"is_piv"], @YES);
+    XCTAssertEqualObjects(merged[@"token_status"], @"stage_attributes");
+    XCTAssertEqualObjects(merged[@"token_hash"],
+                          [MSIDCertAuthDiagnostics sha256HashForData:[tokenID dataUsingEncoding:NSUTF8StringEncoding]]);
+}
+
+- (void)testDiagnosticStageAttributes_whenTokenIDIsNotPIVOrMissing_shouldNotMarkPIV
+{
+    NSDictionary *details = @{@"is_piv": @NO, @"token_hash": @"unavailable", @"token_status": @(errSecItemNotFound)};
+
+    NSDictionary *otherToken = [MSIDCertAuthDiagnostics details:details
+                                      byApplyingStageAttributes:@{(id)kSecAttrTokenID: @"com.apple.setoken"}];
+    XCTAssertEqualObjects(otherToken[@"is_piv"], @NO);
+    XCTAssertEqualObjects(otherToken[@"token_status"], @"stage_attributes");
+
+    XCTAssertEqualObjects([MSIDCertAuthDiagnostics details:details byApplyingStageAttributes:@{}], details);
+    XCTAssertEqualObjects([MSIDCertAuthDiagnostics details:details byApplyingStageAttributes:nil], details);
+}
+
 - (void)testDiagnosticIdentityQuery_whenIssuerFiltered_shouldMatchProductionQuery
 {
     NSArray<NSData *> *issuers = @[[@"issuer-a" dataUsingEncoding:NSUTF8StringEncoding]];
@@ -774,7 +944,8 @@ static NSMutableArray<NSNumber *> *MSIDTestDiagnosticCapturedTokenStates = nil;
                                     @"token_group_piv=", @"token_certs_piv=",
                                     @"unfiltered_piv=", @"valid_piv=", @"issuer_piv=",
                                     @"classification=", @"preferred_used=",
-                                    @"picker_shown=", @"outcome=", @"correlation_id="];
+                                    @"picker_shown=", @"outcome=", @"challenge_index=",
+                                    @"correlation_id="];
     for (NSString *field in fields)
     {
         XCTAssertTrue([summary containsString:field], @"Missing summary field %@", field);
@@ -889,6 +1060,40 @@ static NSMutableArray<NSNumber *> *MSIDTestDiagnosticCapturedTokenStates = nil;
                                                issuerFilteredPIVCount:0];
 
     XCTAssertEqualObjects(classification, @"cert_without_identity");
+}
+
+- (void)testDiagnosticStageClassification_whenUnfilteredHasPIVButTokenGroupDoesNot_shouldUseProductionStages
+{
+    NSString *classification =
+        [MSIDCertAuthDiagnostics stageClassificationForTokenGroupStatus:errSecItemNotFound
+                                                     tokenGroupPIVCount:0
+                                                        tokenCertStatus:errSecItemNotFound
+                                                     tokenCertPIVCount:0
+                                                      unfilteredStatus:errSecSuccess
+                                                   unfilteredPIVCount:1
+                                                    currentValidStatus:errSecSuccess
+                                                 currentValidPIVCount:1
+                                                    issuerFilterStatus:errSecItemNotFound
+                                               issuerFilteredPIVCount:0];
+
+    XCTAssertEqualObjects(classification, @"piv_filtered_by_issuer");
+}
+
+- (void)testDiagnosticStageClassification_whenOnlyTokenGroupHasPIV_shouldReportPIVOnlyViaTokenGroup
+{
+    NSString *classification =
+        [MSIDCertAuthDiagnostics stageClassificationForTokenGroupStatus:errSecSuccess
+                                                     tokenGroupPIVCount:1
+                                                        tokenCertStatus:errSecSuccess
+                                                     tokenCertPIVCount:1
+                                                      unfilteredStatus:errSecItemNotFound
+                                                   unfilteredPIVCount:0
+                                                    currentValidStatus:errSecItemNotFound
+                                                 currentValidPIVCount:0
+                                                    issuerFilterStatus:errSecItemNotFound
+                                               issuerFilteredPIVCount:0];
+
+    XCTAssertEqualObjects(classification, @"piv_only_via_token_group");
 }
 
 - (void)testDiagnosticStageClassification_whenPIVAbsentFromUnfiltered_shouldReportAbsent
