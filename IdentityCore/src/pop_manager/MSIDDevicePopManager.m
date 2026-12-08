@@ -219,7 +219,7 @@
 
     NSDictionary *header = @{
         @"alg" : alg,
-        @"typ" : @"JWT",
+        @"typ" : @"pop",
         @"kid" : kid
     };
     
