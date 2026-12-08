@@ -44,7 +44,26 @@
     if (operationResponse.authority) requestParameters.cloudAuthority = operationResponse.authority;
     
     BOOL saveSSOStateOnly = operationResponse.deviceInfo.deviceMode == MSIDDeviceModeShared;
-    
+
+    // Preflight both responses before either can mutate the cache, even on broker failure.
+    NSError *receiptError = nil;
+    BOOL validatePrimaryReceipt = operationResponse.tokenResponse && !operationResponse.tokenResponse.error;
+    BOOL primaryReceiptIsValid = !validatePrimaryReceipt
+        || [requestParameters validateAgeAssuranceIdToken:operationResponse.tokenResponse.idToken error:&receiptError];
+    if (!primaryReceiptIsValid)
+    {
+        completionBlock(nil, receiptError);
+        return;
+    }
+    BOOL validateAdditionalReceipt = operationResponse.additionalTokenResponse && !operationResponse.additionalTokenResponse.error;
+    BOOL additionalReceiptIsValid = !validateAdditionalReceipt
+        || [requestParameters validateAgeAssuranceIdToken:operationResponse.additionalTokenResponse.idToken error:&receiptError];
+    if (!additionalReceiptIsValid)
+    {
+        completionBlock(nil, receiptError);
+        return;
+    }
+
     if (operationResponse.additionalTokenResponse)
     {
         MSID_LOG_WITH_CTX(MSIDLogLevelInfo, requestParameters, @"Saving additional token response...");

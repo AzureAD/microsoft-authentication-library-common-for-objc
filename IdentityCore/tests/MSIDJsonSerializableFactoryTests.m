@@ -24,6 +24,7 @@
 #import <XCTest/XCTest.h>
 #import "MSIDJsonSerializableFactory.h"
 #import "MSIDJsonSerializable.h"
+#import "MSIDJsonSerializer.h"
 
 @interface MSIDJsonSerializableMock : NSObject<MSIDJsonSerializable>
 
@@ -70,6 +71,35 @@
 }
 
 #pragma mark - Tests
+
+- (void)testDeserializeJSON_whenNullKeysAreSelected_shouldPreserveOnlySelectedTopLevelNulls
+{
+    MSIDJsonSerializer *serializer = [MSIDJsonSerializer new];
+    NSString *json = @"{\"id_token\":null,\"other\":null,\"nested\":{\"id_token\":null,\"value\":1}}";
+    NSError *error = nil;
+    NSDictionary *normalized = [serializer deserializeFromJSONString:json error:&error];
+    XCTAssertNil(error);
+    XCTAssertEqualObjects(normalized, (@{@"nested": @{@"value": @1}}));
+
+    serializer.keysPreservingNull = [NSSet setWithObject:@"id_token"];
+    NSDictionary *preserved = [serializer deserializeFromJSONString:json error:&error];
+    XCTAssertNil(error);
+    XCTAssertEqualObjects(preserved, (@{@"id_token": NSNull.null, @"nested": @{@"value": @1}}));
+}
+
+- (void)testDeserializeJSON_whenPreservingNulls_shouldRetainParseFailureBehavior
+{
+    MSIDJsonSerializer *serializer = [MSIDJsonSerializer new];
+    serializer.keysPreservingNull = [NSSet setWithObject:@"id_token"];
+    NSError *error = nil;
+    XCTAssertNil([serializer deserializeFromJSONString:@"{" error:&error]);
+    XCTAssertNotNil(error);
+    error = nil;
+    XCTAssertNil([serializer deserializeFromJSONString:@"[]" error:&error]);
+    XCTAssertNil(error);
+    XCTAssertNil([serializer deserializeFromJSONString:@"" error:&error]);
+    XCTAssertNil(error);
+}
 
 - (void)testCreateFromJSONDictionary_whenCorrectClassTypeProvided_shouldCreateInstanceOfClass
 {
