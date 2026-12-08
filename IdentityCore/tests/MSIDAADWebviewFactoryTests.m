@@ -58,6 +58,13 @@
 #import "MSIDConstants.h"
 #import "MSIDOAuth2Constants.h"
 #import "MSIDCertAuthManager.h"
+#import "MSIDMobileOnboardingState.h"
+#import "MSIDWebviewConstants.h"
+#import "MSIDAccountIdentifier.h"
+#import "MSIDB2CAuthority.h"
+#if !MSID_EXCLUDE_WEBKIT
+#import "MSIDAADOAuthEmbeddedWebviewController.h"
+#endif
 
 @interface MSIDAADWebviewFactoryTests : XCTestCase
 
@@ -978,6 +985,235 @@
     XCTAssertNil(error);
     XCTAssertNotNil(response);
     XCTAssertFalse([response isKindOfClass:MSIDSwitchBrowserResponse.class]);
+}
+
+#pragma mark - Mobile Onboarding EwvOwner & Nested Intune DUNA (Broker & Non-Broker)
+
+- (MSIDInteractiveTokenRequestParameters *)interactiveParametersForBroker:(BOOL)isBroker
+                                                                authority:(MSIDAuthority *)authority
+                                                              endpointURL:(NSString *)endpointURL
+{
+    MSIDOpenIdProviderMetadata *metadata = [MSIDOpenIdProviderMetadata new];
+    metadata.authorizationEndpoint = [NSURL URLWithString:endpointURL];
+    authority.metadata = metadata;
+
+    MSIDInteractiveTokenRequestParameters *parameters = [MSIDTestParametersProvider testInteractiveParameters];
+    parameters.authority = authority;
+    parameters.clientId = @"target-app-client-id";
+    parameters.redirectUri = isBroker ? @"msauth://com.microsoft.azureauthenticator" : @"msauth.com.contoso.app://auth";
+    parameters.requestType = isBroker ? MSIDRequestLocalType : MSIDRequestBrokeredType;
+    parameters.customWebviewHeaders = @{
+        MSID_REFRESH_TOKEN_CREDENTIAL: @"prt-cred",
+        @"Sec-MS-AppId": @"caller-forged-app-id"
+    };
+    return parameters;
+}
+
+- (void)testAuthorizeWebRequestConfiguration_whenBrokerAndNonBrokerEligible_shouldStampOwnerAppIdOnceAndStripCustomHeader
+{
+    MSIDAADWebviewFactory *factory = [MSIDAADWebviewFactory new];
+
+    for (NSNumber *brokerFlag in @[@YES, @NO])
+    {
+        MSIDAuthority *authority = [@"https://login.microsoftonline.com/common" aadAuthority];
+        MSIDInteractiveTokenRequestParameters *parameters = [self interactiveParametersForBroker:brokerFlag.boolValue
+                                                                                       authority:authority
+                                                                                     endpointURL:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize"];
+
+        MSIDAuthorizeWebRequestConfiguration *config = [factory authorizeWebRequestConfigurationWithRequestParameters:parameters];
+        XCTAssertNotNil(config);
+        XCTAssertTrue(parameters.mobileOnboardingState.hasRecordedInitialAuthorizeOwnerDecision);
+        XCTAssertTrue(parameters.mobileOnboardingState.isEwvOwnerProtocolEnabled);
+        XCTAssertEqualObjects(config.initialAuthorizeURL, config.startURL);
+        XCTAssertEqualObjects(config.customHeaders, (@{MSID_REFRESH_TOKEN_CREDENTIAL: @"prt-cred"}));
+        XCTAssertEqualObjects([config consumePendingInitialAuthorizeOwnerAppId], @"target-app-client-id");
+        XCTAssertNil([config consumePendingInitialAuthorizeOwnerAppId]);
+
+        // A second configuration created on the same onboarding session must not re-stamp Sec-MS-AppId.
+        MSIDAuthorizeWebRequestConfiguration *secondConfig = [factory authorizeWebRequestConfigurationWithRequestParameters:parameters];
+        XCTAssertNil([secondConfig consumePendingInitialAuthorizeOwnerAppId]);
+    }
+}
+
+- (void)testAuthorizeWebRequestConfiguration_whenBrokerNestedAuthOrNonAADOrNonHTTPS_shouldDisableEwvOwnerHeader
+{
+    MSIDAADWebviewFactory *factory = [MSIDAADWebviewFactory new];
+
+    // 1. Broker Nested App Auth (NAA) must not stamp Sec-MS-AppId.
+    MSIDInteractiveTokenRequestParameters *naaParams = [self interactiveParametersForBroker:YES
+                                                                                  authority:[@"https://login.microsoftonline.com/common" aadAuthority]
+                                                                                endpointURL:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize"];
+    naaParams.nestedAuthBrokerClientId = @"hub-broker-client-id";
+    naaParams.nestedAuthBrokerRedirectUri = @"msauth.com.hub.app://auth";
+
+    MSIDAuthorizeWebRequestConfiguration *naaConfig = [factory authorizeWebRequestConfigurationWithRequestParameters:naaParams];
+    XCTAssertNil([naaConfig consumePendingInitialAuthorizeOwnerAppId]);
+    XCTAssertTrue(naaParams.mobileOnboardingState.hasRecordedInitialAuthorizeOwnerDecision);
+    XCTAssertFalse(naaParams.mobileOnboardingState.isEwvOwnerProtocolEnabled);
+
+    // 2. Non-HTTPS endpoint must not stamp Sec-MS-AppId.
+    MSIDInteractiveTokenRequestParameters *httpParams = [self interactiveParametersForBroker:NO
+                                                                                   authority:[@"https://login.microsoftonline.com/common" aadAuthority]
+                                                                                 endpointURL:@"http://login.microsoftonline.com/common/oauth2/v2.0/authorize"];
+    MSIDAuthorizeWebRequestConfiguration *httpConfig = [factory authorizeWebRequestConfigurationWithRequestParameters:httpParams];
+    XCTAssertNil([httpConfig consumePendingInitialAuthorizeOwnerAppId]);
+    XCTAssertFalse(httpParams.mobileOnboardingState.isEwvOwnerProtocolEnabled);
+
+    // 3. Non-AAD (B2C) authority must not stamp Sec-MS-AppId.
+    NSURL *b2cURL = [NSURL URLWithString:@"https://login.microsoftonline.com/tfp/contoso.onmicrosoft.com/B2C_1_signupsignin"];
+    MSIDB2CAuthority *b2cAuthority = [[MSIDB2CAuthority alloc] initWithURL:b2cURL validateFormat:NO context:nil error:nil];
+    MSIDInteractiveTokenRequestParameters *b2cParams = [self interactiveParametersForBroker:NO
+                                                                                  authority:b2cAuthority
+                                                                                endpointURL:@"https://login.microsoftonline.com/tfp/contoso.onmicrosoft.com/B2C_1_signupsignin/oauth2/v2.0/authorize"];
+    MSIDAuthorizeWebRequestConfiguration *b2cConfig = [factory authorizeWebRequestConfigurationWithRequestParameters:b2cParams];
+    XCTAssertNil([b2cConfig consumePendingInitialAuthorizeOwnerAppId]);
+    XCTAssertFalse(b2cParams.mobileOnboardingState.isEwvOwnerProtocolEnabled);
+}
+
+- (void)testAuthorizeWebRequestConfiguration_whenKillSwitchFlightEnabledGloballyOrByTenant_shouldDisableEwvOwnerHeader
+{
+    MSIDAADWebviewFactory *factory = [MSIDAADWebviewFactory new];
+
+    // 1. Global kill switch
+    MSIDFlightManagerMockProvider *globalKillSwitch = [MSIDFlightManagerMockProvider new];
+    globalKillSwitch.boolForKeyContainer = @{MSID_FLIGHT_DISABLE_EWV_OWNER_HEADER: @YES};
+    MSIDFlightManager.sharedInstance.flightProvider = globalKillSwitch;
+
+    MSIDInteractiveTokenRequestParameters *globalParams = [self interactiveParametersForBroker:YES
+                                                                                     authority:[@"https://login.microsoftonline.com/common" aadAuthority]
+                                                                                   endpointURL:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize"];
+    MSIDAuthorizeWebRequestConfiguration *globalConfig = [factory authorizeWebRequestConfigurationWithRequestParameters:globalParams];
+    XCTAssertNil([globalConfig consumePendingInitialAuthorizeOwnerAppId]);
+    XCTAssertFalse(globalParams.mobileOnboardingState.isEwvOwnerProtocolEnabled);
+    MSIDFlightManager.sharedInstance.flightProvider = nil;
+
+    // 2. Tenant kill switch via accountIdentifier.utid (when authority is /common)
+    NSString *utidTenant = @"11111111-2222-3333-4444-555555555555";
+    MSIDFlightManager *utidFlightManager = [MSIDFlightManager sharedInstanceByQueryKey:utidTenant
+                                                                               keyType:MSIDFlightManagerQueryKeyTypeTenantId];
+    MSIDFlightManagerMockProvider *tenantKillSwitch = [MSIDFlightManagerMockProvider new];
+    tenantKillSwitch.boolForKeyContainer = @{MSID_FLIGHT_DISABLE_EWV_OWNER_HEADER: @YES};
+    utidFlightManager.flightProvider = tenantKillSwitch;
+
+    MSIDInteractiveTokenRequestParameters *utidParams = [self interactiveParametersForBroker:YES
+                                                                                   authority:[@"https://login.microsoftonline.com/common" aadAuthority]
+                                                                                 endpointURL:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize"];
+    utidParams.accountIdentifier = [[MSIDAccountIdentifier alloc] initWithDisplayableId:@"user@contoso.com"
+                                                                          homeAccountId:[NSString stringWithFormat:@"uid.%@", utidTenant]];
+    MSIDAuthorizeWebRequestConfiguration *utidConfig = [factory authorizeWebRequestConfigurationWithRequestParameters:utidParams];
+    XCTAssertNil([utidConfig consumePendingInitialAuthorizeOwnerAppId]);
+    XCTAssertFalse(utidParams.mobileOnboardingState.isEwvOwnerProtocolEnabled);
+    utidFlightManager.flightProvider = nil;
+
+    // 3. Tenant kill switch via authority.realm
+    NSString *realmTenant = @"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    MSIDFlightManager *realmFlightManager = [MSIDFlightManager sharedInstanceByQueryKey:realmTenant
+                                                                                keyType:MSIDFlightManagerQueryKeyTypeTenantId];
+    realmFlightManager.flightProvider = tenantKillSwitch;
+
+    NSString *realmAuthorityString = [NSString stringWithFormat:@"https://login.microsoftonline.com/%@", realmTenant];
+    MSIDInteractiveTokenRequestParameters *realmParams = [self interactiveParametersForBroker:NO
+                                                                                    authority:[realmAuthorityString aadAuthority]
+                                                                                  endpointURL:[NSString stringWithFormat:@"%@/oauth2/v2.0/authorize", realmAuthorityString]];
+    MSIDAuthorizeWebRequestConfiguration *realmConfig = [factory authorizeWebRequestConfigurationWithRequestParameters:realmParams];
+    XCTAssertNil([realmConfig consumePendingInitialAuthorizeOwnerAppId]);
+    XCTAssertFalse(realmParams.mobileOnboardingState.isEwvOwnerProtocolEnabled);
+    realmFlightManager.flightProvider = nil;
+}
+
+#if !MSID_EXCLUDE_WEBKIT
+- (void)testEmbeddedWebviewFromConfiguration_whenPendingOwnerAppIdPresent_shouldConsumeOnceAndTransferInitialAuthorizeURL
+{
+    MSIDAADWebviewFactory *factory = [MSIDAADWebviewFactory new];
+    MSIDInteractiveTokenRequestParameters *parameters = [self interactiveParametersForBroker:YES
+                                                                                   authority:[@"https://login.microsoftonline.com/common" aadAuthority]
+                                                                                 endpointURL:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize"];
+    MSIDAuthorizeWebRequestConfiguration *config = [factory authorizeWebRequestConfigurationWithRequestParameters:parameters];
+
+    NSObject<MSIDWebviewInteracting> *webview = [factory embeddedWebviewFromConfiguration:config
+                                                                            customWebview:nil
+                                                     externalDecidePolicyForBrowserAction:nil
+                                                                                  context:parameters];
+    XCTAssertTrue([webview isKindOfClass:MSIDAADOAuthEmbeddedWebviewController.class]);
+    MSIDAADOAuthEmbeddedWebviewController *controller = (MSIDAADOAuthEmbeddedWebviewController *)webview;
+    XCTAssertEqualObjects(controller.initialAuthorizeURL, config.startURL);
+    XCTAssertNil([config consumePendingInitialAuthorizeOwnerAppId]);
+    XCTAssertNil(controller.customHeaders[MSID_EWV_OWNER_APP_ID_HEADER_NAME]);
+}
+#endif
+
+- (void)testOAuthResponseWithURL_whenNestedIntuneDunaArmedWithoutGlobalDUNAFlight_shouldRouteBrokerAndNonBrokerSwitchBrowserAndResume
+{
+    // Outer /common has NO global or tenant MSID_FLIGHT_SUPPORT_DUNA_CBA enabled.
+    MSIDFlightManagerMockProvider *flightsOff = [MSIDFlightManagerMockProvider new];
+    flightsOff.boolForKeyContainer = @{
+        MSID_FLIGHT_SUPPORT_DUNA_CBA: @NO,
+        MSID_FLIGHT_SUPPORT_STATE_DUNA_CBA: @NO
+    };
+    MSIDFlightManager.sharedInstance.flightProvider = flightsOff;
+
+    MSIDAADWebviewFactory *factory = [MSIDAADWebviewFactory new];
+    NSDictionary<NSString *, NSString *> *redirectConfigs = @{
+        @"msauth://com.microsoft.azureauthenticator": @"msauth://com.microsoft.azureauthenticator//switch_browser",
+        @"msauth.com.microsoft.msaltestapp://auth": @"msauth.com.microsoft.msaltestapp://auth/switch_browser"
+    };
+
+    for (NSString *endRedirectUri in redirectConfigs)
+    {
+        NSString *switchPrefix = redirectConfigs[endRedirectUri];
+        NSString *resumePrefix = [switchPrefix stringByAppendingString:@"_resume"];
+
+        MSIDInteractiveTokenRequestParameters *parameters = [MSIDTestParametersProvider testInteractiveParameters];
+        parameters.authority = [@"https://login.microsoftonline.com/common" aadAuthority];
+        MSIDMobileOnboardingState *onboardingState = [parameters ensureMobileOnboardingState];
+        XCTAssertTrue([onboardingState tryConsumeInitialAuthorizeOwnerHeaderSlotWithDecision:YES]);
+        XCTAssertTrue([onboardingState armNestedIntuneDunaIfEligible]);
+
+        // 1. Nested switch_browser with opaque non-base64 Intune state & strict-HTTPS AAD action_uri
+        NSString *switchURLString = [NSString stringWithFormat:@"%@?action_uri=https%%3A%%2F%%2Flogin.microsoftonline.com%%2Fcommon%%2Ffederation%%2Foauth2&code=duna_code&state=opaque-intune-state", switchPrefix];
+        NSError *switchError = nil;
+        MSIDWebviewResponse *switchResponse = [factory oAuthResponseWithURL:[NSURL URLWithString:switchURLString]
+                                                               requestState:@"outer-msal-state"
+                                                         ignoreInvalidState:NO
+                                                             endRedirectUri:endRedirectUri
+                                                                    context:parameters
+                                                                      error:&switchError];
+        XCTAssertNotNil(switchResponse);
+        XCTAssertNil(switchError);
+        XCTAssertTrue([switchResponse isKindOfClass:MSIDSwitchBrowserResponse.class]);
+        MSIDSwitchBrowserResponse *typedSwitch = (MSIDSwitchBrowserResponse *)switchResponse;
+        XCTAssertTrue(typedSwitch.isNestedIntuneSwitchBrowser);
+        XCTAssertTrue(typedSwitch.useV2WebResponseHandling);
+
+        // 2. Relative action_uri must fail with invalid_action_uri sub-error when context is present
+        NSString *badSwitchURLString = [NSString stringWithFormat:@"%@?action_uri=oauth2%%2Fv2.0%%2Fauthorize&code=duna_code&state=opaque-intune-state", switchPrefix];
+        NSError *badActionError = nil;
+        MSIDWebviewResponse *badResponse = [factory oAuthResponseWithURL:[NSURL URLWithString:badSwitchURLString]
+                                                            requestState:@"outer-msal-state"
+                                                      ignoreInvalidState:NO
+                                                          endRedirectUri:endRedirectUri
+                                                                 context:parameters
+                                                                   error:&badActionError];
+        XCTAssertNil(badResponse);
+        XCTAssertNotNil(badActionError);
+        XCTAssertEqualObjects(badActionError.userInfo[MSIDOAuthSubErrorKey], MSID_SWITCH_BROWSER_SUB_ERROR_INVALID_ACTION_URI);
+
+        // 3. Nested switch_browser_resume with matching activeNestedSwitchBrowserState
+        XCTAssertTrue([parameters.mobileOnboardingState beginNestedSwitchBrowserWithState:@"opaque-intune-state"]);
+        NSString *resumeURLString = [NSString stringWithFormat:@"%@?action_uri=https%%3A%%2F%%2Flogin.microsoftonline.com%%2Fcommon%%2Freprocess&code=resume_code&state=opaque-intune-state", resumePrefix];
+        NSError *resumeError = nil;
+        MSIDWebviewResponse *resumeResponse = [factory oAuthResponseWithURL:[NSURL URLWithString:resumeURLString]
+                                                               requestState:@"outer-msal-state"
+                                                         ignoreInvalidState:NO
+                                                             endRedirectUri:endRedirectUri
+                                                                    context:parameters
+                                                                      error:&resumeError];
+        XCTAssertNotNil(resumeResponse);
+        XCTAssertNil(resumeError);
+        XCTAssertTrue([resumeResponse isKindOfClass:MSIDSwitchBrowserResumeResponse.class]);
+        MSIDSwitchBrowserResumeResponse *typedResume = (MSIDSwitchBrowserResumeResponse *)resumeResponse;
+        XCTAssertTrue(typedResume.isNestedIntuneSwitchBrowser);
+    }
 }
 
 @end

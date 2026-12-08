@@ -371,8 +371,9 @@ NSString *const SDM_CAMERA_CONSENT_PROMPT_SUPPRESS_KEY = @"Microsoft.Broker.Feat
         self.usedCustomHeaderProviderReloadForOwnerHeader = NO;
 
         NSString *pendingOwnerAppId = [self consumePendingInitialAuthorizeOwnerAppId];
-        MSIDInteractiveRequestParameters *interactiveParams = [self.context isKindOfClass:MSIDInteractiveRequestParameters.class]
-            ? (MSIDInteractiveRequestParameters *)self.context
+        NSObject *contextObject = (NSObject *)self.context;
+        MSIDInteractiveRequestParameters *interactiveParams = [contextObject isKindOfClass:[MSIDInteractiveRequestParameters class]]
+            ? (MSIDInteractiveRequestParameters *)contextObject
             : nil;
 
         if (![NSString msidIsStringNilOrBlank:pendingOwnerAppId]

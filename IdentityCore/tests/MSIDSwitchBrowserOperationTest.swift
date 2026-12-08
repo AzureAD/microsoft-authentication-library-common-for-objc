@@ -92,7 +92,7 @@ final class MSIDSwitchBrowserOperationTest: XCTestCase
 
     override func tearDownWithError() throws 
     {
-        // Put teardown code here. This method is called after the invocation of each test method in the class.
+        MSIDFlightManager.sharedInstance().flightProvider = nil
     }
 
     func testInit_withValidResponse_shouldInit() throws
@@ -227,5 +227,133 @@ final class MSIDSwitchBrowserOperationTest: XCTestCase
         XCTAssertEqual(1, certAuthManagerMock.resetStateInvokedCount)
         XCTAssertEqual(URL(string: "some_uri?state=c3RhdGU&code=some_code"), certAuthManagerMock.startURLProvidedParam)
         XCTAssertEqual(1, webRequestConfigurationMock.responseWithResultURLInvokedCount)
+    }
+
+    // MARK: - Nested Intune DUNA Operation (Broker & Non-Broker)
+
+    func testInvoke_whenNestedIntuneSwitchBrowserForBrokerAndNonBroker_shouldTrackNestedStatePreserveActionUriQueryAndClearOnNonResume() async throws
+    {
+        let flightsOff = MSIDFlightManagerMockProvider()
+        flightsOff.boolForKeyContainer = [
+            MSID_FLIGHT_SUPPORT_DUNA_CBA: false,
+            MSID_FLIGHT_SUPPORT_STATE_DUNA_CBA: false
+        ]
+        MSIDFlightManager.sharedInstance().flightProvider = flightsOff
+
+        let redirectUris = [
+            ("msauth://broker_bundle_id", "msauth://broker_bundle_id//switch_browser", "msauth://broker_bundle_id//switch_browser_resume"),
+            ("msauth.com.microsoft.msaltestapp://auth", "msauth.com.microsoft.msaltestapp://auth/switch_browser", "msauth.com.microsoft.msaltestapp://auth/switch_browser_resume")
+        ]
+
+        for (redirectUri, switchPrefix, resumePrefix) in redirectUris
+        {
+            let params = MSIDInteractiveTokenRequestParameters()
+            params.redirectUri = redirectUri
+            let onboardingState = params.ensureMobileOnboardingState()
+            XCTAssertTrue(onboardingState.tryConsumeInitialAuthorizeOwnerHeaderSlot(withDecision: true))
+            XCTAssertTrue(onboardingState.armNestedIntuneDunaIfEligible())
+
+            let switchURL = URL(string: "\(switchPrefix)?action_uri=https%3A%2F%2Flogin.microsoftonline.com%2Fcommon%2Ffederation%2Foauth2%3Fexisting%3D1&code=duna_code&state=intune-nested-state")!
+            let switchResponse = try MSIDSwitchBrowserResponse(url: switchURL,
+                                                               redirectUri: redirectUri,
+                                                               requestState: "outer-state",
+                                                               context: params)
+            let operation = try MSIDSwitchBrowserOperation(response: switchResponse)
+
+            // 1. Resume response returned from Safari -> activeNestedSwitchBrowserState stays set for ResumeOperation.
+            let certAuthMock = MSIDCertAuthManagerMock()
+            let resumeCallbackURL = URL(string: "\(resumePrefix)?action_uri=https%3A%2F%2Flogin.microsoftonline.com%2Fcommon%2Freprocess&code=resume_code&state=intune-nested-state")!
+            certAuthMock.startWithUrlCallbackURLToReturn = resumeCallbackURL
+            operation.certAuthManager = certAuthMock
+
+            let config = MSIDAuthorizeWebRequestConfiguration(start: URL(string: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize")!,
+                                                              endRedirectUri: redirectUri,
+                                                              pkce: nil,
+                                                              state: "outer-state",
+                                                              ignoreInvalidState: false,
+                                                              ssoContext: nil)!
+            let oauthFactory = MSIDAADOauth2Factory()
+
+            let resumeExp = expectation(description: "nested switch_browser -> resume")
+            operation.invoke(with: params,
+                             webRequestConfiguration: config,
+                             oauthFactory: oauthFactory,
+                             decidePolicyForBrowserActionBlock: nil)
+            { response, error in
+                XCTAssertNil(error)
+                let resumeResponse = response as? MSIDSwitchBrowserResumeResponse
+                XCTAssertNotNil(resumeResponse)
+                XCTAssertTrue(resumeResponse?.isNestedIntuneSwitchBrowser ?? false)
+                XCTAssertTrue(resumeResponse?.parent === switchResponse)
+                resumeExp.fulfill()
+            } authorizationCodeCompletionBlock: { _, _, _ in
+                XCTFail("authorizationCodeCompletionBlock should not be called")
+            }
+
+            await fulfillment(of: [resumeExp], timeout: 1)
+
+            let startQuery = (certAuthMock.startURLProvidedParam as NSURL?)?.msidQueryParameters() as? [String: String]
+            XCTAssertEqual(startQuery?["existing"], "1")
+            XCTAssertEqual(startQuery?["code"], "duna_code")
+            XCTAssertEqual(startQuery?["redirect_uri"], redirectUri)
+            XCTAssertEqual(startQuery?["state"], "intune-nested-state")
+            XCTAssertEqual(onboardingState.activeNestedSwitchBrowserState, "intune-nested-state")
+
+            // 2. Non-resume response returned from Safari -> activeNestedSwitchBrowserState is cleared immediately.
+            onboardingState.clearActiveNestedSwitchBrowserState()
+            let terminalConfigMock = MSIDAuthorizeWebRequestConfigurationMock()
+            let terminalExp = expectation(description: "nested switch_browser -> non-resume clears state")
+            operation.invoke(with: params,
+                             webRequestConfiguration: terminalConfigMock,
+                             oauthFactory: oauthFactory,
+                             decidePolicyForBrowserActionBlock: nil)
+            { response, error in
+                XCTAssertNil(error)
+                XCTAssertNotNil(response)
+                terminalExp.fulfill()
+            } authorizationCodeCompletionBlock: { _, _, _ in
+                XCTFail("authorizationCodeCompletionBlock should not be called")
+            }
+
+            await fulfillment(of: [terminalExp], timeout: 1)
+            XCTAssertNil(onboardingState.activeNestedSwitchBrowserState)
+        }
+    }
+
+    func testInvoke_whenNestedSwitchBrowserDisarmedBeforeInvoke_shouldFailWithoutStartingSystemBrowser() async throws
+    {
+        let params = MSIDInteractiveTokenRequestParameters()
+        let onboardingState = params.ensureMobileOnboardingState()
+        XCTAssertTrue(onboardingState.tryConsumeInitialAuthorizeOwnerHeaderSlot(withDecision: true))
+        XCTAssertTrue(onboardingState.armNestedIntuneDunaIfEligible())
+
+        let switchURL = URL(string: "msauth://broker_bundle_id//switch_browser?action_uri=https%3A%2F%2Flogin.microsoftonline.com%2Fcommon%2Foauth2&code=duna_code&state=intune-nested-state")!
+        let switchResponse = try MSIDSwitchBrowserResponse(url: switchURL,
+                                                           redirectUri: "msauth://broker_bundle_id",
+                                                           requestState: "outer-state",
+                                                           context: params)
+        let operation = try MSIDSwitchBrowserOperation(response: switchResponse)
+        let certAuthMock = MSIDCertAuthManagerMock()
+        operation.certAuthManager = certAuthMock
+
+        // Disarm before invoke -> beginNestedSwitchBrowserWithState must fail closed without launching Safari.
+        onboardingState.clearNestedIntuneDuna()
+        let failExp = expectation(description: "disarmed nested invoke fails")
+        operation.invoke(with: params,
+                         webRequestConfiguration: MSIDAuthorizeWebRequestConfiguration(),
+                         oauthFactory: MSIDAADOauth2Factory(),
+                         decidePolicyForBrowserActionBlock: nil)
+        { response, error in
+            XCTAssertNil(response)
+            let nsError = error as NSError?
+            XCTAssertEqual(nsError?.code, MSIDErrorCode.serverInvalidState.rawValue)
+            XCTAssertEqual(nsError?.userInfo[MSIDOAuthSubErrorKey] as? String, MSID_SWITCH_BROWSER_SUB_ERROR_STATE_MISSING)
+            failExp.fulfill()
+        } authorizationCodeCompletionBlock: { _, _, _ in
+            XCTFail("authorizationCodeCompletionBlock should not be called")
+        }
+
+        await fulfillment(of: [failExp], timeout: 1)
+        XCTAssertEqual(certAuthMock.startWithUrlInvokedCount, 0)
     }
 }

@@ -37,7 +37,7 @@ final class MSIDSwitchBrowserResumeResponseTest: XCTestCase
 
     override func tearDownWithError() throws 
     {
-        // Put teardown code here. This method is called after the invocation of each test method in the class.
+        MSIDFlightManager.sharedInstance().flightProvider = nil
     }
 
     func testInit_whenValidMsalUrl_shouldCreateObject() throws
@@ -117,5 +117,99 @@ final class MSIDSwitchBrowserResumeResponseTest: XCTestCase
         let response = try? MSIDSwitchBrowserResumeResponse(url: url, redirectUri: "msauth://broker_bundle_id", requestState: "state", context: nil)
         
         XCTAssertNil(response)
+    }
+
+    // MARK: - Nested Intune DUNA Resume Validation (Broker & Non-Broker)
+
+    func testInit_whenNestedActiveStateMatchesForBrokerAndNonBroker_shouldCreateNestedResumeResponse() throws
+    {
+        let flightsOff = MSIDFlightManagerMockProvider()
+        flightsOff.boolForKeyContainer = [
+            MSID_FLIGHT_SUPPORT_DUNA_CBA: false,
+            MSID_FLIGHT_SUPPORT_STATE_DUNA_CBA: false
+        ]
+        MSIDFlightManager.sharedInstance().flightProvider = flightsOff
+
+        let redirectCases: [(redirectUri: String, urlString: String)] = [
+            (
+                "msauth://broker_bundle_id",
+                "msauth://broker_bundle_id//switch_browser_resume?action_uri=https%3A%2F%2Flogin.microsoftonline.com%2Fcommon%2Freprocess&code=resume_code&state=intune.opaque:state_123"
+            ),
+            (
+                "msauth.com.microsoft.msaltestapp://auth",
+                "msauth.com.microsoft.msaltestapp://auth/switch_browser_resume?action_uri=https%3A%2F%2Flogin.microsoftonline.com%2Fcommon%2Freprocess&code=resume_code&state=intune.opaque:state_123"
+            )
+        ]
+
+        for testCase in redirectCases
+        {
+            let params = MSIDInteractiveTokenRequestParameters()
+            let onboardingState = params.ensureMobileOnboardingState()
+            XCTAssertTrue(onboardingState.tryConsumeInitialAuthorizeOwnerHeaderSlot(withDecision: true))
+            XCTAssertTrue(onboardingState.armNestedIntuneDunaIfEligible())
+            XCTAssertTrue(onboardingState.beginNestedSwitchBrowser(withState: "intune.opaque:state_123"))
+
+            let response = try MSIDSwitchBrowserResumeResponse(url: URL(string: testCase.urlString)!,
+                                                               redirectUri: testCase.redirectUri,
+                                                               requestState: "outer-msal-state",
+                                                               context: params)
+            XCTAssertTrue(response.isNestedIntuneSwitchBrowser)
+            XCTAssertTrue(response.useV2WebResponseHandling())
+            XCTAssertEqual(response.state, "intune.opaque:state_123")
+            XCTAssertEqual(response.switchBrowserSessionToken, "resume_code")
+        }
+    }
+
+    func testInit_whenNestedStateMissingMismatchedOrUnsolicited_shouldRejectWithExpectedSubError()
+    {
+        let flightsOff = MSIDFlightManagerMockProvider()
+        flightsOff.boolForKeyContainer = [
+            MSID_FLIGHT_SUPPORT_DUNA_CBA: false,
+            MSID_FLIGHT_SUPPORT_STATE_DUNA_CBA: false
+        ]
+        MSIDFlightManager.sharedInstance().flightProvider = flightsOff
+
+        let params = MSIDInteractiveTokenRequestParameters()
+        let onboardingState = params.ensureMobileOnboardingState()
+        XCTAssertTrue(onboardingState.tryConsumeInitialAuthorizeOwnerHeaderSlot(withDecision: true))
+        XCTAssertTrue(onboardingState.armNestedIntuneDunaIfEligible())
+        XCTAssertTrue(onboardingState.beginNestedSwitchBrowser(withState: "expected-nested-state"))
+
+        // 1. Missing state on nested resume
+        let missingStateURL = URL(string: "msauth://broker_bundle_id//switch_browser_resume?action_uri=https%3A%2F%2Flogin.microsoftonline.com%2Fcommon%2Freprocess&code=resume_code")!
+        XCTAssertThrowsError(try MSIDSwitchBrowserResumeResponse(url: missingStateURL,
+                                                                 redirectUri: "msauth://broker_bundle_id",
+                                                                 requestState: "outer-state",
+                                                                 context: params)) { error in
+            XCTAssertEqual((error as NSError).userInfo[MSIDOAuthSubErrorKey] as? String, MSID_SWITCH_BROWSER_SUB_ERROR_STATE_MISSING)
+        }
+
+        // 2. Mismatched state on nested resume
+        let wrongStateURL = URL(string: "msauth://broker_bundle_id//switch_browser_resume?action_uri=https%3A%2F%2Flogin.microsoftonline.com%2Fcommon%2Freprocess&code=resume_code&state=wrong-nested-state")!
+        XCTAssertThrowsError(try MSIDSwitchBrowserResumeResponse(url: wrongStateURL,
+                                                                 redirectUri: "msauth://broker_bundle_id",
+                                                                 requestState: "outer-state",
+                                                                 context: params)) { error in
+            XCTAssertEqual((error as NSError).userInfo[MSIDOAuthSubErrorKey] as? String, MSID_SWITCH_BROWSER_SUB_ERROR_STATE_MISMATCH)
+        }
+
+        // 3. Unsolicited / replayed resume after activeNestedSwitchBrowserState was cleared must still validate state!
+        onboardingState.clearActiveNestedSwitchBrowserState()
+        XCTAssertThrowsError(try MSIDSwitchBrowserResumeResponse(url: wrongStateURL,
+                                                                 redirectUri: "msauth://broker_bundle_id",
+                                                                 requestState: "outer-state",
+                                                                 context: params)) { error in
+            XCTAssertEqual((error as NSError).userInfo[MSIDOAuthSubErrorKey] as? String, MSID_SWITCH_BROWSER_SUB_ERROR_STATE_MISMATCH)
+        }
+
+        // 4. Untrusted action_uri on nested resume
+        XCTAssertTrue(onboardingState.beginNestedSwitchBrowser(withState: "expected-nested-state"))
+        let badActionURL = URL(string: "msauth.com.microsoft.msaltestapp://auth/switch_browser_resume?action_uri=https%3A%2F%2Fevil.contoso.com%2Freprocess&code=resume_code&state=expected-nested-state")!
+        XCTAssertThrowsError(try MSIDSwitchBrowserResumeResponse(url: badActionURL,
+                                                                 redirectUri: "msauth.com.microsoft.msaltestapp://auth",
+                                                                 requestState: "outer-state",
+                                                                 context: params)) { error in
+            XCTAssertEqual((error as NSError).userInfo[MSIDOAuthSubErrorKey] as? String, MSID_SWITCH_BROWSER_SUB_ERROR_INVALID_ACTION_URI)
+        }
     }
 }

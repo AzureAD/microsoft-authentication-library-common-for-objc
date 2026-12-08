@@ -82,7 +82,7 @@
      webviewResponseCompletionBlock:(nonnull MSIDWebviewAuthCompletionHandler)webviewResponseCompletionBlock
    authorizationCodeCompletionBlock:(nonnull MSIDInteractiveAuthorizationCodeCompletionBlock)authorizationCodeCompletionBlock
 {
-    BOOL requireAbsoluteAADHTTPS = self.switchBrowserResponse.isNestedIntuneSwitchBrowser || (self.switchBrowserResponse.context != nil);
+    BOOL requireAbsoluteAADHTTPS = self.switchBrowserResponse.isNestedIntuneSwitchBrowser || self.switchBrowserResponse.requiresAbsoluteAADHTTPSActionURI;
     if (![MSIDSwitchBrowserResponse isValidSwitchBrowserActionURI:self.switchBrowserResponse.actionUri
                                           requireAbsoluteAADHTTPS:requireAbsoluteAADHTTPS])
     {

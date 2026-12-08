@@ -121,7 +121,7 @@
     __typeof__(self) __weak weakSelf = self;
     MSIDInteractiveAuthorizationCodeCompletionBlock wrappedCompletionBlock = ^(MSIDAuthorizationCodeResult *result,
                                                                                NSError *error,
-                                                                               MSIDWebWPJResponse *msidResponse)
+                                                                               MSIDWebviewResponse *msidResponse)
     {
         __typeof__(self) strongSelf = weakSelf;
         if (!strongSelf)

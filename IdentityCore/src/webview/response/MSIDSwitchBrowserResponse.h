@@ -53,6 +53,7 @@ typedef NS_OPTIONS(NSInteger, MSIDSwitchBrowserModes) {
 @property (nonatomic, readonly) BOOL useEphemeralWebBrowserSession;
 @property (nonatomic, readonly) NSString *state;
 @property (nonatomic, readonly) BOOL isNestedIntuneSwitchBrowser;
+@property (nonatomic, readonly) BOOL requiresAbsoluteAADHTTPSActionURI;
 
 - (instancetype )init NS_UNAVAILABLE;
 + (instancetype)new NS_UNAVAILABLE;

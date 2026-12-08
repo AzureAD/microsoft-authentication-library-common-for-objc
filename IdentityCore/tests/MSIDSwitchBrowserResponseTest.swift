@@ -38,7 +38,7 @@ final class MSIDSwitchBrowserResponseTest: XCTestCase
 
     override func tearDownWithError() throws 
     {
-        // Put teardown code here. This method is called after the invocation of each test method in the class.
+        MSIDFlightManager.sharedInstance().flightProvider = nil
     }
 
     func testInit_whenValidMsalUrl_shouldCreateObject() throws
@@ -221,5 +221,122 @@ final class MSIDSwitchBrowserResponseTest: XCTestCase
     {
         // base64url("state") == "state"
         XCTAssertNoThrow(try MSIDSwitchBrowserResponse.validateStateParameter("c3RhdGU", expectedState: "state"))
+    }
+
+    // MARK: - Nested Intune DUNA & Strict Action URI Validation (Broker & Non-Broker)
+
+    func testInit_whenNestedIntuneDunaArmedForBrokerAndNonBroker_shouldAcceptOpaqueStateWithoutGlobalFlights() throws
+    {
+        let flightsOff = MSIDFlightManagerMockProvider()
+        flightsOff.boolForKeyContainer = [
+            MSID_FLIGHT_SUPPORT_DUNA_CBA: false,
+            MSID_FLIGHT_SUPPORT_STATE_DUNA_CBA: false
+        ]
+        MSIDFlightManager.sharedInstance().flightProvider = flightsOff
+
+        let redirectCases: [(redirectUri: String, urlString: String)] = [
+            (
+                "msauth://broker_bundle_id",
+                "msauth://broker_bundle_id//switch_browser?action_uri=https%3A%2F%2Flogin.microsoftonline.com%2Fcommon%2Ffederation%2Foauth2&code=duna_code&state=intune.opaque:state_123"
+            ),
+            (
+                "msauth.com.microsoft.msaltestapp://auth",
+                "msauth.com.microsoft.msaltestapp://auth/switch_browser?action_uri=https%3A%2F%2Flogin.microsoftonline.com%2Fcommon%2Ffederation%2Foauth2&code=duna_code&state=intune.opaque:state_123"
+            )
+        ]
+
+        for testCase in redirectCases
+        {
+            let params = MSIDInteractiveTokenRequestParameters()
+            let onboardingState = params.ensureMobileOnboardingState()
+            XCTAssertTrue(onboardingState.tryConsumeInitialAuthorizeOwnerHeaderSlot(withDecision: true))
+            XCTAssertTrue(onboardingState.armNestedIntuneDunaIfEligible())
+
+            let response = try MSIDSwitchBrowserResponse(url: URL(string: testCase.urlString)!,
+                                                         redirectUri: testCase.redirectUri,
+                                                         requestState: "outer-msal-state",
+                                                         context: params)
+            XCTAssertTrue(response.isNestedIntuneSwitchBrowser)
+            XCTAssertTrue(response.requiresAbsoluteAADHTTPSActionURI)
+            XCTAssertTrue(response.useV2WebResponseHandling())
+            XCTAssertEqual(response.state, "intune.opaque:state_123")
+            XCTAssertEqual(response.actionUri, "https://login.microsoftonline.com/common/federation/oauth2")
+        }
+    }
+
+    func testInit_whenNestedIntuneDunaArmedAndStateMatchesOuterRequestState_shouldTreatAsOuterFlowAndClearStaleNestedState() throws
+    {
+        let params = MSIDInteractiveTokenRequestParameters()
+        let onboardingState = params.ensureMobileOnboardingState()
+        XCTAssertTrue(onboardingState.tryConsumeInitialAuthorizeOwnerHeaderSlot(withDecision: true))
+        XCTAssertTrue(onboardingState.armNestedIntuneDunaIfEligible())
+        XCTAssertTrue(onboardingState.beginNestedSwitchBrowser(withState: "stale-nested-state"))
+
+        let url = URL(string: "msauth://broker_bundle_id//switch_browser?action_uri=https%3A%2F%2Flogin.microsoftonline.com%2Fcommon%2Foauth2&code=some_code&state=c3RhdGU")!
+        let response = try MSIDSwitchBrowserResponse(url: url,
+                                                     redirectUri: "msauth://broker_bundle_id",
+                                                     requestState: "state",
+                                                     context: params)
+        XCTAssertFalse(response.isNestedIntuneSwitchBrowser)
+        XCTAssertNil(onboardingState.activeNestedSwitchBrowserState)
+    }
+
+    func testInit_whenNestedIntuneDunaArmedAndStateMissing_shouldThrowStateMissingSubError()
+    {
+        let params = MSIDInteractiveTokenRequestParameters()
+        let onboardingState = params.ensureMobileOnboardingState()
+        XCTAssertTrue(onboardingState.tryConsumeInitialAuthorizeOwnerHeaderSlot(withDecision: true))
+        XCTAssertTrue(onboardingState.armNestedIntuneDunaIfEligible())
+
+        let url = URL(string: "msauth.com.microsoft.msaltestapp://auth/switch_browser?action_uri=https%3A%2F%2Flogin.microsoftonline.com%2Fcommon%2Foauth2&code=some_code")!
+        XCTAssertThrowsError(try MSIDSwitchBrowserResponse(url: url,
+                                                           redirectUri: "msauth.com.microsoft.msaltestapp://auth",
+                                                           requestState: "outer-state",
+                                                           context: params)) { error in
+            let nsError = error as NSError
+            XCTAssertEqual(nsError.code, MSIDErrorCode.serverInvalidState.rawValue)
+            XCTAssertEqual(nsError.userInfo[MSIDOAuthSubErrorKey] as? String, MSID_SWITCH_BROWSER_SUB_ERROR_STATE_MISSING)
+        }
+    }
+
+    func testActionUriValidation_whenStrictAADHTTPSRequiredOrLegacy_shouldRejectUntrustedAndMalformedActionURIs()
+    {
+        XCTAssertTrue(MSIDSwitchBrowserResponse.isValidSwitchBrowserActionURI("https://login.microsoftonline.com/common/oauth2?p=1",
+                                                                              requireAbsoluteAADHTTPS: true))
+        XCTAssertTrue(MSIDSwitchBrowserResponse.isValidSwitchBrowserActionURI("https://login.microsoftonline.us:443/common/oauth2",
+                                                                              requireAbsoluteAADHTTPS: true))
+        XCTAssertTrue(MSIDSwitchBrowserResponse.isValidSwitchBrowserActionURI("some_relative_path",
+                                                                              requireAbsoluteAADHTTPS: false))
+
+        let invalidStrictURIs = [
+            "some_relative_path",
+            "http://login.microsoftonline.com/common/oauth2",
+            "https://evil.contoso.com/common/oauth2",
+            "https://login.microsoftonline.com:8443/common/oauth2",
+            "https://user:pass@login.microsoftonline.com/common/oauth2",
+            "https://login.microsoftonline.com/common/oauth2#fragment",
+            "//login.microsoftonline.com/common/oauth2",
+            "javascript:alert(1)"
+        ]
+
+        for badURI in invalidStrictURIs
+        {
+            XCTAssertFalse(MSIDSwitchBrowserResponse.isValidSwitchBrowserActionURI(badURI, requireAbsoluteAADHTTPS: true),
+                           "Expected strict AAD HTTPS check to reject \(badURI)")
+        }
+
+        XCTAssertFalse(MSIDSwitchBrowserResponse.isValidSwitchBrowserActionURI("javascript:alert(1)", requireAbsoluteAADHTTPS: false))
+        XCTAssertFalse(MSIDSwitchBrowserResponse.isValidSwitchBrowserActionURI("//evil.contoso.com/path", requireAbsoluteAADHTTPS: false))
+
+        let params = MSIDInteractiveTokenRequestParameters()
+        let untrustedURL = URL(string: "msauth://broker_bundle_id//switch_browser?action_uri=https%3A%2F%2Fevil.contoso.com%2Foauth2&code=some_code&state=c3RhdGU")!
+        XCTAssertThrowsError(try MSIDSwitchBrowserResponse(url: untrustedURL,
+                                                           redirectUri: "msauth://broker_bundle_id",
+                                                           requestState: "state",
+                                                           context: params)) { error in
+            let nsError = error as NSError
+            XCTAssertEqual(nsError.code, MSIDErrorCode.serverInvalidResponse.rawValue)
+            XCTAssertEqual(nsError.userInfo[MSIDOAuthSubErrorKey] as? String, MSID_SWITCH_BROWSER_SUB_ERROR_INVALID_ACTION_URI)
+        }
     }
 }

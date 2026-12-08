@@ -46,6 +46,7 @@
 #import "MSIDTestSwizzle.h"
 #import "MSIDFlightManager.h"
 #import "MSIDFlightManagerMockProvider.h"
+#import "MSIDMobileOnboardingState.h"
 
 @interface MSIDWebviewNavigationDecisionResolverTests : XCTestCase
 
@@ -1552,6 +1553,147 @@
     NSArray<NSString *> *steps = [builder msidStampedStepIds];
     XCTAssertTrue([steps containsObject:MSIDOnboardingBlobStepSSOExtensionUnavailable]);
     XCTAssertTrue([steps containsObject:MSIDOnboardingBlobStepMdmEnrollmentCompletionRetryStarted]);
+}
+
+#pragma mark - Nested Intune DUNA Forwarding, Stripping & Arming (Broker & Non-Broker)
+
+- (MSIDOAuth2EmbeddedWebviewController *)createOnboardingDunaControllerWithStartURLString:(NSString *)startURLString
+                                                               isNewMobileOnboardingFlow:(BOOL)isNewMobileOnboardingFlow
+                                                                     ewvOwnerEnabledSlot:(BOOL)ewvOwnerEnabledSlot
+{
+    MSIDInteractiveRequestParameters *context = [MSIDInteractiveRequestParameters new];
+    context.isNewMobileOnboardingFlow = isNewMobileOnboardingFlow;
+    [[context ensureMobileOnboardingState] tryConsumeInitialAuthorizeOwnerHeaderSlotWithDecision:ewvOwnerEnabledSlot];
+
+    NSURL *startURL = [NSURL URLWithString:startURLString];
+    MSIDOAuth2EmbeddedWebviewController *controller = [[MSIDOAuth2EmbeddedWebviewController alloc]
+                                                       initWithStartURL:startURL
+                                                                 endURL:[NSURL URLWithString:@"msauth://com.microsoft.azureauthenticator"]
+                                                                webview:nil
+                                                          customHeaders:nil
+                                                         platfromParams:nil
+                                                                context:context];
+    controller.initialAuthorizeURL = startURL;
+    return controller;
+}
+
+- (void)testResolveEnrollAndCompliance_whenBrokerMobileOnboardingEligible_shouldForwardWebAuthnAndSwitchBrowserStripOwnerHeaderAndArmDuna
+{
+    NSString *initialURL = @"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=app1&webauthn=1&switch_browser=1";
+    NSArray<NSString *> *redirects = @[
+        @"msauth://enroll?intuneRedirectUrl=https%3A%2F%2Fportal.manage.microsoft.com%2Fenrollment%3Ffoo%3Dbar",
+        @"msauth://compliance?intuneRedirectUrl=https%3A%2F%2Fportal.manage.microsoft.com%2Fcompliance%3Ffoo%3Dbar"
+    ];
+
+    for (NSString *redirectString in redirects)
+    {
+        MSIDOAuth2EmbeddedWebviewController *controller = [self createOnboardingDunaControllerWithStartURLString:initialURL
+                                                                                      isNewMobileOnboardingFlow:YES
+                                                                                            ewvOwnerEnabledSlot:YES];
+        MSIDInteractiveRequestParameters *params = (MSIDInteractiveRequestParameters *)controller.context;
+        XCTAssertFalse(params.mobileOnboardingState.isNestedIntuneDunaArmed);
+
+        NSDictionary<NSString *, NSString *> *headers = @{
+            MSID_REFRESH_TOKEN_CREDENTIAL: @"prt-cred",
+            @"Sec-MS-AppId": @"smuggled-owner-id"
+        };
+        MSIDWebviewNavigationDecision *decision = [self.resolver resolveDecisionForURL:[NSURL URLWithString:redirectString]
+                                                             embeddedWebviewController:controller
+                                                                     additionalHeaders:headers];
+
+        XCTAssertEqual(decision.type, MSIDWebviewNavigationDecisionLoadRequest);
+        XCTAssertTrue(params.mobileOnboardingState.isNestedIntuneDunaArmed);
+        if ([redirectString hasPrefix:@"msauth://enroll"])
+        {
+            XCTAssertEqualObjects([decision.request valueForHTTPHeaderField:MSID_REFRESH_TOKEN_CREDENTIAL], @"prt-cred");
+        }
+        else
+        {
+            XCTAssertNil([decision.request valueForHTTPHeaderField:MSID_REFRESH_TOKEN_CREDENTIAL]);
+        }
+        XCTAssertNil([decision.request valueForHTTPHeaderField:MSID_EWV_OWNER_APP_ID_HEADER_NAME]);
+
+        NSDictionary *query = [decision.request.URL msidQueryParameters];
+        XCTAssertEqualObjects(query[@"foo"], @"bar");
+        XCTAssertEqualObjects(query[MSID_IN_APP_KEY], @"true");
+        XCTAssertEqualObjects(query[MSID_WEBAUTHN_QUERY_PARAM_KEY], @"1");
+        XCTAssertEqualObjects(query[MSID_BROWSER_RESPONSE_SWITCH_BROWSER], @"1");
+        XCTAssertEqual([self queryItemsNamed:MSID_WEBAUTHN_QUERY_PARAM_KEY inURL:decision.request.URL].count, 1U);
+        XCTAssertEqual([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:decision.request.URL].count, 1U);
+    }
+}
+
+- (void)testResolveEnrollAndCompliance_whenSmuggledParamsAndIneligibleSessionOrUntrustedHost_shouldStripParamsAndDisarmDuna
+{
+    NSString *smuggledEnroll = @"msauth://enroll?webauthn=1&SWITCH_BROWSER=1&intuneRedirectUrl=https%3A%2F%2Fportal.manage.microsoft.com%2Fenrollment%3FWebAuthn%3D1%26switch_browser%3D1%26keep%3Dyes";
+
+    // 1. Initial /authorize lacked switch_browser=1 -> strip smuggled switch_browser and keep disarmed.
+    MSIDOAuth2EmbeddedWebviewController *noSwitchController = [self createOnboardingDunaControllerWithStartURLString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?webauthn=1"
+                                                                                          isNewMobileOnboardingFlow:YES
+                                                                                                ewvOwnerEnabledSlot:YES];
+    MSIDWebviewNavigationDecision *noSwitchDecision = [self.resolver resolveDecisionForURL:[NSURL URLWithString:smuggledEnroll]
+                                                                 embeddedWebviewController:noSwitchController
+                                                                         additionalHeaders:nil];
+    XCTAssertEqual(noSwitchDecision.type, MSIDWebviewNavigationDecisionLoadRequest);
+    XCTAssertEqualObjects([noSwitchDecision.request.URL msidQueryParameters][@"keep"], @"yes");
+    XCTAssertEqual([self queryItemsNamed:MSID_WEBAUTHN_QUERY_PARAM_KEY inURL:noSwitchDecision.request.URL].count, 1U);
+    XCTAssertEqual([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:noSwitchDecision.request.URL].count, 0U);
+    XCTAssertFalse(((MSIDInteractiveRequestParameters *)noSwitchController.context).mobileOnboardingState.isNestedIntuneDunaArmed);
+
+    // 2. EwvOwner disabled on initial /authorize -> strip smuggled switch_browser and keep disarmed.
+    MSIDOAuth2EmbeddedWebviewController *ownerOffController = [self createOnboardingDunaControllerWithStartURLString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?webauthn=1&switch_browser=1"
+                                                                                          isNewMobileOnboardingFlow:YES
+                                                                                                ewvOwnerEnabledSlot:NO];
+    MSIDWebviewNavigationDecision *ownerOffDecision = [self.resolver resolveDecisionForURL:[NSURL URLWithString:smuggledEnroll]
+                                                                 embeddedWebviewController:ownerOffController
+                                                                         additionalHeaders:nil];
+    XCTAssertEqual([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:ownerOffDecision.request.URL].count, 0U);
+    XCTAssertFalse(((MSIDInteractiveRequestParameters *)ownerOffController.context).mobileOnboardingState.isNestedIntuneDunaArmed);
+
+    // 3. Non-Broker standalone compliance (isNewMobileOnboardingFlow = NO) -> strips both webauthn & switch_browser and disarms.
+    MSIDOAuth2EmbeddedWebviewController *nonBrokerController = [self createOnboardingDunaControllerWithStartURLString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?webauthn=1&switch_browser=1"
+                                                                                           isNewMobileOnboardingFlow:NO
+                                                                                                 ewvOwnerEnabledSlot:YES];
+    MSIDInteractiveRequestParameters *nonBrokerParams = (MSIDInteractiveRequestParameters *)nonBrokerController.context;
+    XCTAssertTrue([nonBrokerParams.mobileOnboardingState armNestedIntuneDunaIfEligible]);
+
+    NSString *smuggledCompliance = @"msauth://compliance?webauthn=1&switch_browser=1&intuneRedirectUrl=https%3A%2F%2Fportal.manage.microsoft.com%2Fcompliance%3Fwebauthn%3D1%26switch_browser%3D1";
+    MSIDWebviewNavigationDecision *nonBrokerDecision = [self.resolver resolveDecisionForURL:[NSURL URLWithString:smuggledCompliance]
+                                                                  embeddedWebviewController:nonBrokerController
+                                                                          additionalHeaders:nil];
+    XCTAssertEqual(nonBrokerDecision.type, MSIDWebviewNavigationDecisionLoadRequest);
+    XCTAssertEqual([self queryItemsNamed:MSID_WEBAUTHN_QUERY_PARAM_KEY inURL:nonBrokerDecision.request.URL].count, 0U);
+    XCTAssertEqual([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:nonBrokerDecision.request.URL].count, 0U);
+    XCTAssertFalse(nonBrokerParams.mobileOnboardingState.isNestedIntuneDunaArmed);
+
+    // 4. Untrusted Intune host -> strips DUNA params and disarms previously armed state.
+    MSIDOAuth2EmbeddedWebviewController *untrustedController = [self createOnboardingDunaControllerWithStartURLString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?webauthn=1&switch_browser=1"
+                                                                                           isNewMobileOnboardingFlow:YES
+                                                                                                 ewvOwnerEnabledSlot:YES];
+    MSIDInteractiveRequestParameters *untrustedParams = (MSIDInteractiveRequestParameters *)untrustedController.context;
+    XCTAssertTrue([untrustedParams.mobileOnboardingState armNestedIntuneDunaIfEligible]);
+
+    NSString *evilEnroll = @"msauth://enroll?intuneRedirectUrl=https%3A%2F%2Fevil.contoso.com%2Fenrollment%3Fwebauthn%3D1%26switch_browser%3D1";
+    MSIDWebviewNavigationDecision *evilDecision = [self.resolver resolveDecisionForURL:[NSURL URLWithString:evilEnroll]
+                                                             embeddedWebviewController:untrustedController
+                                                                     additionalHeaders:nil];
+    XCTAssertEqual(evilDecision.type, MSIDWebviewNavigationDecisionLoadRequest);
+    XCTAssertEqual([self queryItemsNamed:MSID_WEBAUTHN_QUERY_PARAM_KEY inURL:evilDecision.request.URL].count, 0U);
+    XCTAssertEqual([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:evilDecision.request.URL].count, 0U);
+    XCTAssertFalse(untrustedParams.mobileOnboardingState.isNestedIntuneDunaArmed);
+
+    // 5. External browser action override -> disarms nested DUNA even when Intune host is trusted.
+    XCTAssertTrue([untrustedParams.mobileOnboardingState armNestedIntuneDunaIfEligible]);
+    untrustedController.externalDecidePolicyForBrowserAction = ^NSURLRequest *(__unused MSIDOAuth2EmbeddedWebviewController *wv, __unused NSURL *url)
+    {
+        return [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://portal.manage.microsoft.com/custom"]];
+    };
+    MSIDWebviewNavigationDecision *overrideDecision = [self.resolver resolveDecisionForURL:[NSURL URLWithString:@"msauth://enroll?intuneRedirectUrl=https%3A%2F%2Fportal.manage.microsoft.com%2Fenrollment"]
+                                                                 embeddedWebviewController:untrustedController
+                                                                         additionalHeaders:nil];
+    XCTAssertEqual(overrideDecision.type, MSIDWebviewNavigationDecisionLoadRequest);
+    XCTAssertFalse(untrustedParams.mobileOnboardingState.isNestedIntuneDunaArmed);
+    XCTAssertEqualObjects(overrideDecision.request.URL.absoluteString, @"https://portal.manage.microsoft.com/custom");
 }
 
 @end

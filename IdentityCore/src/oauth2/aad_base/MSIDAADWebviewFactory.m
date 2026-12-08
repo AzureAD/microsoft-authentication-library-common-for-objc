@@ -85,6 +85,13 @@
         return nil;
     }
 
+    // Only stamp Sec-MS-AppId on the initial outer /authorize request when:
+    // 1. Authority is AAD (not B2C/ADFS/CIAM-non-AAD)
+    // 2. Request is not Nested App Auth (NAA)
+    // 3. We have a non-empty owning clientId
+    // 4. Start URL is strict HTTPS (no HTTP, custom port, or credentials)
+    // 5. Start URL host is a recognized AAD login host
+    // 6. The disable_ewv_owner_header kill-switch flight is off (global & tenant)
     BOOL isAADAuthority = [parameters.authority isKindOfClass:[MSIDAADAuthority class]];
     BOOL isEligible = isAADAuthority
         && ![parameters isNestedAuthProtocol]
@@ -323,11 +330,12 @@
                                                                                             error:nil];
     if (browserResponse) return browserResponse;
         
-    MSIDInteractiveRequestParameters *interactiveParams = [context isKindOfClass:MSIDInteractiveRequestParameters.class]
-        ? (MSIDInteractiveRequestParameters *)context
+    NSObject *contextObject = (NSObject *)context;
+    MSIDInteractiveRequestParameters *interactiveParams = [contextObject isKindOfClass:[MSIDInteractiveRequestParameters class]]
+        ? (MSIDInteractiveRequestParameters *)contextObject
         : nil;
-    MSIDRequestParameters *requestParams = [context isKindOfClass:MSIDRequestParameters.class]
-        ? (MSIDRequestParameters *)context
+    MSIDRequestParameters *requestParams = [contextObject isKindOfClass:[MSIDRequestParameters class]]
+        ? (MSIDRequestParameters *)contextObject
         : nil;
     BOOL isNestedIntuneDunaSupported = interactiveParams.mobileOnboardingState.isEwvOwnerProtocolEnabled
         && interactiveParams.mobileOnboardingState.isNestedIntuneDunaArmed;

@@ -1707,6 +1707,71 @@ static MSIDActivationOpenCapture *s_activationOpenCapture;
     XCTAssertTrue(webVC.complete);
 }
 
+#pragma mark - Subframe enroll & compliance blocking
+
+- (void)testDecidePolicyForNavigationAction_whenEnrollOrComplianceComesFromSubframe_shouldCancelWithoutInvokingOnboardingDelegate
+{
+    NSArray<NSString *> *specialURLs = @[
+        @"msauth://enroll?intuneRedirectUrl=https%3A%2F%2Fportal.manage.microsoft.com%2Fenrollment",
+        @"msauth://compliance?intuneRedirectUrl=https%3A%2F%2Fportal.manage.microsoft.com%2Fcompliance"
+    ];
+
+    for (NSString *urlString in specialURLs)
+    {
+        MSIDAADOAuthEmbeddedWebviewController *webVC = [[MSIDAADOAuthEmbeddedWebviewController alloc]
+                initWithStartURL:[NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize"]
+                          endURL:[NSURL URLWithString:@"msauth://com.microsoft.azureauthenticator"]
+                         webview:nil
+                   customHeaders:nil
+                  platfromParams:nil
+                         context:nil];
+        MSIDOnboardingNavigationDelegateSpy *delegateSpy = [MSIDOnboardingNavigationDelegateSpy new];
+        webVC.navigationDelegate = delegateSpy;
+
+        NSURLRequest *request = [NSURLRequest requestWithURL:[NSURL URLWithString:urlString]];
+
+        // Case 1: Subframe source targeting main frame -> must cancel without invoking delegate.
+        MSIDWKFrameInfoMock *subframeSource = [[MSIDWKFrameInfoMock alloc] initWithIsMainFrame:NO];
+        MSIDWKFrameInfoMock *mainTarget = [[MSIDWKFrameInfoMock alloc] initWithIsMainFrame:YES];
+        MSIDWKNavigationActionMock *iframeSourceAction = [[MSIDWKNavigationActionMock alloc] initWithRequest:request
+                                                                                              navigationType:WKNavigationTypeOther
+                                                                                                 sourceFrame:(WKFrameInfo *)subframeSource
+                                                                                                 targetFrame:(WKFrameInfo *)mainTarget];
+
+        __block BOOL sourceHandlerCalled = NO;
+        [webVC decidePolicyForNavigationAction:iframeSourceAction
+                                       webview:nil
+                               decisionHandler:^(WKNavigationActionPolicy decision)
+        {
+            sourceHandlerCalled = YES;
+            XCTAssertEqual(decision, WKNavigationActionPolicyCancel);
+        }];
+        XCTAssertTrue(sourceHandlerCalled);
+        XCTAssertEqual(delegateSpy.invocationCount, 0U);
+        XCTAssertFalse(webVC.complete);
+
+        // Case 2: Main frame source targeting subframe -> must cancel without invoking delegate.
+        MSIDWKFrameInfoMock *mainSource = [[MSIDWKFrameInfoMock alloc] initWithIsMainFrame:YES];
+        MSIDWKFrameInfoMock *subframeTarget = [[MSIDWKFrameInfoMock alloc] initWithIsMainFrame:NO];
+        MSIDWKNavigationActionMock *iframeTargetAction = [[MSIDWKNavigationActionMock alloc] initWithRequest:request
+                                                                                              navigationType:WKNavigationTypeOther
+                                                                                                 sourceFrame:(WKFrameInfo *)mainSource
+                                                                                                 targetFrame:(WKFrameInfo *)subframeTarget];
+
+        __block BOOL targetHandlerCalled = NO;
+        [webVC decidePolicyForNavigationAction:iframeTargetAction
+                                       webview:nil
+                               decisionHandler:^(WKNavigationActionPolicy decision)
+        {
+            targetHandlerCalled = YES;
+            XCTAssertEqual(decision, WKNavigationActionPolicyCancel);
+        }];
+        XCTAssertTrue(targetHandlerCalled);
+        XCTAssertEqual(delegateSpy.invocationCount, 0U);
+        XCTAssertFalse(webVC.complete);
+    }
+}
+
 @end
 
 #endif

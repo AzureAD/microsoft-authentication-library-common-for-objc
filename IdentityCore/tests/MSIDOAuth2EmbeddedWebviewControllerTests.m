@@ -41,6 +41,14 @@
 #import "MSIDOAuth2Constants.h"
 #import "MSIDAadAuthorityCache.h"
 #import "MSIDOnboardingBlobBuilder.h"
+#import "MSIDWebviewConstants.h"
+#import "MSIDMobileOnboardingState.h"
+#import "MSIDError.h"
+#import "MSIDInteractiveAuthorizationCodeRequest.h"
+#import "MSIDWebviewAuthorization.h"
+#import "MSIDAADOauth2Factory.h"
+#import "NSString+MSIDTestUtil.h"
+#import "MSIDBrokerConstants.h"
 
 #if !MSID_EXCLUDE_WEBKIT
 
@@ -80,14 +88,62 @@
 @interface MSIDCustomHeaderCapturingWebviewController : MSIDOAuth2EmbeddedWebviewController
 
 @property (nonatomic) NSURLRequest *capturedLoadRequest;
+@property (nonatomic) NSMutableArray<NSURLRequest *> *capturedRequests;
 
 @end
 
 @implementation MSIDCustomHeaderCapturingWebviewController
 
+- (BOOL)loadView:(__unused NSError * __autoreleasing *)error
+{
+    return YES;
+}
+
+- (void)presentView
+{
+}
+
+- (void)dismissWebview:(void (^)(void))completion
+{
+    if (completion)
+    {
+        completion();
+    }
+}
+
 - (void)loadRequest:(NSURLRequest *)request
 {
     self.capturedLoadRequest = request;
+    if (!self.capturedRequests)
+    {
+        self.capturedRequests = [NSMutableArray new];
+    }
+    if (request)
+    {
+        [self.capturedRequests addObject:request];
+    }
+}
+
+@end
+
+@interface MSIDInteractiveAuthorizationCodeRequest (Testing)
+- (void)getAuthCodeWithCompletionImpl:(MSIDInteractiveAuthorizationCodeCompletionBlock)completionBlock;
+- (void)showWebComponentWithCompletion:(MSIDWebviewAuthCompletionHandler)completionHandler;
+@end
+
+@interface MSIDTestInteractiveAuthorizationCodeRequest : MSIDInteractiveAuthorizationCodeRequest
+@property (nonatomic) MSIDWebviewResponse *stubbedResponse;
+@property (nonatomic) NSError *stubbedError;
+@end
+
+@implementation MSIDTestInteractiveAuthorizationCodeRequest
+
+- (void)showWebComponentWithCompletion:(MSIDWebviewAuthCompletionHandler)completionHandler
+{
+    if (completionHandler)
+    {
+        completionHandler(self.stubbedResponse, self.stubbedError);
+    }
 }
 
 @end
@@ -725,6 +781,305 @@
     XCTAssertFalse(provider.wasCalled);
     XCTAssertEqual(untrustedDecision, WKNavigationActionPolicyAllow);
     XCTAssertNil(webVC.capturedLoadRequest);
+}
+
+#pragma mark - Sec-MS-AppId Wire Gate, Cookie Purge & Session Cleanup (Broker & Non-Broker)
+
+- (void)testEwvOwnerWireGate_whenNonBrokerInitialAuthorize_shouldAllowHeaderOnceAndStripOnSubsequentOrMismatchedNavigation
+{
+    NSURL *startURL = [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=app1&response_type=code"];
+    MSIDInteractiveTokenRequestParameters *context = [MSIDInteractiveTokenRequestParameters new];
+    context.requestType = MSIDRequestBrokeredType;
+
+    MSIDCustomHeaderCapturingWebviewController *webVC = [[MSIDCustomHeaderCapturingWebviewController alloc]
+            initWithStartURL:startURL
+                      endURL:[NSURL URLWithString:@"msauth.com.contoso.app://auth"]
+                     webview:nil
+               customHeaders:@{@"Sec-MS-AppId": @"forged-app-id", @"X-Caller": @"1"}
+              platfromParams:nil
+                     context:context];
+    [webVC setPendingInitialAuthorizeOwnerAppId:@"legit-app-id"];
+
+    [webVC startWithCompletionHandler:^(__unused NSURL *callbackURL, __unused NSError *error) {}];
+
+    XCTAssertEqual(webVC.capturedRequests.count, 1U);
+    NSURLRequest *initialRequest = webVC.capturedLoadRequest;
+    XCTAssertEqualObjects([initialRequest valueForHTTPHeaderField:MSID_EWV_OWNER_APP_ID_HEADER_NAME], @"legit-app-id");
+    XCTAssertEqualObjects([initialRequest valueForHTTPHeaderField:@"X-Caller"], @"1");
+
+    // First main-frame navigation matching startURL is allowed with Sec-MS-AppId.
+    MSIDWKNavigationActionMock *firstAction = [[MSIDWKNavigationActionMock alloc] initWithRequest:initialRequest];
+    __block WKNavigationActionPolicy firstDecision = WKNavigationActionPolicyCancel;
+    [webVC decidePolicyForNavigationAction:firstAction webview:nil decisionHandler:^(WKNavigationActionPolicy decision)
+    {
+        firstDecision = decision;
+    }];
+    XCTAssertEqual(firstDecision, WKNavigationActionPolicyAllow);
+    XCTAssertEqual(webVC.capturedRequests.count, 1U);
+
+    // Any subsequent navigation still carrying Sec-MS-AppId must be cancelled and reloaded without Sec-MS-AppId.
+    webVC.capturedLoadRequest = nil;
+    NSMutableURLRequest *redirectWithOwnerHeader = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://login.microsoftonline.com/common/reprocess?ctx=abc"]];
+    [redirectWithOwnerHeader setValue:@"legit-app-id" forHTTPHeaderField:MSID_EWV_OWNER_APP_ID_HEADER_NAME];
+    [redirectWithOwnerHeader setValue:@"1" forHTTPHeaderField:@"X-Caller"];
+
+    MSIDWKNavigationActionMock *redirectAction = [[MSIDWKNavigationActionMock alloc] initWithRequest:redirectWithOwnerHeader];
+    __block WKNavigationActionPolicy redirectDecision = WKNavigationActionPolicyAllow;
+    [webVC decidePolicyForNavigationAction:redirectAction webview:nil decisionHandler:^(WKNavigationActionPolicy decision)
+    {
+        redirectDecision = decision;
+    }];
+    XCTAssertEqual(redirectDecision, WKNavigationActionPolicyCancel);
+    XCTAssertNotNil(webVC.capturedLoadRequest);
+    XCTAssertNil([webVC.capturedLoadRequest valueForHTTPHeaderField:MSID_EWV_OWNER_APP_ID_HEADER_NAME]);
+    XCTAssertEqualObjects([webVC.capturedLoadRequest valueForHTTPHeaderField:@"X-Caller"], @"1");
+}
+
+- (void)testEwvOwnerWireGate_whenBrokerCustomHeaderProviderAttachesPRTHeader_shouldPreserveOwnerHeaderOnSingleReloadOnly
+{
+    NSURL *startURL = [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=app1&response_type=code"];
+    MSIDInteractiveTokenRequestParameters *context = [MSIDInteractiveTokenRequestParameters new];
+    context.requestType = MSIDRequestLocalType;
+
+    MSIDCustomHeaderCapturingWebviewController *webVC = [[MSIDCustomHeaderCapturingWebviewController alloc]
+            initWithStartURL:startURL
+                      endURL:[NSURL URLWithString:@"msauth://com.microsoft.azureauthenticator"]
+                     webview:nil
+               customHeaders:nil
+              platfromParams:nil
+                     context:context];
+    [webVC setPendingInitialAuthorizeOwnerAppId:@"brokered-client-app-id"];
+
+    MSIDTestCustomHeaderProvider *provider = [MSIDTestCustomHeaderProvider new];
+    provider.headersToReturn = @{
+        MSID_REFRESH_TOKEN_CREDENTIAL: @"prt-header-jwt",
+        @"sec-ms-appid": @"smuggled-provider-app-id"
+    };
+    webVC.customHeaderProvider = provider;
+
+    [webVC startWithCompletionHandler:^(__unused NSURL *callbackURL, __unused NSError *error) {}];
+    NSURLRequest *initialRequest = webVC.capturedLoadRequest;
+    XCTAssertEqualObjects([initialRequest valueForHTTPHeaderField:MSID_EWV_OWNER_APP_ID_HEADER_NAME], @"brokered-client-app-id");
+
+    // 1. Initial navigation triggers Broker customHeaderProvider reload: PRT header is added,
+    // smuggled provider Sec-MS-AppId is ignored, and original Sec-MS-AppId is preserved once.
+    MSIDWKNavigationActionMock *firstAction = [[MSIDWKNavigationActionMock alloc] initWithRequest:initialRequest];
+    XCTestExpectation *reloadExp = [self expectationWithDescription:@"broker reload"];
+    __block WKNavigationActionPolicy reloadDecision = WKNavigationActionPolicyAllow;
+    [webVC decidePolicyForNavigationAction:firstAction webview:nil decisionHandler:^(WKNavigationActionPolicy decision)
+    {
+        reloadDecision = decision;
+        [reloadExp fulfill];
+    }];
+    [self waitForExpectationsWithTimeout:1.0 handler:nil];
+
+    XCTAssertEqual(reloadDecision, WKNavigationActionPolicyCancel);
+    NSURLRequest *prtReloadedRequest = webVC.capturedLoadRequest;
+    XCTAssertEqualObjects([prtReloadedRequest valueForHTTPHeaderField:MSID_REFRESH_TOKEN_CREDENTIAL], @"prt-header-jwt");
+    XCTAssertEqualObjects([prtReloadedRequest valueForHTTPHeaderField:MSID_EWV_OWNER_APP_ID_HEADER_NAME], @"brokered-client-app-id");
+
+    // 2. When WKWebView executes that reloaded request (provider returns nil now), wire gate allows it once.
+    provider.headersToReturn = nil;
+    webVC.capturedLoadRequest = nil;
+    MSIDWKNavigationActionMock *reloadedAction = [[MSIDWKNavigationActionMock alloc] initWithRequest:prtReloadedRequest];
+    XCTestExpectation *allowExp = [self expectationWithDescription:@"allow reloaded initial authorize"];
+    __block WKNavigationActionPolicy allowDecision = WKNavigationActionPolicyCancel;
+    [webVC decidePolicyForNavigationAction:reloadedAction webview:nil decisionHandler:^(WKNavigationActionPolicy decision)
+    {
+        allowDecision = decision;
+        [allowExp fulfill];
+    }];
+    [self waitForExpectationsWithTimeout:1.0 handler:nil];
+
+    XCTAssertEqual(allowDecision, WKNavigationActionPolicyAllow);
+    XCTAssertNil(webVC.capturedLoadRequest);
+
+    // 3. Subsequent redirect with provider headers + leaked Sec-MS-AppId must strip Sec-MS-AppId on reload.
+    provider.headersToReturn = @{MSID_REFRESH_TOKEN_CREDENTIAL: @"prt-header-jwt-2"};
+    NSMutableURLRequest *redirectRequest = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://login.microsoftonline.com/common/login"]];
+    [redirectRequest setValue:@"brokered-client-app-id" forHTTPHeaderField:MSID_EWV_OWNER_APP_ID_HEADER_NAME];
+    MSIDWKNavigationActionMock *redirectAction = [[MSIDWKNavigationActionMock alloc] initWithRequest:redirectRequest];
+
+    XCTestExpectation *stripExp = [self expectationWithDescription:@"strip on subsequent reload"];
+    __block WKNavigationActionPolicy stripDecision = WKNavigationActionPolicyAllow;
+    [webVC decidePolicyForNavigationAction:redirectAction webview:nil decisionHandler:^(WKNavigationActionPolicy decision)
+    {
+        stripDecision = decision;
+        [stripExp fulfill];
+    }];
+    [self waitForExpectationsWithTimeout:1.0 handler:nil];
+
+    XCTAssertEqual(stripDecision, WKNavigationActionPolicyCancel);
+    XCTAssertEqualObjects([webVC.capturedLoadRequest valueForHTTPHeaderField:MSID_REFRESH_TOKEN_CREDENTIAL], @"prt-header-jwt-2");
+    XCTAssertNil([webVC.capturedLoadRequest valueForHTTPHeaderField:MSID_EWV_OWNER_APP_ID_HEADER_NAME]);
+}
+
+- (void)testEwvOwnerWireGate_whenStreamedBodyCarriesUnexpectedOwnerHeader_shouldFailWebAuthInsteadOfDroppingBody
+{
+    NSURL *startURL = [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize"];
+    MSIDCustomHeaderCapturingWebviewController *webVC = [[MSIDCustomHeaderCapturingWebviewController alloc]
+            initWithStartURL:startURL
+                      endURL:[NSURL URLWithString:@"msauth.com.contoso.app://auth"]
+                     webview:nil
+               customHeaders:nil
+              platfromParams:nil
+                     context:nil];
+
+    XCTestExpectation *completionExp = [self expectationWithDescription:@"streamed body failure"];
+    __block NSError *capturedError = nil;
+    [webVC startWithCompletionHandler:^(__unused NSURL *callbackURL, NSError *error)
+    {
+        capturedError = error;
+        [completionExp fulfill];
+    }];
+    webVC.capturedLoadRequest = nil;
+
+    NSMutableURLRequest *streamedPost = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://login.microsoftonline.com/common/login"]];
+    streamedPost.HTTPMethod = @"POST";
+    streamedPost.HTTPBodyStream = [NSInputStream inputStreamWithData:[@"payload=1" dataUsingEncoding:NSUTF8StringEncoding]];
+    [streamedPost setValue:@"leaked-app-id" forHTTPHeaderField:MSID_EWV_OWNER_APP_ID_HEADER_NAME];
+
+    MSIDWKNavigationActionMock *postAction = [[MSIDWKNavigationActionMock alloc] initWithRequest:streamedPost];
+    __block WKNavigationActionPolicy postDecision = WKNavigationActionPolicyAllow;
+    [webVC decidePolicyForNavigationAction:postAction webview:nil decisionHandler:^(WKNavigationActionPolicy decision)
+    {
+        postDecision = decision;
+    }];
+    [self waitForExpectationsWithTimeout:1.0 handler:nil];
+
+    XCTAssertEqual(postDecision, WKNavigationActionPolicyCancel);
+    XCTAssertNil(webVC.capturedLoadRequest);
+    XCTAssertNotNil(capturedError);
+    XCTAssertEqual(capturedError.code, MSIDErrorInternal);
+}
+
+- (void)testIsURLEquivalentToInitialAuthorizeURL_andPurgeEwvOwnerCookies_shouldMatchStrictlyAndDeleteOnlyEwvOwnerCookies
+{
+    NSURL *expected = [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?a=1&b=2"];
+    XCTAssertTrue([MSIDOAuth2EmbeddedWebviewController isURL:[NSURL URLWithString:@"https://LOGIN.microsoftonline.com:443/common/oauth2/v2.0/authorize?a=1&b=2#frag"]
+                             equivalentToInitialAuthorizeURL:expected]);
+    XCTAssertFalse([MSIDOAuth2EmbeddedWebviewController isURL:[NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?b=2&a=1"]
+                              equivalentToInitialAuthorizeURL:expected]);
+    XCTAssertFalse([MSIDOAuth2EmbeddedWebviewController isURL:[NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?a=1"]
+                              equivalentToInitialAuthorizeURL:expected]);
+    XCTAssertFalse([MSIDOAuth2EmbeddedWebviewController isURL:[NSURL URLWithString:@"http://login.microsoftonline.com/common/oauth2/v2.0/authorize?a=1&b=2"]
+                              equivalentToInitialAuthorizeURL:expected]);
+    XCTAssertFalse([MSIDOAuth2EmbeddedWebviewController isURL:nil equivalentToInitialAuthorizeURL:expected]);
+
+    XCTestExpectation *nilStoreExp = [self expectationWithDescription:@"nil cookie store"];
+    [MSIDOAuth2EmbeddedWebviewController purgeEwvOwnerCookiesFromCookieStore:nil completion:^
+    {
+        [nilStoreExp fulfill];
+    }];
+    [self waitForExpectationsWithTimeout:1.0 handler:nil];
+
+    WKHTTPCookieStore *cookieStore = [WKWebsiteDataStore nonPersistentDataStore].httpCookieStore;
+    NSHTTPCookie *ewvCookie = [NSHTTPCookie cookieWithProperties:@{
+        NSHTTPCookieDomain: @"login.microsoftonline.com",
+        NSHTTPCookiePath: @"/",
+        NSHTTPCookieName: @"ewvowner",
+        NSHTTPCookieValue: @"encrypted-app-id",
+        NSHTTPCookieSecure: @"TRUE"
+    }];
+    NSHTTPCookie *estsCookie = [NSHTTPCookie cookieWithProperties:@{
+        NSHTTPCookieDomain: @"login.microsoftonline.com",
+        NSHTTPCookiePath: @"/",
+        NSHTTPCookieName: @"ESTSAUTHPERSISTENT",
+        NSHTTPCookieValue: @"keep-me",
+        NSHTTPCookieSecure: @"TRUE"
+    }];
+
+    XCTestExpectation *cookiePurgeExp = [self expectationWithDescription:@"purge EwvOwner cookie"];
+    __weak WKHTTPCookieStore *weakCookieStore = cookieStore;
+    [cookieStore setCookie:ewvCookie completionHandler:^
+    {
+        [weakCookieStore setCookie:estsCookie completionHandler:^
+        {
+            [MSIDOAuth2EmbeddedWebviewController purgeEwvOwnerCookiesFromCookieStore:weakCookieStore completion:^
+            {
+                [weakCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies)
+                {
+                    NSMutableArray<NSString *> *remainingNames = [NSMutableArray new];
+                    for (NSHTTPCookie *cookie in cookies)
+                    {
+                        [remainingNames addObject:cookie.name];
+                    }
+                    XCTAssertFalse([remainingNames containsObject:@"ewvowner"]);
+                    XCTAssertTrue([remainingNames containsObject:@"ESTSAUTHPERSISTENT"]);
+                    [cookiePurgeExp fulfill];
+                }];
+            }];
+        }];
+    }];
+    [self waitForExpectationsWithTimeout:5.0 handler:nil];
+}
+
+- (void)testInteractiveAuthCodeRequestCleanup_whenBrokerSsoNonceErrorVsTerminalError_shouldPreserveOnNonceAndPurgeOnTerminal
+{
+    MSIDInteractiveTokenRequestParameters *parameters = [MSIDInteractiveTokenRequestParameters new];
+    parameters.authority = [@"https://login.microsoftonline.com/common" aadAuthority];
+    parameters.clientId = @"target-client-id";
+    parameters.redirectUri = @"msauth://com.microsoft.azureauthenticator";
+    parameters.requestType = MSIDRequestLocalType;
+
+    MSIDMobileOnboardingState *onboardingState = [parameters ensureMobileOnboardingState];
+    XCTAssertTrue([onboardingState tryConsumeInitialAuthorizeOwnerHeaderSlotWithDecision:YES]);
+    XCTAssertTrue([onboardingState armNestedIntuneDunaIfEligible]);
+    XCTAssertTrue([onboardingState beginNestedSwitchBrowserWithState:@"nested-state-1"]);
+    onboardingState.didSendEwvOwnerHeaderInWebView = YES;
+
+    // 1. Broker sso_nonce error: clears activeNestedSwitchBrowserState, keeps DUNA armed & EwvOwner cookie intact.
+    MSIDTestInteractiveAuthorizationCodeRequest *nonceRequest = [[MSIDTestInteractiveAuthorizationCodeRequest alloc]
+                                                                 initWithRequestParameters:parameters
+                                                                              oauthFactory:[MSIDAADOauth2Factory new]];
+    nonceRequest.stubbedError = MSIDCreateError(MSIDErrorDomain,
+                                                MSIDErrorAuthorizationFailed,
+                                                @"Expired nonce",
+                                                nil,
+                                                nil,
+                                                nil,
+                                                nil,
+                                                @{MSID_SSO_NONCE_QUERY_PARAM_KEY: @"fresh-nonce"},
+                                                NO);
+
+    XCTestExpectation *nonceExp = [self expectationWithDescription:@"sso_nonce cleanup"];
+    [nonceRequest getAuthCodeWithCompletionImpl:^(__unused MSIDAuthorizationCodeResult *result, NSError *error, __unused MSIDWebviewResponse *response)
+    {
+        XCTAssertNotNil(error);
+        [nonceExp fulfill];
+    }];
+    [self waitForExpectationsWithTimeout:2.0 handler:nil];
+
+    XCTAssertNil(parameters.mobileOnboardingState.activeNestedSwitchBrowserState);
+    XCTAssertTrue(parameters.mobileOnboardingState.isNestedIntuneDunaArmed);
+    XCTAssertTrue(parameters.mobileOnboardingState.didSendEwvOwnerHeaderInWebView);
+
+    // 2. Terminal error: clears nested DUNA state AND resets didSendEwvOwnerHeaderInWebView after cookie purge.
+    XCTAssertTrue([parameters.mobileOnboardingState beginNestedSwitchBrowserWithState:@"nested-state-2"]);
+    MSIDTestInteractiveAuthorizationCodeRequest *terminalRequest = [[MSIDTestInteractiveAuthorizationCodeRequest alloc]
+                                                                    initWithRequestParameters:parameters
+                                                                                 oauthFactory:[MSIDAADOauth2Factory new]];
+    terminalRequest.stubbedError = MSIDCreateError(MSIDErrorDomain,
+                                                   MSIDErrorUserCancel,
+                                                   @"User cancelled",
+                                                   nil,
+                                                   nil,
+                                                   nil,
+                                                   nil,
+                                                   nil,
+                                                   NO);
+
+    XCTestExpectation *terminalExp = [self expectationWithDescription:@"terminal cleanup"];
+    [terminalRequest getAuthCodeWithCompletionImpl:^(__unused MSIDAuthorizationCodeResult *result, NSError *error, __unused MSIDWebviewResponse *response)
+    {
+        XCTAssertNotNil(error);
+        [terminalExp fulfill];
+    }];
+    [self waitForExpectationsWithTimeout:5.0 handler:nil];
+
+    XCTAssertNil(parameters.mobileOnboardingState.activeNestedSwitchBrowserState);
+    XCTAssertFalse(parameters.mobileOnboardingState.isNestedIntuneDunaArmed);
+    XCTAssertFalse(parameters.mobileOnboardingState.didSendEwvOwnerHeaderInWebView);
 }
 
 @end

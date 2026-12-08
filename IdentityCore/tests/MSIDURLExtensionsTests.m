@@ -409,4 +409,24 @@
     XCTAssertEqualObjects(expectedResultURL, resultURL);
 }
 
+#pragma mark - msidIsStrictHTTPSURL
+
+- (void)testMsidIsStrictHTTPSURL_whenStandardHTTPSAndPort443_shouldReturnYES
+{
+    XCTAssertTrue([[NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize"] msidIsStrictHTTPSURL]);
+    XCTAssertTrue([[NSURL URLWithString:@"https://login.microsoftonline.com:443/common/oauth2/v2.0/authorize"] msidIsStrictHTTPSURL]);
+    XCTAssertTrue([[NSURL URLWithString:@"HTTPS://portal.manage.microsoft.com/enrollment"] msidIsStrictHTTPSURL]);
+}
+
+- (void)testMsidIsStrictHTTPSURL_whenInsecureSchemeCustomPortCredentialsOrMissingHost_shouldReturnNO
+{
+    XCTAssertFalse([[NSURL URLWithString:@"http://login.microsoftonline.com/common"] msidIsStrictHTTPSURL]);
+    XCTAssertFalse([[NSURL URLWithString:@"msauth://com.microsoft.azureauthenticator"] msidIsStrictHTTPSURL]);
+    XCTAssertFalse([[NSURL URLWithString:@"https://login.microsoftonline.com:8443/common"] msidIsStrictHTTPSURL]);
+    XCTAssertFalse([[NSURL URLWithString:@"https://user:pass@login.microsoftonline.com/common"] msidIsStrictHTTPSURL]);
+    XCTAssertFalse([[NSURL URLWithString:@"https://user@login.microsoftonline.com/common"] msidIsStrictHTTPSURL]);
+    XCTAssertFalse([[NSURL URLWithString:@"https:///common/oauth2/v2.0/authorize"] msidIsStrictHTTPSURL]);
+    XCTAssertFalse([NSURL msidIsStrictHTTPSComponents:nil]);
+}
+
 @end

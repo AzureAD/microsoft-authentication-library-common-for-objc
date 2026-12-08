@@ -30,6 +30,11 @@
 #import "MSIDTestIdentifiers.h"
 #import "MSIDConfiguration.h"
 #import "MSIDAuthenticationSchemeSshCert.h"
+#import "MSIDMobileOnboardingState.h"
+#import "MSIDBaseWebRequestConfiguration.h"
+#import "MSIDAuthorizeWebRequestConfiguration.h"
+#import "MSIDWebviewConstants.h"
+#import "MSIDBrokerConstants.h"
 
 @interface MSIDInteractiveTokenRequestParametersTests : XCTestCase
 
@@ -341,6 +346,120 @@
 
     XCTAssertEqualObjects(jsonConfiguration[MSID_NESTED_AUTH_BROKER_CLIENT_ID_JSON_KEY], @"123-456-7890-123");
     XCTAssertEqualObjects(jsonConfiguration[MSID_NESTED_AUTH_BROKER_REDIRECT_URI_JSON_KEY], @"msauth.com.app.id://auth");
+}
+
+#pragma mark - Mobile Onboarding State & Web Request Configuration
+
+- (void)testMobileOnboardingState_whenAccessedAcrossBrokerAndNonBrokerRequests_shouldLazilyCreateStickyInstance
+{
+    MSIDInteractiveTokenRequestParameters *brokerParameters = [MSIDInteractiveTokenRequestParameters new];
+    brokerParameters.requestType = MSIDRequestLocalType;
+    XCTAssertNil(brokerParameters.mobileOnboardingState);
+    MSIDMobileOnboardingState *brokerState = [brokerParameters ensureMobileOnboardingState];
+    XCTAssertNotNil(brokerState);
+    XCTAssertEqual(brokerState, brokerParameters.mobileOnboardingState);
+    XCTAssertEqual(brokerState, [brokerParameters ensureMobileOnboardingState]);
+
+    MSIDInteractiveTokenRequestParameters *nonBrokerParameters = [MSIDInteractiveTokenRequestParameters new];
+    nonBrokerParameters.requestType = MSIDRequestBrokeredType;
+    XCTAssertNil(nonBrokerParameters.mobileOnboardingState);
+    MSIDMobileOnboardingState *nonBrokerState = [nonBrokerParameters ensureMobileOnboardingState];
+    XCTAssertNotNil(nonBrokerState);
+    XCTAssertEqual(nonBrokerState, nonBrokerParameters.mobileOnboardingState);
+    XCTAssertEqual(nonBrokerState, [nonBrokerParameters ensureMobileOnboardingState]);
+    XCTAssertNotEqual(brokerState, nonBrokerState);
+}
+
+- (void)testMobileOnboardingState_whenEligibleOwnerRecorded_shouldLockDecisionAndManageNestedDunaLifecycle
+{
+    MSIDMobileOnboardingState *state = [MSIDMobileOnboardingState new];
+    state.isNewMobileOnboardingFlow = YES;
+    XCTAssertFalse(state.hasRecordedInitialAuthorizeOwnerDecision);
+    XCTAssertFalse(state.isEwvOwnerProtocolEnabled);
+    XCTAssertFalse(state.isNestedIntuneDunaArmed);
+    XCTAssertNil(state.activeNestedSwitchBrowserState);
+
+    XCTAssertTrue([state tryConsumeInitialAuthorizeOwnerHeaderSlotWithDecision:YES]);
+    XCTAssertTrue(state.hasRecordedInitialAuthorizeOwnerDecision);
+    XCTAssertTrue(state.isEwvOwnerProtocolEnabled);
+
+    // Second eligible call must not re-send Sec-MS-AppId, while keeping protocol enabled.
+    XCTAssertFalse([state tryConsumeInitialAuthorizeOwnerHeaderSlotWithDecision:YES]);
+    XCTAssertTrue(state.isEwvOwnerProtocolEnabled);
+
+    XCTAssertTrue([state armNestedIntuneDunaIfEligible]);
+    XCTAssertTrue(state.isNestedIntuneDunaArmed);
+
+    XCTAssertTrue([state beginNestedSwitchBrowserWithState:@"opaque-intune-state-123"]);
+    XCTAssertEqualObjects(state.activeNestedSwitchBrowserState, @"opaque-intune-state-123");
+
+    MSIDMobileOnboardingState *copiedState = [state copy];
+    XCTAssertNotEqual(copiedState, state);
+    XCTAssertEqual(copiedState.isNewMobileOnboardingFlow, state.isNewMobileOnboardingFlow);
+    XCTAssertEqual(copiedState.isEwvOwnerProtocolEnabled, state.isEwvOwnerProtocolEnabled);
+    XCTAssertEqual(copiedState.hasRecordedInitialAuthorizeOwnerDecision, state.hasRecordedInitialAuthorizeOwnerDecision);
+    XCTAssertEqual(copiedState.isNestedIntuneDunaArmed, state.isNestedIntuneDunaArmed);
+    XCTAssertEqualObjects(copiedState.activeNestedSwitchBrowserState, state.activeNestedSwitchBrowserState);
+
+    [state clearActiveNestedSwitchBrowserState];
+    XCTAssertNil(state.activeNestedSwitchBrowserState);
+    XCTAssertTrue(state.isNestedIntuneDunaArmed);
+
+    XCTAssertTrue([state beginNestedSwitchBrowserWithState:@"opaque-intune-state-456"]);
+    [state clearNestedIntuneDuna];
+    XCTAssertFalse(state.isNestedIntuneDunaArmed);
+    XCTAssertNil(state.activeNestedSwitchBrowserState);
+    XCTAssertTrue(state.isEwvOwnerProtocolEnabled);
+
+    // A subsequent ineligible retry revokes EwvOwner fail-closed and disarms nested DUNA.
+    XCTAssertTrue([state armNestedIntuneDunaIfEligible]);
+    XCTAssertFalse([state tryConsumeInitialAuthorizeOwnerHeaderSlotWithDecision:NO]);
+    XCTAssertFalse(state.isEwvOwnerProtocolEnabled);
+    XCTAssertFalse(state.isNestedIntuneDunaArmed);
+}
+
+- (void)testMobileOnboardingState_whenIneligibleOwnerRecorded_shouldKeepProtocolDisabledAndRefuseArming
+{
+    MSIDMobileOnboardingState *state = [MSIDMobileOnboardingState new];
+    XCTAssertFalse([state tryConsumeInitialAuthorizeOwnerHeaderSlotWithDecision:NO]);
+
+    XCTAssertTrue(state.hasRecordedInitialAuthorizeOwnerDecision);
+    XCTAssertFalse(state.isEwvOwnerProtocolEnabled);
+
+    // Cannot flip to enabled after initial attempt was already recorded as ineligible.
+    XCTAssertFalse([state tryConsumeInitialAuthorizeOwnerHeaderSlotWithDecision:YES]);
+    XCTAssertFalse(state.isEwvOwnerProtocolEnabled);
+
+    XCTAssertFalse([state armNestedIntuneDunaIfEligible]);
+    XCTAssertFalse(state.isNestedIntuneDunaArmed);
+
+    XCTAssertFalse([state beginNestedSwitchBrowserWithState:@"   "]);
+    XCTAssertNil(state.activeNestedSwitchBrowserState);
+}
+
+- (void)testWebRequestConfiguration_whenCustomHeadersContainEwvOwnerHeader_shouldStripOwnerHeaderAndPreserveBrokerHeaders
+{
+    NSURL *startURL = [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize"];
+    MSIDAuthorizeWebRequestConfiguration *config = [[MSIDAuthorizeWebRequestConfiguration alloc] initWithStartURL:startURL
+                                                                                                   endRedirectUri:@"msauth://com.microsoft.azureauthenticator"
+                                                                                                             pkce:nil
+                                                                                                            state:@"state"
+                                                                                               ignoreInvalidState:NO
+                                                                                                       ssoContext:nil];
+    config.customHeaders = @{
+        MSID_REFRESH_TOKEN_CREDENTIAL: @"prt-header-value",
+        @"sec-ms-appid": @"smuggled-app-id"
+    };
+
+    XCTAssertEqualObjects(config.customHeaders, (@{MSID_REFRESH_TOKEN_CREDENTIAL: @"prt-header-value"}));
+    XCTAssertNil([MSIDBaseWebRequestConfiguration dictionaryByStrippingEwvOwnerHeader:nil]);
+
+    NSDictionary<NSString *, NSString *> *cleanHeaders = @{@"X-Custom": @"1"};
+    XCTAssertEqual([MSIDBaseWebRequestConfiguration dictionaryByStrippingEwvOwnerHeader:cleanHeaders], cleanHeaders);
+
+    config.pendingInitialAuthorizeOwnerAppId = @"target-client-id";
+    XCTAssertEqualObjects([config consumePendingInitialAuthorizeOwnerAppId], @"target-client-id");
+    XCTAssertNil([config consumePendingInitialAuthorizeOwnerAppId]);
 }
 
 @end

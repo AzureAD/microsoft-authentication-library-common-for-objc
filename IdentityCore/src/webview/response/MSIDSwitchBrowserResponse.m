@@ -28,6 +28,7 @@
 #import "MSIDWebResponseOperationFactory.h"
 #import "MSIDConstants.h"
 #import "MSIDFlightManager.h"
+#import "MSIDRequestContext.h"
 #import "MSIDInteractiveRequestParameters.h"
 #import "MSIDMobileOnboardingState.h"
 #import "MSIDAADAuthority.h"
@@ -62,9 +63,10 @@ NSString * const MSID_SWITCH_BROWSER_SUB_ERROR_MISSING_CODE       = @"switch_bro
         if (![self isMyUrl:url redirectUri:redirectUri]) return nil;
 
         BOOL isResumeResponse = [self isKindOfClass:MSIDSwitchBrowserResumeResponse.class];
+        NSObject *contextObject = (NSObject *)context;
         MSIDInteractiveRequestParameters *interactiveParams =
-            [context isKindOfClass:MSIDInteractiveRequestParameters.class]
-                ? (MSIDInteractiveRequestParameters *)context : nil;
+            [contextObject isKindOfClass:[MSIDInteractiveRequestParameters class]]
+                ? (MSIDInteractiveRequestParameters *)contextObject : nil;
         MSIDMobileOnboardingState *onboardingState = interactiveParams.mobileOnboardingState;
         NSString *receivedState = self.parameters[MSID_OAUTH2_STATE];
 
@@ -180,8 +182,8 @@ NSString * const MSID_SWITCH_BROWSER_SUB_ERROR_MISSING_CODE       = @"switch_bro
             return nil;
         }
 
-        BOOL requireAbsoluteAADHTTPS = (context != nil) || _isNestedIntuneSwitchBrowser;
-        if (![self.class isValidSwitchBrowserActionURI:_actionUri requireAbsoluteAADHTTPS:requireAbsoluteAADHTTPS])
+        _requiresAbsoluteAADHTTPSActionURI = (context != nil) || _isNestedIntuneSwitchBrowser;
+        if (![self.class isValidSwitchBrowserActionURI:_actionUri requireAbsoluteAADHTTPS:_requiresAbsoluteAADHTTPSActionURI])
         {
             if (error)
             {

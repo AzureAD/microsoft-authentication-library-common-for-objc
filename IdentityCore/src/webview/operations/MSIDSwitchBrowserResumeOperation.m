@@ -172,7 +172,7 @@
         }
     }
 
-    BOOL requireAbsoluteAADHTTPS = isNestedFlow || (self.switchBrowserResumeResponse.context != nil);
+    BOOL requireAbsoluteAADHTTPS = isNestedFlow || self.switchBrowserResumeResponse.requiresAbsoluteAADHTTPSActionURI;
     if (![MSIDSwitchBrowserResponse isValidSwitchBrowserActionURI:self.switchBrowserResumeResponse.actionUri
                                           requireAbsoluteAADHTTPS:requireAbsoluteAADHTTPS])
     {

@@ -723,10 +723,7 @@
         [queryItems addObject:[NSURLQueryItem queryItemWithName:MSID_IN_APP_KEY value:@"true"]];
     }
 
-    if (queryItems.count > 0)
-    {
-        components.queryItems = queryItems;
-    }
+    components.queryItems = queryItems.count > 0 ? queryItems : nil;
 
     // Create the final URL from components.
     NSURL *finalURL = components.URL;

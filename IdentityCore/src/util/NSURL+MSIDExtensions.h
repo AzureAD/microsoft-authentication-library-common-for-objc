@@ -52,7 +52,7 @@
 
 - (NSURL *)msidPIINullifiedURL;
 
-+ (BOOL)msidIsStrictHTTPSComponents:(nullable NSURLComponents *)components;
++ (BOOL)msidIsStrictHTTPSComponents:(NSURLComponents *)components;
 - (BOOL)msidIsStrictHTTPSURL;
 
 @end

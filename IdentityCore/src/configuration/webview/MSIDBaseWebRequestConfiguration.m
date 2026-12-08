@@ -30,6 +30,38 @@
 
 @implementation MSIDBaseWebRequestConfiguration
 
+- (instancetype)initWithStartURL:(NSURL *)startURL
+                  endRedirectUri:(NSString *)endRedirectUri
+                           state:(NSString *)state
+              ignoreInvalidState:(BOOL)ignoreInvalidState
+                      ssoContext:(MSIDExternalSSOContext *)ssoContext
+{
+    self = [super init];
+
+    if (self)
+    {
+        _startURL = startURL;
+        _endRedirectUrl = endRedirectUri;
+        _state = state;
+        _ignoreInvalidState = ignoreInvalidState;
+        _ssoContext = ssoContext;
+    }
+
+    return self;
+}
+
+- (instancetype)initWithStartURL:(NSURL *)startURL
+                  endRedirectUri:(NSString *)endRedirectUri
+                           state:(NSString *)state
+              ignoreInvalidState:(BOOL)ignoreInvalidState
+{
+    return [self initWithStartURL:startURL
+                   endRedirectUri:endRedirectUri
+                            state:state
+               ignoreInvalidState:ignoreInvalidState
+                       ssoContext:nil];
+}
+
 - (void)setCustomHeaders:(NSDictionary<NSString *, NSString *> *)customHeaders
 {
     _customHeaders = [self.class dictionaryByStrippingEwvOwnerHeader:customHeaders];
@@ -67,38 +99,6 @@
     }];
 
     return [sanitized copy];
-}
-
-- (instancetype)initWithStartURL:(NSURL *)startURL
-                  endRedirectUri:(NSString *)endRedirectUri
-                           state:(NSString *)state
-              ignoreInvalidState:(BOOL)ignoreInvalidState
-                      ssoContext:(MSIDExternalSSOContext *)ssoContext
-{
-    self = [super init];
-    
-    if (self)
-    {
-        _startURL = startURL;
-        _endRedirectUrl = endRedirectUri;
-        _state = state;
-        _ignoreInvalidState = ignoreInvalidState;
-        _ssoContext = ssoContext;
-    }
-    
-    return self;
-}
-
-- (instancetype)initWithStartURL:(NSURL *)startURL
-                  endRedirectUri:(NSString *)endRedirectUri
-                           state:(NSString *)state
-              ignoreInvalidState:(BOOL)ignoreInvalidState
-{
-    return [self initWithStartURL:startURL
-                   endRedirectUri:endRedirectUri
-                            state:state
-               ignoreInvalidState:ignoreInvalidState
-                       ssoContext:nil];
 }
 
 - (MSIDWebviewResponse *)responseWithResultURL:(__unused NSURL *)url
