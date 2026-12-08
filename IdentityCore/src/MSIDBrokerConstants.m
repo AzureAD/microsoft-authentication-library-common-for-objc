@@ -24,6 +24,10 @@
 #import "MSIDBrokerConstants.h"
 
 NSString *const MSID_BROKER_RESUME_DICTIONARY_KEY  = @"adal-broker-resume-dictionary";
+NSString *const MSID_BROKER_AGE_ASSURANCE_TARGETS_KEY = @"age_assurance_targets";
+NSString *const MSID_BROKER_ERROR_DOMAIN_KEY = @"broker_error_domain";
+NSString *const MSID_BROKER_SUCCESS_KEY = @"success";
+NSString *const MSID_BROKER_ADDITIONAL_TOKENS_KEY = @"additional_tokens";
 NSString *const MSID_BROKER_SYMMETRIC_KEY_TAG      = @"com.microsoft.adBrokerKey\0";
 NSString *const MSID_BROKER_ADAL_SCHEME            = @"msauth";
 NSString *const MSID_BROKER_MSAL_SCHEME            = @"msauthv2";

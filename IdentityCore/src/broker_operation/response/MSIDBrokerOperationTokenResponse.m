@@ -31,6 +31,7 @@
 #import "MSIDJsonSerializableTypes.h"
 #import "MSIDJsonSerializableFactory.h"
 #import "MSIDJsonSerializer.h"
+#import "MSIDOAuth2Constants.h"
 #import "MSIDOnboardingBlobFieldKeys.h"
 
 NSString *const MSID_BROKER_ADDITIONAL_TOKEN_RESPONSE_JSON_KEY = @"additional_token_reponse";
@@ -68,8 +69,19 @@ NSString *const MSID_BROKER_ADDITIONAL_TOKEN_RESPONSE_JSON_KEY = @"additional_to
         NSString *tokenResponseJsonString = json[MSID_BROKER_ADDITIONAL_TOKEN_RESPONSE_JSON_KEY];
         if (tokenResponseJsonString)
         {
-            NSDictionary *tokenResponseJson = (NSDictionary *)[[MSIDJsonSerializer new] fromJsonString:tokenResponseJsonString ofType:NSDictionary.class context:nil error:nil];
-            _additionalTokenResponse = (MSIDTokenResponse *)[MSIDJsonSerializableFactory createFromJSONDictionary:tokenResponseJson classTypeJSONKey:MSID_PROVIDER_TYPE_JSON_KEY assertKindOfClass:MSIDTokenResponse.class error:nil];
+            MSIDJsonSerializer *serializer = [MSIDJsonSerializer new];
+            serializer.keysPreservingNull = [NSSet setWithObject:MSID_OAUTH2_ID_TOKEN];
+            NSDictionary *tokenResponseJson = (NSDictionary *)[serializer fromJsonString:tokenResponseJsonString ofType:NSDictionary.class context:nil error:nil];
+            NSError *additionalTokenError = nil;
+            _additionalTokenResponse = (MSIDTokenResponse *)[MSIDJsonSerializableFactory createFromJSONDictionary:tokenResponseJson classTypeJSONKey:MSID_PROVIDER_TYPE_JSON_KEY assertKindOfClass:MSIDTokenResponse.class error:&additionalTokenError];
+            if (!_additionalTokenResponse && additionalTokenError.code == MSIDErrorAgeAssuranceTargetMismatch)
+            {
+                if (error)
+                {
+                    *error = additionalTokenError;
+                }
+                return nil;
+            }
         }
 
         _onboardingBlob = [json msidStringObjectForKey:MSIDOnboardingBlobIPCKey];

@@ -42,6 +42,8 @@
 #import "MSIDAuthenticationScheme.h"
 #import "MSIDAuthScheme.h"
 #import "MSIDFlightManager.h"
+#import "MSIDClaimsRequest.h"
+#import "MSIDTokenResponse.h"
 
 @interface MSIDBrokerResponseHandler()
 
@@ -55,6 +57,7 @@
 @property (nonatomic, readwrite) NSString *brokerNonce;
 @property (nonatomic, readwrite) NSURL *providedAuthority;
 @property (nonatomic, readwrite) BOOL instanceAware;
+@property (nonatomic, copy, readwrite) NSSet<NSString *> *ageAssuranceTargetIdentifiers;
 
 @end
 
@@ -91,6 +94,13 @@
     }
 
     NSUUID *correlationId = [[NSUUID alloc] initWithUUIDString:[resumeState objectForKey:@"correlation_id"]];
+    NSArray<NSString *> *targets = [resumeState msidObjectForKey:MSID_BROKER_AGE_ASSURANCE_TARGETS_KEY ofClass:NSArray.class];
+    if (resumeState[MSID_BROKER_AGE_ASSURANCE_TARGETS_KEY] && !targets)
+    {
+        MSIDFillAndLogError(error, MSIDErrorBrokerBadResumeStateFound, @"Invalid age-assurance resume state.", correlationId);
+        return nil;
+    }
+    self.ageAssuranceTargetIdentifiers = targets ? [NSSet setWithArray:targets] : nil;
     NSString *keychainGroup = resumeState[@"keychain_group"];
     NSString *oidcScope = resumeState[@"oidc_scope"];
     NSString *providedAuthorityStr = [resumeState msidStringObjectForKey:@"provided_authority_url"] ?: [resumeState msidStringObjectForKey:@"authority"];
@@ -100,10 +110,8 @@
     self.sourceApplicationAvailable = sourceApplication != nil;
 
     // Initialize broker key and cache datasource
-    MSIDBrokerKeyProvider *brokerKeyProvider = [[MSIDBrokerKeyProvider alloc] initWithGroup:keychainGroup];
-
     NSError *brokerKeyError = nil;
-    NSData *brokerKey = [brokerKeyProvider brokerKeyWithError:&brokerKeyError];
+    NSData *brokerKey = [self brokerKeyWithKeychainGroup:keychainGroup error:&brokerKeyError];
 
     if (!brokerKey)
     {
@@ -156,10 +164,19 @@
         return nil;
     }
     
+    if (![MSIDClaimsRequest validateAgeAssuranceIdToken:brokerResponse.tokenResponse.idToken
+                                       expectedTargets:self.ageAssuranceTargetIdentifiers
+                                         correlationId:correlationId
+                                                 error:error])
+    {
+        return nil;
+    }
+
     NSString *applicationToken = brokerResponse.applicationToken;
     
     if (![NSString msidIsStringNilOrBlank:applicationToken])
     {
+        MSIDBrokerKeyProvider *brokerKeyProvider = [[MSIDBrokerKeyProvider alloc] initWithGroup:keychainGroup];
         NSError *appTokenError = nil;
         BOOL saveAppToken = [brokerKeyProvider saveApplicationToken:applicationToken forClientId:brokerResponse.clientId error:&appTokenError];
         
@@ -335,6 +352,12 @@
 {
     NSAssert(NO, @"Abstract method, implemented in subclasses");
     return nil;
+}
+
+- (NSData *)brokerKeyWithKeychainGroup:(NSString *)keychainGroup error:(NSError *__autoreleasing*)error
+{
+    MSIDBrokerKeyProvider *brokerKeyProvider = [[MSIDBrokerKeyProvider alloc] initWithGroup:keychainGroup];
+    return [brokerKeyProvider brokerKeyWithError:error];
 }
 
 - (id<MSIDCacheAccessor>)cacheAccessorWithKeychainGroup:(__unused NSString *)keychainGroup

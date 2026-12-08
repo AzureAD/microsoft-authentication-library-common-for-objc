@@ -108,7 +108,15 @@
         NSDictionary *additionalInfoJson = [self.additionalInfo jsonDictionary];
         if (!additionalInfoJson) return nil;
         
-        claimJson[self.name] = additionalInfoJson;
+        // Clearing the last optional field restores a default claim, not an invalid empty object.
+        if (additionalInfoJson.count > 0)
+        {
+            claimJson[self.name] = additionalInfoJson;
+        }
+        else
+        {
+            claimJson[self.name] = NSNull.null;
+        }
     }
     else
     {
