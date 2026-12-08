@@ -286,12 +286,12 @@ static BOOL gPromptInvoked = NO;
 
 @interface MSIDCertAuthDiagnostics (Testing)
 
-+ (void)captureIdentityInventoryForAttemptWithDistinguishedNames:(NSArray<NSData *> *)names
-                                                   correlationId:(NSUUID *)correlationId
-                                                       attemptId:(NSUUID *)attemptId
-                                                      completion:(void (^)(BOOL captureStarted))completion;
++ (void)captureIdentityInventoryWithDistinguishedNames:(NSArray<NSData *> *)names
+                                          correlationId:(NSUUID *)correlationId
+                                             completion:(void (^)(BOOL captureStarted))completion;
 + (NSDictionary *)distinguishedNameHashSummaryForCertificate:(SecCertificateRef)certificate;
 + (NSArray *)certificatesFromTrust:(SecTrustRef)trust useModernAPI:(BOOL)useModernAPI;
++ (void)resetDiagnosticState;
 
 @end
 
@@ -299,8 +299,6 @@ static BOOL gPromptInvoked = NO;
 
 + (void)reset;
 + (void)setTokenState:(NSUInteger)tokenState;
-+ (void)setCaptureGate:(dispatch_semaphore_t)captureGate;
-+ (void)setCaptureStartedExpectation:(XCTestExpectation *)expectation;
 + (NSArray<NSNumber *> *)capturedTokenStates;
 
 @end
@@ -309,8 +307,6 @@ static BOOL gPromptInvoked = NO;
 
 static NSUInteger MSIDTestDiagnosticTokenState = 0;
 static NSMutableArray<NSNumber *> *MSIDTestDiagnosticCapturedTokenStates = nil;
-static dispatch_semaphore_t MSIDTestDiagnosticCaptureGate = nil;
-static XCTestExpectation *MSIDTestDiagnosticCaptureStartedExpectation = nil;
 
 + (void)reset
 {
@@ -318,8 +314,6 @@ static XCTestExpectation *MSIDTestDiagnosticCaptureStartedExpectation = nil;
     {
         MSIDTestDiagnosticTokenState = 0;
         MSIDTestDiagnosticCapturedTokenStates = [NSMutableArray new];
-        MSIDTestDiagnosticCaptureGate = nil;
-        MSIDTestDiagnosticCaptureStartedExpectation = nil;
     }
 }
 
@@ -328,22 +322,6 @@ static XCTestExpectation *MSIDTestDiagnosticCaptureStartedExpectation = nil;
     @synchronized(self)
     {
         MSIDTestDiagnosticTokenState = tokenState;
-    }
-}
-
-+ (void)setCaptureGate:(dispatch_semaphore_t)captureGate
-{
-    @synchronized(self)
-    {
-        MSIDTestDiagnosticCaptureGate = captureGate;
-    }
-}
-
-+ (void)setCaptureStartedExpectation:(XCTestExpectation *)expectation
-{
-    @synchronized(self)
-    {
-        MSIDTestDiagnosticCaptureStartedExpectation = expectation;
     }
 }
 
@@ -358,18 +336,9 @@ static XCTestExpectation *MSIDTestDiagnosticCaptureStartedExpectation = nil;
 + (void)captureIdentityInventoryWithDistinguishedNames:(__unused NSArray<NSData *> *)names
                                            correlationId:(__unused NSUUID *)correlationId
 {
-    dispatch_semaphore_t captureGate = nil;
-    XCTestExpectation *captureStartedExpectation = nil;
     @synchronized(self)
     {
         [MSIDTestDiagnosticCapturedTokenStates addObject:@(MSIDTestDiagnosticTokenState)];
-        captureGate = MSIDTestDiagnosticCaptureGate;
-        captureStartedExpectation = MSIDTestDiagnosticCaptureStartedExpectation;
-    }
-    [captureStartedExpectation fulfill];
-    if (captureGate)
-    {
-        dispatch_semaphore_wait(captureGate, DISPATCH_TIME_FOREVER);
     }
 }
 
@@ -416,6 +385,8 @@ static XCTestExpectation *MSIDTestDiagnosticCaptureStartedExpectation = nil;
 
     [MSIDFakeCertAuthIdentityProvider reset];
     [MSIDTestCertAuthDiagnostics reset];
+    [MSIDCertAuthDiagnostics resetDiagnosticState];
+    [MSIDCertAuthDiagnostics setLogLevel:MSIDLogLevelWarning];
     [MSIDFakeCertAuthIdentityProvider setSharedPreferredIdentity:self.testIdentity];
 
     [[MSIDDIContainer sharedInstance] registerProtocol:@protocol(MSIDCertAuthIdentityProviding)
@@ -427,6 +398,8 @@ static XCTestExpectation *MSIDTestDiagnosticCaptureStartedExpectation = nil;
 {
     [MSIDFakeCertAuthIdentityProvider reset];
     [MSIDTestCertAuthDiagnostics reset];
+    [MSIDCertAuthDiagnostics resetDiagnosticState];
+    [MSIDCertAuthDiagnostics setLogLevel:MSIDLogLevelWarning];
     [[MSIDDIContainer sharedInstance] reset];
     MSIDFlightManager.sharedInstance.flightProvider = nil;
 
@@ -623,58 +596,46 @@ static XCTestExpectation *MSIDTestDiagnosticCaptureStartedExpectation = nil;
 {
     XCTAssertFalse([MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_ENABLE_CBA_DIAGNOSTICS]);
     XCTAssertTrue([MSIDCertAuthDiagnostics isEnabled]);
+    XCTAssertEqual([MSIDCertAuthDiagnostics logLevel], MSIDLogLevelWarning);
 }
 
-- (void)testDiagnosticInventory_whenSameCorrelationConcurrentAndRetry_shouldCoalesceOnlyWhileInFlight
+- (void)testDiagnosticInventory_whenSameCorrelation_shouldRunOnceAndNewCorrelationShouldRunAgain
 {
     NSUUID *correlationId = [NSUUID UUID];
-    NSUUID *firstAttemptId = [NSUUID UUID];
-    dispatch_semaphore_t captureGate = dispatch_semaphore_create(0);
-    XCTestExpectation *firstCaptureStarted = [self expectationWithDescription:@"first capture started"];
     XCTestExpectation *firstCaptureCompleted = [self expectationWithDescription:@"first capture completed"];
     [MSIDTestCertAuthDiagnostics setTokenState:1];
-    [MSIDTestCertAuthDiagnostics setCaptureGate:captureGate];
-    [MSIDTestCertAuthDiagnostics setCaptureStartedExpectation:firstCaptureStarted];
 
     [MSIDTestCertAuthDiagnostics
-        captureIdentityInventoryForAttemptWithDistinguishedNames:@[]
-                                                   correlationId:correlationId
-                                                       attemptId:firstAttemptId
-                                                      completion:^(BOOL captureStarted) {
+        captureIdentityInventoryWithDistinguishedNames:@[]
+                                          correlationId:correlationId
+                                             completion:^(BOOL captureStarted) {
         XCTAssertTrue(captureStarted);
         [firstCaptureCompleted fulfill];
     }];
-    [self waitForExpectations:@[firstCaptureStarted] timeout:5.0];
+    [self waitForExpectations:@[firstCaptureCompleted] timeout:5.0];
 
     __block BOOL duplicateCompletionCalled = NO;
     [MSIDTestCertAuthDiagnostics
-        captureIdentityInventoryForAttemptWithDistinguishedNames:@[]
-                                                   correlationId:correlationId
-                                                       attemptId:firstAttemptId
-                                                      completion:^(BOOL captureStarted) {
+        captureIdentityInventoryWithDistinguishedNames:@[]
+                                          correlationId:correlationId
+                                             completion:^(BOOL captureStarted) {
         XCTAssertFalse(captureStarted);
         duplicateCompletionCalled = YES;
     }];
     XCTAssertTrue(duplicateCompletionCalled);
     XCTAssertEqualObjects([MSIDTestCertAuthDiagnostics capturedTokenStates], (@[@1]));
 
-    [MSIDTestCertAuthDiagnostics setCaptureGate:nil];
-    [MSIDTestCertAuthDiagnostics setCaptureStartedExpectation:nil];
-
-    XCTestExpectation *retryCompleted = [self expectationWithDescription:@"retry capture completed"];
+    XCTestExpectation *newCorrelationCompleted = [self expectationWithDescription:@"new correlation completed"];
     [MSIDTestCertAuthDiagnostics setTokenState:2];
     [MSIDTestCertAuthDiagnostics
-        captureIdentityInventoryForAttemptWithDistinguishedNames:@[]
-                                                   correlationId:correlationId
-                                                       attemptId:[NSUUID UUID]
-                                                      completion:^(BOOL captureStarted) {
+        captureIdentityInventoryWithDistinguishedNames:@[]
+                                          correlationId:[NSUUID UUID]
+                                             completion:^(BOOL captureStarted) {
         XCTAssertTrue(captureStarted);
-        [retryCompleted fulfill];
+        [newCorrelationCompleted fulfill];
     }];
-    [self waitForExpectations:@[retryCompleted] timeout:5.0];
+    [self waitForExpectations:@[newCorrelationCompleted] timeout:5.0];
 
-    dispatch_semaphore_signal(captureGate);
-    [self waitForExpectations:@[firstCaptureCompleted] timeout:5.0];
     XCTAssertEqualObjects([MSIDTestCertAuthDiagnostics capturedTokenStates], (@[@1, @2]));
 }
 
@@ -728,45 +689,43 @@ static XCTestExpectation *MSIDTestDiagnosticCaptureStartedExpectation = nil;
     XCTAssertFalse(mismatchingName);
 }
 
-- (void)testDiagnosticDistinguishedNames_whenRawAndNormalizedDiffer_shouldPreferRawMatch
+- (void)testDiagnosticDistinguishedNames_whenAcceptableMatchesDirectIssuer_shouldMatchRawDER
 {
     NSData *acceptable = [@"acceptable-raw" dataUsingEncoding:NSUTF8StringEncoding];
     NSData *otherRaw = [@"different-raw" dataUsingEncoding:NSUTF8StringEncoding];
 
-    NSDictionary *summary =
+    NSDictionary *matchingSummary =
         [MSIDCertAuthDiagnostics
             distinguishedNameMatchSummaryWithAcceptableNames:@[acceptable]
-                                            rawIdentityNames:@[otherRaw]
-                                     normalizedIdentityNames:@[acceptable]];
+                                             directIssuerNames:@[acceptable]
+                                                   chainNames:@[otherRaw]];
+    NSDictionary *mismatchingSummary =
+        [MSIDCertAuthDiagnostics
+            distinguishedNameMatchSummaryWithAcceptableNames:@[acceptable]
+                                             directIssuerNames:@[otherRaw]
+                                                   chainNames:@[otherRaw]];
 
-    XCTAssertEqualObjects(summary[@"acceptable_dn_match"], @"NO");
-    XCTAssertEqualObjects(summary[@"acceptable_dn_match_normalized"], @"YES");
+    XCTAssertEqualObjects(matchingSummary[@"acceptable_dn_match"], @"YES");
+    XCTAssertEqualObjects(matchingSummary[@"acceptable_dn_match_chain"], @"NO");
+    XCTAssertEqualObjects(mismatchingSummary[@"acceptable_dn_match"], @"NO");
+    XCTAssertEqualObjects(mismatchingSummary[@"acceptable_dn_match_chain"], @"NO");
 }
 
-- (void)testDiagnosticDistinguishedNameHashes_whenCertificateAvailable_shouldHashRawAndNormalizedSequences
+- (void)testDiagnosticDistinguishedNameHashes_whenCertificateAvailable_shouldHashRawIssuer
 {
     NSDictionary *summary =
         [MSIDCertAuthDiagnostics
             distinguishedNameHashSummaryForCertificate:(SecCertificateRef)self.testIdentity];
 
-    NSString *normalizedIssuer = summary[@"issuer_normalized"];
-    NSString *normalizedSubject = summary[@"subject_normalized"];
-    XCTAssertEqual(normalizedIssuer.length, 64u);
-    XCTAssertEqual(normalizedSubject.length, 64u);
-
-    BOOL rawSequenceAvailable = dlsym(RTLD_DEFAULT, "SecCertificateCopyIssuerSequence")
-        && dlsym(RTLD_DEFAULT, "SecCertificateCopySubjectSequence");
+    BOOL rawSequenceAvailable = dlsym(RTLD_DEFAULT, "SecCertificateCopyIssuerSequence") != NULL;
     NSString *rawIssuer = summary[@"issuer_raw"];
-    NSString *rawSubject = summary[@"subject_raw"];
     if (rawSequenceAvailable)
     {
         XCTAssertEqual(rawIssuer.length, 64u);
-        XCTAssertEqual(rawSubject.length, 64u);
     }
     else
     {
         XCTAssertEqualObjects(rawIssuer, @"unavailable");
-        XCTAssertEqualObjects(rawSubject, @"unavailable");
     }
 }
 
@@ -777,13 +736,49 @@ static XCTestExpectation *MSIDTestDiagnosticCaptureStartedExpectation = nil;
                                                      resultCount:0
                                                         pivCount:0
                                             candidateFingerprints:@[]
-                                          candidateTokenIDHashes:@[]];
+                                          candidateTokenIDHashes:@[]
+                                                       queryKeys:@[@"class", @"issuers", @"matchlimit"]
+                                                      issuerCount:1];
 
     XCTAssertTrue([summary containsString:@"status=-25300"]);
     XCTAssertTrue([summary containsString:@"result_count=0"]);
     XCTAssertTrue([summary containsString:@"piv_count=0"]);
+    XCTAssertTrue([summary containsString:@"query_keys="]);
+    XCTAssertTrue([summary containsString:@"issuer_count=1"]);
     XCTAssertTrue([summary containsString:@"candidate_fingerprints=("]);
     XCTAssertTrue([summary containsString:@"candidate_token_id_hashes=("]);
+}
+
+- (void)testDiagnosticChallengeSummary_shouldContainEveryRequiredField
+{
+    NSString *summary = [MSIDCertAuthDiagnostics challengeSummaryForValues:
+                         @{@"path": @"embedded",
+                           @"smartcard_ent": @"YES",
+                           @"sandboxed": @"YES",
+                           @"prod_status": @0,
+                           @"prod_count": @2,
+                           @"prod_piv": @1,
+                           @"token_group_piv": @1,
+                           @"token_certs_piv": @2,
+                           @"unfiltered_piv": @1,
+                           @"valid_piv": @1,
+                           @"issuer_piv": @1,
+                           @"classification": @"piv_passed_to_picker",
+                           @"preferred_used": @"NO",
+                           @"picker_shown": @"YES",
+                           @"outcome": @"selected",
+                           @"correlation_id": @"correlation"}];
+
+    NSArray<NSString *> *fields = @[@"path=", @"smartcard_ent=", @"sandboxed=",
+                                    @"prod_status=", @"prod_count=", @"prod_piv=",
+                                    @"token_group_piv=", @"token_certs_piv=",
+                                    @"unfiltered_piv=", @"valid_piv=", @"issuer_piv=",
+                                    @"classification=", @"preferred_used=",
+                                    @"picker_shown=", @"outcome=", @"correlation_id="];
+    for (NSString *field in fields)
+    {
+        XCTAssertTrue([summary containsString:field], @"Missing summary field %@", field);
+    }
 }
 
 - (void)testDiagnosticPreferredIdentitySummary_whenFallbackBlocked_shouldDescribeDecision
@@ -860,6 +855,40 @@ static XCTestExpectation *MSIDTestDiagnosticCaptureStartedExpectation = nil;
 
     XCTAssertEqualObjects(summary,
                           @"stage=unfiltered status=-25300 identity_count=3 piv_count=1");
+}
+
+- (void)testDiagnosticStageClassification_whenTokenGroupHasNoPIV_shouldReportNoTokenAccess
+{
+    NSString *classification =
+        [MSIDCertAuthDiagnostics stageClassificationForTokenGroupStatus:errSecItemNotFound
+                                                     tokenGroupPIVCount:0
+                                                        tokenCertStatus:errSecItemNotFound
+                                                     tokenCertPIVCount:0
+                                                      unfilteredStatus:errSecItemNotFound
+                                                   unfilteredPIVCount:0
+                                                    currentValidStatus:errSecItemNotFound
+                                                 currentValidPIVCount:0
+                                                    issuerFilterStatus:errSecItemNotFound
+                                               issuerFilteredPIVCount:0];
+
+    XCTAssertEqualObjects(classification, @"no_token_access");
+}
+
+- (void)testDiagnosticStageClassification_whenTokenCertificateExistsWithoutIdentity_shouldReportCertWithoutIdentity
+{
+    NSString *classification =
+        [MSIDCertAuthDiagnostics stageClassificationForTokenGroupStatus:errSecItemNotFound
+                                                     tokenGroupPIVCount:0
+                                                        tokenCertStatus:errSecSuccess
+                                                     tokenCertPIVCount:1
+                                                      unfilteredStatus:errSecItemNotFound
+                                                   unfilteredPIVCount:0
+                                                    currentValidStatus:errSecItemNotFound
+                                                 currentValidPIVCount:0
+                                                    issuerFilterStatus:errSecItemNotFound
+                                               issuerFilteredPIVCount:0];
+
+    XCTAssertEqualObjects(classification, @"cert_without_identity");
 }
 
 - (void)testDiagnosticStageClassification_whenPIVAbsentFromUnfiltered_shouldReportAbsent

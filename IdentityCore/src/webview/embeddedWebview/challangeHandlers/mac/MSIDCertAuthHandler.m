@@ -23,6 +23,7 @@
 
 #import <CryptoTokenKit/TKTokenWatcher.h>
 #import <dlfcn.h>
+#import <Security/SecTask.h>
 #import "MSIDCertAuthHandler.h"
 #import "MSIDCertificateChooser.h"
 #import "NSDate+MSIDExtensions.h"
@@ -34,7 +35,29 @@
 #import "NSData+MSIDExtensions.h"
 static NSString *const MSIDCBADiagnosticPIVTokenIDPrefix = @"com.apple.pivtoken:";
 static NSString *const MSIDCBADiagnosticUnavailable = @"unavailable";
-static NSMutableSet<NSString *> *MSIDCBADiagnosticActiveInventoryKeys = nil;
+static MSIDLogLevel MSIDCBADiagnosticDefaultLogLevel = MSIDLogLevelWarning;
+static dispatch_queue_t MSIDCBADiagnosticStateQueue = nil;
+static NSMutableSet<NSString *> *MSIDCBADiagnosticSeenCorrelationIds = nil;
+static NSMutableDictionary<NSString *, NSMutableDictionary *> *MSIDCBADiagnosticChallengeStates = nil;
+
+static dispatch_queue_t MSIDGetCBADiagnosticStateQueue(void)
+{
+    @synchronized(MSIDCertAuthDiagnostics.class)
+    {
+        if (!MSIDCBADiagnosticStateQueue)
+        {
+            MSIDCBADiagnosticStateQueue =
+                dispatch_queue_create("com.microsoft.identity.msal.cba-diagnostics-state",
+                                      DISPATCH_QUEUE_SERIAL);
+        }
+    }
+    return MSIDCBADiagnosticStateQueue;
+}
+
+static NSString *MSIDCBACorrelationKey(NSUUID *correlationId)
+{
+    return correlationId.UUIDString;
+}
 
 typedef CFDataRef (*MSIDCertificateCopySequenceFunction)(SecCertificateRef);
 typedef CFIndex (*MSIDTrustCertificateCountFunction)(SecTrustRef);
@@ -81,40 +104,213 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
     return [certificates copy];
 }
 
+static BOOL MSIDReadDERElement(NSData *data,
+                               NSUInteger start,
+                               uint8_t *tag,
+                               NSUInteger *contentOffset,
+                               NSUInteger *contentLength,
+                               NSUInteger *nextOffset)
+{
+    const uint8_t *bytes = data.bytes;
+    if (start >= data.length)
+    {
+        return NO;
+    }
+
+    uint8_t valueTag = bytes[start++];
+    if (start >= data.length)
+    {
+        return NO;
+    }
+
+    uint8_t firstLengthByte = bytes[start++];
+    NSUInteger length = 0;
+    if ((firstLengthByte & 0x80) == 0)
+    {
+        length = firstLengthByte;
+    }
+    else
+    {
+        NSUInteger lengthByteCount = firstLengthByte & 0x7F;
+        if (lengthByteCount == 0 || lengthByteCount > sizeof(NSUInteger) || start + lengthByteCount > data.length)
+        {
+            return NO;
+        }
+        for (NSUInteger index = 0; index < lengthByteCount; index++)
+        {
+            if (length > (NSUIntegerMax >> 8))
+            {
+                return NO;
+            }
+            length = (length << 8) | bytes[start++];
+        }
+    }
+
+    if (length > data.length - start)
+    {
+        return NO;
+    }
+    if (tag)
+    {
+        *tag = valueTag;
+    }
+    if (contentOffset)
+    {
+        *contentOffset = start;
+    }
+    if (contentLength)
+    {
+        *contentLength = length;
+    }
+    if (nextOffset)
+    {
+        *nextOffset = start + length;
+    }
+    return YES;
+}
+
+static void MSIDCollectReadableDERValues(NSData *data,
+                                         NSUInteger rangeOffset,
+                                         NSUInteger rangeLength,
+                                         NSUInteger depth,
+                                         NSMutableArray<NSString *> *values)
+{
+    if (depth > 16)
+    {
+        return;
+    }
+
+    NSUInteger offset = rangeOffset;
+    NSUInteger end = rangeOffset + rangeLength;
+    while (offset < end)
+    {
+        uint8_t tag = 0;
+        NSUInteger contentOffset = 0;
+        NSUInteger contentLength = 0;
+        NSUInteger nextOffset = 0;
+        if (!MSIDReadDERElement(data, offset, &tag, &contentOffset, &contentLength, &nextOffset)
+            || nextOffset > end)
+        {
+            return;
+        }
+
+        if ((tag & 0x20) != 0)
+        {
+            MSIDCollectReadableDERValues(data, contentOffset, contentLength, depth + 1, values);
+        }
+        else
+        {
+            NSData *valueData = [data subdataWithRange:NSMakeRange(contentOffset, contentLength)];
+            NSStringEncoding encoding = 0;
+            switch (tag)
+            {
+                case 0x0C:
+                    encoding = NSUTF8StringEncoding;
+                    break;
+                case 0x13:
+                case 0x16:
+                case 0x1A:
+                    encoding = NSASCIIStringEncoding;
+                    break;
+                case 0x14:
+                    encoding = NSISOLatin1StringEncoding;
+                    break;
+                case 0x1E:
+                    encoding = NSUTF16BigEndianStringEncoding;
+                    break;
+                default:
+                    break;
+            }
+            if (encoding != 0)
+            {
+                NSString *value = [[NSString alloc] initWithData:valueData encoding:encoding];
+                if (value.length > 0)
+                {
+                    [values addObject:value];
+                }
+            }
+        }
+        offset = nextOffset;
+    }
+}
+
 @interface MSIDCertAuthDiagnostics ()
 
-+ (void)captureIdentityInventoryForAttemptWithDistinguishedNames:(NSArray<NSData *> *)names
-                                                   correlationId:(NSUUID *)correlationId
-                                                       attemptId:(NSUUID *)attemptId
-                                                      completion:(void (^)(BOOL captureStarted))completion;
++ (void)captureIdentityInventoryWithDistinguishedNames:(NSArray<NSData *> *)names
+                                           correlationId:(NSUUID *)correlationId
+                                              completion:(void (^)(BOOL captureStarted))completion;
 + (void)captureIdentityInventoryWithDistinguishedNames:(NSArray<NSData *> *)names correlationId:(NSUUID *)correlationId;
-+ (BOOL)beginIdentityInventoryCaptureForCorrelationId:(NSUUID *)correlationId attemptId:(NSUUID *)attemptId;
-+ (void)finishIdentityInventoryCaptureForCorrelationId:(NSUUID *)correlationId attemptId:(NSUUID *)attemptId;
++ (BOOL)beginIdentityInventoryCaptureForCorrelationId:(NSUUID *)correlationId;
 + (nullable NSDictionary *)pickerSummaryForQueryResult:(nullable id)queryResult;
 + (void)logPickerOutcomeForSummary:(NSDictionary *)summary selectedIdentity:(nullable SecIdentityRef)identity correlationId:(NSUUID *)correlationId;
-+ (void)logProductionQueryForStatus:(OSStatus)status summary:(NSDictionary *)summary correlationId:(NSUUID *)correlationId;
-+ (NSArray *)identitiesFromQueryResult:(nullable id)queryResult;
++ (void)logProductionQueryForStatus:(OSStatus)status query:(NSDictionary *)query summary:(NSDictionary *)summary correlationId:(NSUUID *)correlationId;
++ (NSArray *)referencesFromQueryResult:(nullable id)queryResult;
 + (NSDictionary *)identityQueryWithIssuers:(nullable NSArray<NSData *> *)issuers validityFilter:(BOOL)validityFilter;
-+ (NSDictionary *)stageResultForName:(NSString *)name validityFilter:(BOOL)validityFilter issuers:(nullable NSArray<NSData *> *)issuers acceptableNames:(NSArray<NSData *> *)acceptableNames correlationId:(NSUUID *)correlationId;
++ (NSDictionary *)stageResultForName:(NSString *)name
+                               query:(NSDictionary *)query
+                           itemType:(CFTypeID)itemType
+                     acceptableNames:(NSArray<NSData *> *)acceptableNames
+                       correlationId:(NSUUID *)correlationId;
 + (NSDictionary *)identityHashSummary:(SecIdentityRef)identity;
++ (NSDictionary *)certificateHashSummary:(SecCertificateRef)certificate;
++ (NSDictionary *)certificateDiagnostics:(SecCertificateRef)certificate
+                        acceptableNames:(NSArray<NSData *> *)acceptableNames
+                            hashSummary:(NSDictionary *)hashSummary;
 + (nullable NSString *)fingerprintForIdentity:(SecIdentityRef)identity;
 + (NSDictionary *)distinguishedNameSequencesForCertificate:(SecCertificateRef)certificate;
++ (nullable NSData *)rawIssuerForCertificate:(SecCertificateRef)certificate;
++ (nullable NSData *)rawSubjectForCertificate:(SecCertificateRef)certificate;
 + (NSDictionary *)distinguishedNameHashSummaryForSequences:(NSDictionary *)sequences;
 + (NSDictionary *)distinguishedNameHashSummaryForCertificate:(SecCertificateRef)certificate;
 + (void)appendDistinguishedNameDiagnosticsForCertificate:(SecCertificateRef)certificate
-                                               rawNames:(NSMutableArray<NSData *> *)rawNames
-                                        normalizedNames:(NSMutableArray<NSData *> *)normalizedNames
+                                              rawNames:(NSMutableArray<NSData *> *)rawNames
+                                            directNames:(NSMutableArray<NSData *> *)directNames
                                               hashSummaries:(NSMutableArray<NSDictionary *> *)hashSummaries;
 + (NSDictionary *)identityDiagnostics:(SecIdentityRef)identity acceptableDistinguishedNames:(NSArray<NSData *> *)names;
++ (NSDictionary *)entitlementSummary;
++ (BOOL)propertyValue:(id)value containsString:(NSString *)expected;
++ (nullable NSString *)extendedKeyUsageSummaryForCertificate:(SecCertificateRef)certificate;
++ (nullable NSString *)keyUsageSummaryForCertificate:(SecCertificateRef)certificate;
 + (NSArray *)certificatesFromTrust:(SecTrustRef)trust useModernAPI:(BOOL)useModernAPI;
 + (NSDictionary *)trustFailureSummaryWithStatus:(OSStatus)status;
 + (BOOL)isCompletedStageStatus:(OSStatus)status;
++ (void)recordChallengeValues:(NSDictionary *)values correlationId:(NSUUID *)correlationId;
++ (void)recordInventoryValues:(NSDictionary *)values correlationId:(NSUUID *)correlationId;
++ (void)completeChallengeWithCorrelationId:(NSUUID *)correlationId outcome:(NSString *)outcome;
++ (void)logSummaryIfReadyForCorrelationId:(NSUUID *)correlationId;
++ (void)resetDiagnosticState;
 @end
 @implementation MSIDCertAuthDiagnostics
 
 + (BOOL)isEnabled
 {
     return YES;
+}
+
++ (MSIDLogLevel)logLevel
+{
+    @synchronized(MSIDCertAuthDiagnostics.class)
+    {
+        return MSIDCBADiagnosticDefaultLogLevel;
+    }
+}
+
++ (void)setLogLevel:(MSIDLogLevel)logLevel
+{
+    @synchronized(MSIDCertAuthDiagnostics.class)
+    {
+        MSIDCBADiagnosticDefaultLogLevel = logLevel;
+    }
+}
+
++ (void)logWithCorrelationId:(nullable NSUUID *)correlationId
+                      format:(NSString *)format, ...
+{
+    va_list arguments;
+    va_start(arguments, format);
+    NSString *message = [[NSString alloc] initWithFormat:format arguments:arguments];
+    va_end(arguments);
+    MSID_LOG_WITH_CORR([self logLevel], correlationId, @"%@", message);
 }
 
 + (nullable NSString *)sha256HashForData:(nullable NSData *)data
@@ -136,6 +332,40 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
     return [hashes copy];
 }
 
++ (nullable NSString *)readableDistinguishedNameForDER:(nullable NSData *)data
+{
+    if (!data || data.length > 16 * 1024)
+    {
+        return nil;
+    }
+
+    NSMutableArray<NSString *> *values = [NSMutableArray new];
+    uint8_t tag = 0;
+    NSUInteger contentOffset = 0;
+    NSUInteger contentLength = 0;
+    NSUInteger nextOffset = 0;
+    if (!MSIDReadDERElement(data, 0, &tag, &contentOffset, &contentLength, &nextOffset)
+        || nextOffset != data.length
+        || (tag & 0x20) == 0)
+    {
+        return nil;
+    }
+    MSIDCollectReadableDERValues(data, contentOffset, contentLength, 0, values);
+    return values.count > 0 ? [values componentsJoinedByString:@"; "] : nil;
+}
+
++ (NSArray<NSString *> *)acceptableDistinguishedNameLogs:(nullable NSArray<NSData *> *)names
+{
+    NSMutableArray<NSString *> *logs = [NSMutableArray arrayWithCapacity:names.count];
+    for (NSData *name in names ?: @[])
+    {
+        NSString *readable = [self readableDistinguishedNameForDER:name] ?: MSIDCBADiagnosticUnavailable;
+        [logs addObject:[NSString stringWithFormat:@"der_base64=%@ readable=%@",
+                         [name base64EncodedStringWithOptions:0], readable]];
+    }
+    return [logs copy];
+}
+
 + (BOOL)matchesAcceptableDistinguishedNames:(NSArray<NSData *> *)acceptableNames
                     identityDistinguishedNames:(NSArray<NSData *> *)identityNames
 {
@@ -143,32 +373,32 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
 }
 
 + (NSDictionary<NSString *, NSString *> *)distinguishedNameMatchSummaryWithAcceptableNames:(NSArray<NSData *> *)acceptableNames
-                                                                    rawIdentityNames:(NSArray<NSData *> *)rawIdentityNames
-                                                             normalizedIdentityNames:(NSArray<NSData *> *)normalizedIdentityNames
+                                                                 directIssuerNames:(NSArray<NSData *> *)directIssuerNames
+                                                                      chainNames:(NSArray<NSData *> *)chainNames
 {
-    NSString *rawMatch = @"unavailable";
-    NSString *normalizedMatch = @"unavailable";
+    NSString *directMatch = @"unavailable";
+    NSString *chainMatch = @"unavailable";
     if (acceptableNames.count == 0)
     {
-        rawMatch = @"not_applicable";
-        normalizedMatch = @"not_applicable";
+        directMatch = @"not_applicable";
+        chainMatch = @"not_applicable";
     }
     else
     {
-        if (rawIdentityNames.count > 0)
+        if (directIssuerNames.count > 0)
         {
-            rawMatch = [self matchesAcceptableDistinguishedNames:acceptableNames
-                                        identityDistinguishedNames:rawIdentityNames] ? @"YES" : @"NO";
+            directMatch = [self matchesAcceptableDistinguishedNames:acceptableNames
+                                            identityDistinguishedNames:directIssuerNames] ? @"YES" : @"NO";
         }
-        if (normalizedIdentityNames.count > 0)
+        if (chainNames.count > 0)
         {
-            normalizedMatch = [self matchesAcceptableDistinguishedNames:acceptableNames
-                                               identityDistinguishedNames:normalizedIdentityNames] ? @"YES" : @"NO";
+            chainMatch = [self matchesAcceptableDistinguishedNames:acceptableNames
+                                           identityDistinguishedNames:chainNames] ? @"YES" : @"NO";
         }
     }
 
-    return @{@"acceptable_dn_match": rawMatch,
-             @"acceptable_dn_match_normalized": normalizedMatch};
+    return @{@"acceptable_dn_match": directMatch,
+             @"acceptable_dn_match_chain": chainMatch};
 }
 
 + (NSDictionary *)identityQueryWithIssuers:(nullable NSArray<NSData *> *)issuers
@@ -200,6 +430,26 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
     return [self identityQueryWithIssuers:issuers validityFilter:validityFilter];
 }
 
++ (NSDictionary *)tokenIdentityQueryForClass:(CFStringRef)itemClass
+{
+    return @{(id)kSecClass: (__bridge id)itemClass,
+             (id)kSecAttrAccessGroup: (id)kSecAttrAccessGroupToken,
+             (id)kSecUseDataProtectionKeychain: @YES,
+             (id)kSecMatchLimit: (id)kSecMatchLimitAll,
+             (id)kSecReturnRef: @YES};
+}
+
++ (NSArray<NSString *> *)queryKeyNamesForQuery:(NSDictionary *)query
+{
+    NSMutableArray<NSString *> *keyNames = [NSMutableArray arrayWithCapacity:query.count];
+    for (id key in query)
+    {
+        [keyNames addObject:[key description]];
+    }
+    [keyNames sortUsingSelector:@selector(compare:)];
+    return [keyNames copy];
+}
+
 + (NSString *)stageSummaryForStage:(NSString *)stage status:(int32_t)status identityCount:(NSUInteger)identityCount pivCount:(NSUInteger)pivCount
 {
     return [NSString stringWithFormat:@"stage=%@ status=%d identity_count=%lu piv_count=%lu",
@@ -210,10 +460,13 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
                                  resultCount:(NSUInteger)resultCount
                                     pivCount:(NSUInteger)pivCount
                         candidateFingerprints:(NSArray<NSString *> *)candidateFingerprints
-                      candidateTokenIDHashes:(NSArray<NSString *> *)candidateTokenIDHashes
+                    candidateTokenIDHashes:(NSArray<NSString *> *)candidateTokenIDHashes
+                                  queryKeys:(NSArray<NSString *> *)queryKeys
+                                 issuerCount:(NSUInteger)issuerCount
 {
-    return [NSString stringWithFormat:@"status=%d result_count=%lu piv_count=%lu candidate_fingerprints=%@ candidate_token_id_hashes=%@",
+    return [NSString stringWithFormat:@"status=%d result_count=%lu piv_count=%lu query_keys=%@ issuer_count=%lu candidate_fingerprints=%@ candidate_token_id_hashes=%@",
             (int)status, (unsigned long)resultCount, (unsigned long)pivCount,
+            queryKeys ?: @[], (unsigned long)issuerCount,
             candidateFingerprints ?: @[], candidateTokenIDHashes ?: @[]];
 }
 
@@ -242,6 +495,37 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
         return @"issuer_filter_query_unavailable";
     }
     return issuerFilteredPIVCount > 0 ? @"piv_passed_to_picker" : @"piv_filtered_by_issuer";
+}
+
++ (NSString *)stageClassificationForTokenGroupStatus:(int32_t)tokenGroupStatus
+                                  tokenGroupPIVCount:(NSUInteger)tokenGroupPIVCount
+                                     tokenCertStatus:(int32_t)tokenCertStatus
+                                  tokenCertPIVCount:(NSUInteger)tokenCertPIVCount
+                                   unfilteredStatus:(int32_t)unfilteredStatus
+                                unfilteredPIVCount:(NSUInteger)unfilteredPIVCount
+                                 currentValidStatus:(int32_t)currentValidStatus
+                              currentValidPIVCount:(NSUInteger)currentValidPIVCount
+                                 issuerFilterStatus:(int32_t)issuerFilterStatus
+                            issuerFilteredPIVCount:(NSUInteger)issuerFilteredPIVCount
+{
+    if (![self isCompletedStageStatus:tokenGroupStatus])
+    {
+        return @"token_group_query_unavailable";
+    }
+    if (![self isCompletedStageStatus:tokenCertStatus])
+    {
+        return @"token_certs_query_unavailable";
+    }
+    if (tokenGroupPIVCount == 0)
+    {
+        return tokenCertPIVCount > 0 ? @"cert_without_identity" : @"no_token_access";
+    }
+    return [self stageClassificationForUnfilteredStatus:unfilteredStatus
+                                       unfilteredPIVCount:unfilteredPIVCount
+                                      currentValidStatus:currentValidStatus
+                                   currentValidPIVCount:currentValidPIVCount
+                                     issuerFilterStatus:issuerFilterStatus
+                             issuerFilteredPIVCount:issuerFilteredPIVCount];
 }
 
 + (NSString *)pickerOutcomeSummaryForFilteredResultCount:(NSUInteger)filteredResultCount pivCount:(NSUInteger)pivCount
@@ -273,57 +557,77 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
             preferredUsed ? @"YES" : @"NO"];
 }
 
-+ (BOOL)beginIdentityInventoryCaptureForCorrelationId:(NSUUID *)correlationId
-                                            attemptId:(NSUUID *)attemptId
++ (NSString *)challengeSummaryForValues:(NSDictionary<NSString *, id> *)values
 {
-    NSString *correlationIdString = correlationId.UUIDString;
-    if (correlationIdString.length == 0)
+    return [NSString stringWithFormat:@"CBA summary path=%@ smartcard_ent=%@ sandboxed=%@ prod_status=%@ prod_count=%@ prod_piv=%@ token_group_piv=%@ token_certs_piv=%@ unfiltered_piv=%@ valid_piv=%@ issuer_piv=%@ classification=%@ preferred_used=%@ picker_shown=%@ outcome=%@ correlation_id=%@",
+            values[@"path"] ?: @"unknown",
+            values[@"smartcard_ent"] ?: MSIDCBADiagnosticUnavailable,
+            values[@"sandboxed"] ?: MSIDCBADiagnosticUnavailable,
+            values[@"prod_status"] ?: @"not_run",
+            values[@"prod_count"] ?: @0,
+            values[@"prod_piv"] ?: @0,
+            values[@"token_group_piv"] ?: @0,
+            values[@"token_certs_piv"] ?: @0,
+            values[@"unfiltered_piv"] ?: @0,
+            values[@"valid_piv"] ?: @0,
+            values[@"issuer_piv"] ?: @0,
+            values[@"classification"] ?: MSIDCBADiagnosticUnavailable,
+            values[@"preferred_used"] ?: @"NO",
+            values[@"picker_shown"] ?: @"NO",
+            values[@"outcome"] ?: @"pending",
+            values[@"correlation_id"] ?: MSIDCBADiagnosticUnavailable];
+}
+
++ (BOOL)beginIdentityInventoryCaptureForCorrelationId:(NSUUID *)correlationId
+{
+    NSString *correlationKey = MSIDCBACorrelationKey(correlationId);
+    if (correlationKey.length == 0)
     {
         return YES;
     }
-    NSString *attemptIdString = attemptId.UUIDString;
-    NSString *inventoryKey = attemptIdString.length > 0
-        ? [NSString stringWithFormat:@"%@:%@", correlationIdString, attemptIdString]
-        : correlationIdString;
 
-    @synchronized(MSIDCertAuthDiagnostics.class)
-    {
-        if (!MSIDCBADiagnosticActiveInventoryKeys)
+    __block BOOL shouldCapture = NO;
+    dispatch_sync(MSIDGetCBADiagnosticStateQueue(), ^{
+        if (!MSIDCBADiagnosticSeenCorrelationIds)
         {
-            MSIDCBADiagnosticActiveInventoryKeys = [NSMutableSet new];
+            MSIDCBADiagnosticSeenCorrelationIds = [NSMutableSet new];
         }
-        if ([MSIDCBADiagnosticActiveInventoryKeys containsObject:inventoryKey])
+        if (!MSIDCBADiagnosticChallengeStates)
         {
-            return NO;
+            MSIDCBADiagnosticChallengeStates = [NSMutableDictionary new];
         }
-        [MSIDCBADiagnosticActiveInventoryKeys addObject:inventoryKey];
-    }
-    return YES;
+        if (![MSIDCBADiagnosticSeenCorrelationIds containsObject:correlationKey])
+        {
+            [MSIDCBADiagnosticSeenCorrelationIds addObject:correlationKey];
+            MSIDCBADiagnosticChallengeStates[correlationKey] =
+                [@{@"correlation_id": correlationKey,
+                   @"path": @"embedded",
+                   @"smartcard_ent": MSIDCBADiagnosticUnavailable,
+                   @"sandboxed": MSIDCBADiagnosticUnavailable,
+                   @"prod_status": @"not_run",
+                   @"prod_count": @0,
+                   @"prod_piv": @0,
+                   @"token_group_piv": @0,
+                   @"token_certs_piv": @0,
+                   @"unfiltered_piv": @0,
+                   @"valid_piv": @0,
+                   @"issuer_piv": @0,
+                   @"classification": MSIDCBADiagnosticUnavailable,
+                   @"preferred_used": @"NO",
+                   @"picker_shown": @"NO",
+                   @"outcome": @"pending",
+                   @"inventory_complete": @NO,
+                   @"terminal_complete": @NO,
+                   @"summary_logged": @NO} mutableCopy];
+            shouldCapture = YES;
+        }
+    });
+    return shouldCapture;
 }
 
-+ (void)finishIdentityInventoryCaptureForCorrelationId:(NSUUID *)correlationId
-                                           attemptId:(NSUUID *)attemptId
-{
-    NSString *correlationIdString = correlationId.UUIDString;
-    if (correlationIdString.length == 0)
-    {
-        return;
-    }
-    NSString *attemptIdString = attemptId.UUIDString;
-    NSString *inventoryKey = attemptIdString.length > 0
-        ? [NSString stringWithFormat:@"%@:%@", correlationIdString, attemptIdString]
-        : correlationIdString;
-
-    @synchronized(MSIDCertAuthDiagnostics.class)
-    {
-        [MSIDCBADiagnosticActiveInventoryKeys removeObject:inventoryKey];
-    }
-}
-
-+ (void)captureIdentityInventoryForAttemptWithDistinguishedNames:(NSArray<NSData *> *)names
-                                                   correlationId:(NSUUID *)correlationId
-                                                       attemptId:(NSUUID *)attemptId
-                                                      completion:(void (^)(BOOL captureStarted))completion
++ (void)captureIdentityInventoryWithDistinguishedNames:(NSArray<NSData *> *)names
+                                           correlationId:(NSUUID *)correlationId
+                                              completion:(void (^)(BOOL captureStarted))completion
 {
     if (![self isEnabled])
     {
@@ -333,8 +637,7 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
         }
         return;
     }
-    if (![self beginIdentityInventoryCaptureForCorrelationId:correlationId
-                                                   attemptId:attemptId])
+    if (![self beginIdentityInventoryCaptureForCorrelationId:correlationId])
     {
         if (completion)
         {
@@ -347,11 +650,260 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
     NSUUID *correlationCopy = [correlationId copy];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
         [self captureIdentityInventoryWithDistinguishedNames:namesCopy correlationId:correlationCopy];
-        [self finishIdentityInventoryCaptureForCorrelationId:correlationCopy attemptId:attemptId];
         if (completion)
         {
             completion(YES);
         }
+    });
+}
+
++ (NSDictionary *)entitlementSummary
+{
+    SecTaskRef task = SecTaskCreateFromSelf(NULL);
+    if (!task)
+    {
+        return @{@"smartcard_ent": @"NO", @"sandboxed": @"NO"};
+    }
+
+    NSDictionary *entitlements = @{@"smartcard_ent": @"com.apple.security.smartcard",
+                                   @"sandboxed": @"com.apple.security.app-sandbox"};
+    NSMutableDictionary *summary = [NSMutableDictionary new];
+    for (NSString *key in entitlements)
+    {
+        CFErrorRef error = NULL;
+        CFTypeRef value = SecTaskCopyValueForEntitlement(task,
+                                                          (__bridge CFStringRef)entitlements[key],
+                                                          &error);
+        BOOL enabled = value
+            && ((value == kCFBooleanTrue)
+                || (CFGetTypeID(value) == CFBooleanGetTypeID()
+                    && CFBooleanGetValue((CFBooleanRef)value)));
+        summary[key] = enabled ? @"YES" : @"NO";
+        if (value)
+        {
+            CFRelease(value);
+        }
+        if (error)
+        {
+            CFRelease(error);
+        }
+    }
+    CFRelease(task);
+    return [summary copy];
+}
+
++ (BOOL)propertyValue:(id)value containsString:(NSString *)expected
+{
+    if ([value isKindOfClass:NSString.class])
+    {
+        return [value isEqualToString:expected]
+            || [value rangeOfString:expected].location != NSNotFound;
+    }
+    if ([value isKindOfClass:NSArray.class] || [value isKindOfClass:NSSet.class])
+    {
+        for (id child in value)
+        {
+            if ([self propertyValue:child containsString:expected])
+            {
+                return YES;
+            }
+        }
+    }
+    if ([value isKindOfClass:NSDictionary.class])
+    {
+        for (id child in ((NSDictionary *)value).allValues)
+        {
+            if ([self propertyValue:child containsString:expected])
+            {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
++ (nullable NSString *)extendedKeyUsageSummaryForCertificate:(SecCertificateRef)certificate
+{
+    if (!certificate)
+    {
+        return nil;
+    }
+    CFErrorRef error = NULL;
+    CFDictionaryRef valuesRef = SecCertificateCopyValues(certificate,
+                                                        (__bridge CFArrayRef)@[(id)kSecOIDExtendedKeyUsage],
+                                                        &error);
+    NSDictionary *values = CFBridgingRelease(valuesRef);
+    if (error)
+    {
+        CFRelease(error);
+    }
+    NSDictionary *entry = values[(id)kSecOIDExtendedKeyUsage];
+    id propertyValue = entry[(id)kSecPropertyKeyValue];
+    if (!propertyValue)
+    {
+        return nil;
+    }
+    BOOL clientAuth = [self propertyValue:propertyValue containsString:@"1.3.6.1.5.5.7.3.2"];
+    BOOL smartCardLogon = [self propertyValue:propertyValue containsString:@"1.3.6.1.4.1.311.20.2.2"];
+    return [NSString stringWithFormat:@"client_auth=%@ smart_card_logon=%@",
+            clientAuth ? @"YES" : @"NO",
+            smartCardLogon ? @"YES" : @"NO"];
+}
+
++ (nullable NSString *)keyUsageSummaryForCertificate:(SecCertificateRef)certificate
+{
+    if (!certificate)
+    {
+        return nil;
+    }
+    CFErrorRef error = NULL;
+    CFDictionaryRef valuesRef = SecCertificateCopyValues(certificate,
+                                                        (__bridge CFArrayRef)@[(id)kSecOIDKeyUsage],
+                                                        &error);
+    NSDictionary *values = CFBridgingRelease(valuesRef);
+    if (error)
+    {
+        CFRelease(error);
+    }
+    NSDictionary *entry = values[(id)kSecOIDKeyUsage];
+    NSNumber *usage = entry[(id)kSecPropertyKeyValue];
+    if (!entry)
+    {
+        return @"unrestricted";
+    }
+    if (![usage isKindOfClass:NSNumber.class])
+    {
+        return nil;
+    }
+    BOOL digitalSignature = (usage.unsignedLongLongValue & kSecKeyUsageDigitalSignature) != 0;
+    return [NSString stringWithFormat:@"digital_signature=%@ value=%llu",
+            digitalSignature ? @"YES" : @"NO",
+            usage.unsignedLongLongValue];
+}
+
++ (void)recordChallengeValues:(NSDictionary *)values
+               correlationId:(NSUUID *)correlationId
+{
+    NSString *correlationKey = MSIDCBACorrelationKey(correlationId);
+    if (correlationKey.length == 0)
+    {
+        return;
+    }
+    dispatch_sync(MSIDGetCBADiagnosticStateQueue(), ^{
+        NSMutableDictionary *state = MSIDCBADiagnosticChallengeStates[correlationKey];
+        if (state)
+        {
+            [state addEntriesFromDictionary:values];
+        }
+    });
+}
+
++ (void)recordChallengeForCorrelationId:(nullable NSUUID *)correlationId
+                                  path:(NSString *)path
+{
+    [self recordChallengeValues:@{@"path": path ?: @"unknown"} correlationId:correlationId];
+}
+
++ (void)recordInventoryValues:(NSDictionary *)values
+               correlationId:(NSUUID *)correlationId
+{
+    NSMutableDictionary *inventoryValues = [values mutableCopy];
+    inventoryValues[@"inventory_complete"] = @YES;
+    [self recordChallengeValues:inventoryValues correlationId:correlationId];
+    [self logSummaryIfReadyForCorrelationId:correlationId];
+}
+
++ (void)recordPreferredIdentityForCorrelationId:(nullable NSUUID *)correlationId
+                                          used:(BOOL)used
+{
+    [self recordChallengeValues:@{@"preferred_used": used ? @"YES" : @"NO"}
+                  correlationId:correlationId];
+    if (used)
+    {
+        [self completeChallengeWithCorrelationId:correlationId outcome:@"preferred_identity"];
+    }
+}
+
++ (void)recordProductionQueryForCorrelationId:(nullable NSUUID *)correlationId
+                                       status:(OSStatus)status
+                                  resultCount:(NSUInteger)resultCount
+                                     pivCount:(NSUInteger)pivCount
+{
+    [self recordChallengeValues:@{@"prod_status": @(status),
+                                  @"prod_count": @(resultCount),
+                                  @"prod_piv": @(pivCount)}
+                  correlationId:correlationId];
+    if (status != errSecSuccess)
+    {
+        NSString *outcome = status == errSecItemNotFound
+            ? @"production_query_not_found" : @"production_query_error";
+        [self completeChallengeWithCorrelationId:correlationId outcome:outcome];
+    }
+}
+
++ (void)recordPickerShownForCorrelationId:(nullable NSUUID *)correlationId
+                                    shown:(BOOL)shown
+{
+    [self recordChallengeValues:@{@"picker_shown": shown ? @"YES" : @"NO"}
+                  correlationId:correlationId];
+}
+
++ (void)recordOutcomeForCorrelationId:(nullable NSUUID *)correlationId
+                              outcome:(NSString *)outcome
+{
+    [self completeChallengeWithCorrelationId:correlationId outcome:outcome];
+}
+
++ (void)completeChallengeWithCorrelationId:(nullable NSUUID *)correlationId
+                                  outcome:(NSString *)outcome
+{
+    NSString *correlationKey = MSIDCBACorrelationKey(correlationId);
+    if (correlationKey.length == 0)
+    {
+        return;
+    }
+    dispatch_sync(MSIDGetCBADiagnosticStateQueue(), ^{
+        NSMutableDictionary *state = MSIDCBADiagnosticChallengeStates[correlationKey];
+        if (state && ![state[@"terminal_complete"] boolValue])
+        {
+            state[@"outcome"] = outcome ?: @"unknown";
+            state[@"terminal_complete"] = @YES;
+        }
+    });
+    [self logSummaryIfReadyForCorrelationId:correlationId];
+}
+
++ (void)logSummaryIfReadyForCorrelationId:(nullable NSUUID *)correlationId
+{
+    NSString *correlationKey = MSIDCBACorrelationKey(correlationId);
+    if (correlationKey.length == 0)
+    {
+        return;
+    }
+
+    __block NSString *summary = nil;
+    dispatch_sync(MSIDGetCBADiagnosticStateQueue(), ^{
+        NSMutableDictionary *state = MSIDCBADiagnosticChallengeStates[correlationKey];
+        if (state
+            && [state[@"inventory_complete"] boolValue]
+            && [state[@"terminal_complete"] boolValue]
+            && ![state[@"summary_logged"] boolValue])
+        {
+            state[@"summary_logged"] = @YES;
+            summary = [self challengeSummaryForValues:[state copy]];
+        }
+    });
+    if (summary)
+    {
+        MSID_CBA_DIAGNOSTIC_LOG(correlationId, @"%@", summary);
+    }
+}
+
++ (void)resetDiagnosticState
+{
+    dispatch_sync(MSIDGetCBADiagnosticStateQueue(), ^{
+        MSIDCBADiagnosticSeenCorrelationIds = [NSMutableSet new];
+        MSIDCBADiagnosticChallengeStates = [NSMutableDictionary new];
     });
 }
 
@@ -372,35 +924,81 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
         }
     }
     [tokenHashes sortUsingSelector:@selector(compare:)];
-    MSID_LOG_WITH_CORR(MSIDLogLevelInfo, correlationId,
-                       @"CBA diagnostics token_inventory status=0 token_count=%lu piv_token_present=%@ piv_token_count=%lu token_id_hashes=%@",
-                       (unsigned long)tokenIDs.count, pivTokenCount > 0 ? @"YES" : @"NO",
-                       (unsigned long)pivTokenCount, tokenHashes);
-    MSID_LOG_WITH_CORR(MSIDLogLevelInfo, correlationId,
-                       @"CBA diagnostics acceptable_dn_hashes=%@",
-                       [self hashesForDistinguishedNames:names]);
+    NSDictionary *entitlements = [self entitlementSummary];
+    MSID_CBA_DIAGNOSTIC_LOG(correlationId,
+                            @"CBA diagnostics entitlement smartcard=%@ sandboxed=%@",
+                            entitlements[@"smartcard_ent"], entitlements[@"sandboxed"]);
+    MSID_CBA_DIAGNOSTIC_LOG(correlationId,
+                            @"CBA diagnostics token_inventory status=0 token_count=%lu piv_token_present=%@ piv_token_count=%lu token_id_hashes=%@",
+                            (unsigned long)tokenIDs.count, pivTokenCount > 0 ? @"YES" : @"NO",
+                            (unsigned long)pivTokenCount, tokenHashes);
+    MSID_CBA_DIAGNOSTIC_LOG(correlationId,
+                            @"CBA diagnostics acceptable_dn_hashes=%@ acceptable_dns=%@",
+                            [self hashesForDistinguishedNames:names],
+                            [self acceptableDistinguishedNameLogs:names]);
 
-    NSDictionary *unfiltered = [self stageResultForName:@"unfiltered" validityFilter:NO issuers:nil acceptableNames:names correlationId:correlationId];
-    NSDictionary *currentValid = [self stageResultForName:@"current_valid" validityFilter:YES issuers:nil acceptableNames:names correlationId:correlationId];
-    NSDictionary *issuerFiltered = [self stageResultForName:@"issuer_filtered" validityFilter:YES issuers:names acceptableNames:names correlationId:correlationId];
+    NSDictionary *tokenGroup = [self stageResultForName:@"token_group"
+                                                  query:[self tokenIdentityQueryForClass:kSecClassIdentity]
+                                               itemType:SecIdentityGetTypeID()
+                                        acceptableNames:names
+                                          correlationId:correlationId];
+    NSDictionary *tokenCerts = [self stageResultForName:@"token_certs"
+                                                 query:[self tokenIdentityQueryForClass:kSecClassCertificate]
+                                              itemType:SecCertificateGetTypeID()
+                                       acceptableNames:names
+                                         correlationId:correlationId];
+    NSDictionary *unfiltered = [self stageResultForName:@"unfiltered"
+                                                  query:[self diagnosticIdentityQueryWithIssuers:nil
+                                                                                   validityFilter:NO]
+                                               itemType:SecIdentityGetTypeID()
+                                        acceptableNames:names
+                                          correlationId:correlationId];
+    NSDictionary *currentValid = [self stageResultForName:@"current_valid"
+                                                    query:[self diagnosticIdentityQueryWithIssuers:nil
+                                                                                     validityFilter:YES]
+                                                 itemType:SecIdentityGetTypeID()
+                                          acceptableNames:names
+                                            correlationId:correlationId];
+    NSDictionary *issuerFiltered = [self stageResultForName:@"issuer_filtered"
+                                                      query:[self diagnosticIdentityQueryWithIssuers:names
+                                                                                       validityFilter:YES]
+                                                   itemType:SecIdentityGetTypeID()
+                                            acceptableNames:names
+                                              correlationId:correlationId];
     NSString *classification =
-        [self stageClassificationForUnfilteredStatus:[unfiltered[@"status"] intValue]
-                                 unfilteredPIVCount:[unfiltered[@"piv_count"] unsignedIntegerValue]
-                                  currentValidStatus:[currentValid[@"status"] intValue]
-                               currentValidPIVCount:[currentValid[@"piv_count"] unsignedIntegerValue]
-                                    issuerFilterStatus:[issuerFiltered[@"status"] intValue]
-                                issuerFilteredPIVCount:[issuerFiltered[@"piv_count"] unsignedIntegerValue]];
-    MSID_LOG_WITH_CORR(MSIDLogLevelInfo, correlationId,
-                       @"CBA diagnostics stage_classification classification=%@", classification);
+        [self stageClassificationForTokenGroupStatus:[tokenGroup[@"status"] intValue]
+                                  tokenGroupPIVCount:[tokenGroup[@"piv_count"] unsignedIntegerValue]
+                                     tokenCertStatus:[tokenCerts[@"status"] intValue]
+                                  tokenCertPIVCount:[tokenCerts[@"piv_count"] unsignedIntegerValue]
+                                   unfilteredStatus:[unfiltered[@"status"] intValue]
+                                unfilteredPIVCount:[unfiltered[@"piv_count"] unsignedIntegerValue]
+                                 currentValidStatus:[currentValid[@"status"] intValue]
+                              currentValidPIVCount:[currentValid[@"piv_count"] unsignedIntegerValue]
+                                 issuerFilterStatus:[issuerFiltered[@"status"] intValue]
+                            issuerFilteredPIVCount:[issuerFiltered[@"piv_count"] unsignedIntegerValue]];
+    MSID_CBA_DIAGNOSTIC_LOG(correlationId,
+                            @"CBA diagnostics stage_classification classification=%@",
+                            classification);
+    [self recordInventoryValues:@{@"smartcard_ent": entitlements[@"smartcard_ent"],
+                                  @"sandboxed": entitlements[@"sandboxed"],
+                                  @"token_group_piv": tokenGroup[@"piv_count"],
+                                  @"token_certs_piv": tokenCerts[@"piv_count"],
+                                  @"unfiltered_piv": unfiltered[@"piv_count"],
+                                  @"valid_piv": currentValid[@"piv_count"],
+                                  @"issuer_piv": issuerFiltered[@"piv_count"],
+                                  @"classification": classification}
+                  correlationId:correlationId];
 }
 
-+ (NSArray *)identitiesFromQueryResult:(nullable id)result
++ (NSArray *)referencesFromQueryResult:(nullable id)result
 {
     if ([result isKindOfClass:NSArray.class])
     {
         return result;
     }
-    if (result && CFGetTypeID((__bridge CFTypeRef)result) == SecIdentityGetTypeID())
+    if (result
+        && (CFGetTypeID((__bridge CFTypeRef)result) == SecIdentityGetTypeID()
+            || CFGetTypeID((__bridge CFTypeRef)result) == SecCertificateGetTypeID()))
     {
         return @[result];
     }
@@ -408,49 +1006,56 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
 }
 
 + (NSDictionary *)stageResultForName:(NSString *)name
-                       validityFilter:(BOOL)validityFilter
-                              issuers:(nullable NSArray<NSData *> *)issuers
-                       acceptableNames:(NSArray<NSData *> *)acceptableNames
+                                query:(NSDictionary *)query
+                             itemType:(CFTypeID)itemType
+                      acceptableNames:(NSArray<NSData *> *)acceptableNames
                         correlationId:(NSUUID *)correlationId
 {
-    NSDictionary *query = [self diagnosticIdentityQueryWithIssuers:issuers
-                                                    validityFilter:validityFilter];
     CFTypeRef result = NULL;
     OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
     id retainedResult = result ? CFBridgingRelease(result) : nil;
-    NSArray *identities = [self identitiesFromQueryResult:retainedResult];
+    NSArray *references = [self referencesFromQueryResult:retainedResult];
     NSUInteger pivCount = 0;
-    for (id identity in identities)
+    for (id reference in references)
     {
-        if (CFGetTypeID((__bridge CFTypeRef)identity) != SecIdentityGetTypeID())
+        if (CFGetTypeID((__bridge CFTypeRef)reference) != itemType)
         {
             continue;
         }
-        NSDictionary *details = [self identityDiagnostics:(__bridge SecIdentityRef)identity
-                              acceptableDistinguishedNames:acceptableNames];
+        NSDictionary *details = itemType == SecIdentityGetTypeID()
+            ? [self identityDiagnostics:(__bridge SecIdentityRef)reference
+                  acceptableDistinguishedNames:acceptableNames]
+            : [self certificateDiagnostics:(__bridge SecCertificateRef)reference
+                           acceptableNames:acceptableNames
+                               hashSummary:[self certificateHashSummary:(__bridge SecCertificateRef)reference]];
         pivCount += [details[@"is_piv"] boolValue] ? 1 : 0;
-        MSID_LOG_WITH_CORR(MSIDLogLevelInfo, correlationId,
-                           @"CBA diagnostics identity_stage stage=%@ fingerprint=%@ token_id_hash=%@ is_piv=%@ token_status=%@ current_valid=%@ signing=%@ client_auth_trust=%@ trust_error_domain=%@ trust_error_code=%@ network_fetch=%@ chain_count=%lu chain_fingerprints=%@ certificate_dn_hashes=%@ acceptable_dn_match=%@ acceptable_dn_match_normalized=%@ trust_interpretation=%@",
-                           name, details[@"fingerprint"], details[@"token_hash"],
-                           [details[@"is_piv"] boolValue] ? @"YES" : @"NO", details[@"token_status"],
-                           details[@"current_valid"], details[@"signing"],
-                           details[@"trust_success"], details[@"trust_domain"], details[@"trust_code"],
-                           details[@"network_fetch"],
-                           (unsigned long)[details[@"chain_count"] unsignedIntegerValue],
-                           details[@"chain_fingerprints"], details[@"certificate_dn_hashes"],
-                           details[@"acceptable_dn_match"], details[@"acceptable_dn_match_normalized"],
-                           details[@"trust_interpretation"]);
+        MSID_CBA_DIAGNOSTIC_LOG(correlationId,
+                                @"CBA diagnostics identity_stage stage=%@ fingerprint=%@ token_id_hash=%@ is_piv=%@ token_status=%@ issuer_dn=%@ client_auth_eku=%@ smart_card_logon_eku=%@ key_usage=%@ current_valid=%@ client_auth_trust=%@ trust_error_domain=%@ trust_error_code=%@ network_fetch=%@ chain_count=%lu chain_fingerprints=%@ issuer_dn_hash=%@ acceptable_dn_match=%@ acceptable_dn_match_chain=%@ trust_interpretation=%@",
+                                name, details[@"fingerprint"], details[@"token_hash"],
+                                [details[@"is_piv"] boolValue] ? @"YES" : @"NO", details[@"token_status"],
+                                details[@"issuer_dn"], details[@"client_auth_eku"],
+                                details[@"smart_card_logon_eku"], details[@"key_usage"],
+                                details[@"current_valid"], details[@"trust_success"],
+                                details[@"trust_domain"], details[@"trust_code"],
+                                details[@"network_fetch"],
+                                (unsigned long)[details[@"chain_count"] unsignedIntegerValue],
+                                details[@"chain_fingerprints"], details[@"issuer_dn_hash"],
+                                details[@"acceptable_dn_match"], details[@"acceptable_dn_match_chain"],
+                                details[@"trust_interpretation"]);
         if (![details[@"trust_success"] isEqualToString:@"YES"])
         {
-            MSID_LOG_WITH_CORR(MSIDLogLevelInfo, correlationId,
-                               @"CBA diagnostics trust_failure network_fetch=NO trust_status=%@ trust_error_domain=%@ trust_error_code=%@ interpretation=%@",
-                               details[@"trust_success"], details[@"trust_domain"], details[@"trust_code"],
-                               details[@"trust_interpretation"]);
+            MSID_CBA_DIAGNOSTIC_LOG(correlationId,
+                                    @"CBA diagnostics trust_failure network_fetch=NO trust_status=%@ trust_error_domain=%@ trust_error_code=%@ interpretation=%@",
+                                    details[@"trust_success"], details[@"trust_domain"], details[@"trust_code"],
+                                    details[@"trust_interpretation"]);
         }
     }
-    MSID_LOG_WITH_CORR(MSIDLogLevelInfo, correlationId, @"CBA diagnostics stage_summary %@",
-                       [self stageSummaryForStage:name status:status identityCount:identities.count pivCount:pivCount]);
-    return @{@"status": @(status), @"result_count": @(identities.count), @"piv_count": @(pivCount)};
+    MSID_CBA_DIAGNOSTIC_LOG(correlationId, @"CBA diagnostics stage_summary %@",
+                            [self stageSummaryForStage:name
+                                                status:status
+                                          identityCount:references.count
+                                              pivCount:pivCount]);
+    return @{@"status": @(status), @"result_count": @(references.count), @"piv_count": @(pivCount)};
 }
 
 + (nullable NSString *)fingerprintForIdentity:(SecIdentityRef)identity
@@ -500,38 +1105,70 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
              @"token_status": @(tokenStatus)};
 }
 
++ (NSDictionary *)certificateHashSummary:(SecCertificateRef)certificate
+{
+    if (!certificate)
+    {
+        return @{@"fingerprint": MSIDCBADiagnosticUnavailable,
+                 @"token_hash": MSIDCBADiagnosticUnavailable,
+                 @"is_piv": @NO,
+                 @"token_status": @(errSecParam)};
+    }
+
+    NSDictionary *query = @{(id)kSecClass: (id)kSecClassCertificate,
+                            (id)kSecMatchItemList: @[(__bridge id)certificate],
+                            (id)kSecReturnAttributes: @YES,
+                            (id)kSecMatchLimit: (id)kSecMatchLimitOne};
+    CFTypeRef result = NULL;
+    OSStatus tokenStatus = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
+    id retainedResult = tokenStatus == errSecSuccess && result ? CFBridgingRelease(result) : nil;
+    if (tokenStatus != errSecSuccess && result)
+    {
+        CFRelease(result);
+    }
+    NSDictionary *attributes = [retainedResult isKindOfClass:NSDictionary.class] ? retainedResult : nil;
+    id tokenIDValue = attributes[(id)kSecAttrTokenID];
+    NSString *tokenID = [tokenIDValue isKindOfClass:NSString.class] ? tokenIDValue : nil;
+    NSString *tokenHash = [self sha256HashForData:[tokenID dataUsingEncoding:NSUTF8StringEncoding]];
+    NSString *fingerprint =
+        [self sha256HashForData:CFBridgingRelease(SecCertificateCopyData(certificate))];
+    return @{@"fingerprint": fingerprint ?: MSIDCBADiagnosticUnavailable,
+             @"token_hash": tokenHash ?: MSIDCBADiagnosticUnavailable,
+             @"is_piv": @([tokenID hasPrefix:MSIDCBADiagnosticPIVTokenIDPrefix]),
+             @"token_status": @(tokenStatus)};
+}
+
++ (nullable NSData *)rawIssuerForCertificate:(SecCertificateRef)certificate
+{
+    CFDataRef issuer = MSIDCopyCertificateSequence(certificate, "SecCertificateCopyIssuerSequence");
+    return issuer ? CFBridgingRelease(issuer) : nil;
+}
+
++ (nullable NSData *)rawSubjectForCertificate:(SecCertificateRef)certificate
+{
+    CFDataRef subject = MSIDCopyCertificateSequence(certificate, "SecCertificateCopySubjectSequence");
+    return subject ? CFBridgingRelease(subject) : nil;
+}
+
 + (NSDictionary *)distinguishedNameSequencesForCertificate:(SecCertificateRef)certificate
 {
     NSMutableDictionary *sequences = [NSMutableDictionary new];
-    CFDataRef rawIssuer = MSIDCopyCertificateSequence(certificate, "SecCertificateCopyIssuerSequence");
+    NSData *rawIssuer = [self rawIssuerForCertificate:certificate];
     if (rawIssuer)
     {
-        sequences[@"issuer_raw"] = CFBridgingRelease(rawIssuer);
+        sequences[@"issuer_raw"] = rawIssuer;
     }
-    CFDataRef rawSubject = MSIDCopyCertificateSequence(certificate, "SecCertificateCopySubjectSequence");
+    NSData *rawSubject = [self rawSubjectForCertificate:certificate];
     if (rawSubject)
     {
-        sequences[@"subject_raw"] = CFBridgingRelease(rawSubject);
-    }
-    CFDataRef normalizedIssuer = SecCertificateCopyNormalizedIssuerSequence(certificate);
-    if (normalizedIssuer)
-    {
-        sequences[@"issuer_normalized"] = CFBridgingRelease(normalizedIssuer);
-    }
-    CFDataRef normalizedSubject = SecCertificateCopyNormalizedSubjectSequence(certificate);
-    if (normalizedSubject)
-    {
-        sequences[@"subject_normalized"] = CFBridgingRelease(normalizedSubject);
+        sequences[@"subject_raw"] = rawSubject;
     }
     return [sequences copy];
 }
 
 + (NSDictionary *)distinguishedNameHashSummaryForSequences:(NSDictionary *)sequences
 {
-    return @{@"issuer_raw": [self sha256HashForData:sequences[@"issuer_raw"]] ?: MSIDCBADiagnosticUnavailable,
-             @"subject_raw": [self sha256HashForData:sequences[@"subject_raw"]] ?: MSIDCBADiagnosticUnavailable,
-             @"issuer_normalized": [self sha256HashForData:sequences[@"issuer_normalized"]] ?: MSIDCBADiagnosticUnavailable,
-             @"subject_normalized": [self sha256HashForData:sequences[@"subject_normalized"]] ?: MSIDCBADiagnosticUnavailable};
+    return @{@"issuer_raw": [self sha256HashForData:sequences[@"issuer_raw"]] ?: MSIDCBADiagnosticUnavailable};
 }
 
 + (NSDictionary *)distinguishedNameHashSummaryForCertificate:(SecCertificateRef)certificate
@@ -542,29 +1179,23 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
 
 + (void)appendDistinguishedNameDiagnosticsForCertificate:(SecCertificateRef)certificate
                                                rawNames:(NSMutableArray<NSData *> *)rawNames
-                                        normalizedNames:(NSMutableArray<NSData *> *)normalizedNames
+                                            directNames:(NSMutableArray<NSData *> *)directNames
                                               hashSummaries:(NSMutableArray<NSDictionary *> *)hashSummaries
 {
     NSDictionary *sequences = [self distinguishedNameSequencesForCertificate:certificate];
     NSData *rawIssuer = sequences[@"issuer_raw"];
     NSData *rawSubject = sequences[@"subject_raw"];
-    NSData *normalizedIssuer = sequences[@"issuer_normalized"];
-    NSData *normalizedSubject = sequences[@"subject_normalized"];
     if (rawIssuer)
     {
         [rawNames addObject:rawIssuer];
+        if (directNames.count == 0)
+        {
+            [directNames addObject:rawIssuer];
+        }
     }
     if (rawSubject)
     {
         [rawNames addObject:rawSubject];
-    }
-    if (normalizedIssuer)
-    {
-        [normalizedNames addObject:normalizedIssuer];
-    }
-    if (normalizedSubject)
-    {
-        [normalizedNames addObject:normalizedSubject];
     }
     [hashSummaries addObject:[self distinguishedNameHashSummaryForSequences:sequences]];
 }
@@ -572,115 +1203,151 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
 + (NSDictionary *)identityDiagnostics:(SecIdentityRef)identity
           acceptableDistinguishedNames:(NSArray<NSData *> *)acceptableNames
 {
-    NSMutableDictionary *details = [[self identityHashSummary:identity] mutableCopy];
-    NSString *currentValid = MSIDCBADiagnosticUnavailable;
-    NSString *signing = MSIDCBADiagnosticUnavailable;
-    NSDictionary *trust = nil;
-    NSMutableArray<NSData *> *rawNames = [NSMutableArray new];
-    NSMutableArray<NSData *> *normalizedNames = [NSMutableArray new];
-    NSMutableArray<NSDictionary *> *certificateDNHashSummaries = [NSMutableArray new];
+    NSDictionary *hashSummary = [self identityHashSummary:identity];
     SecCertificateRef certificate = NULL;
     OSStatus status = SecIdentityCopyCertificate(identity, &certificate);
     if (status == errSecSuccess && certificate)
     {
-        [self appendDistinguishedNameDiagnosticsForCertificate:certificate
-                                                      rawNames:rawNames
-                                               normalizedNames:normalizedNames
-                                                  hashSummaries:certificateDNHashSummaries];
-        NSArray *keys = @[(id)kSecOIDX509V1ValidityNotBefore,
-                          (id)kSecOIDX509V1ValidityNotAfter, (id)kSecOIDKeyUsage];
-        CFErrorRef valuesError = NULL;
-        CFDictionaryRef valuesRef = SecCertificateCopyValues(certificate, (__bridge CFArrayRef)keys, &valuesError);
-        NSDictionary *values = CFBridgingRelease(valuesRef);
-        if (valuesError)
-        {
-            CFRelease(valuesError);
-        }
-        NSDictionary *notBeforeEntry = values[(id)kSecOIDX509V1ValidityNotBefore];
-        NSDictionary *notAfterEntry = values[(id)kSecOIDX509V1ValidityNotAfter];
-        NSNumber *notBefore = notBeforeEntry[(id)kSecPropertyKeyValue];
-        NSNumber *notAfter = notAfterEntry[(id)kSecPropertyKeyValue];
-        if ([notBefore isKindOfClass:NSNumber.class] && [notAfter isKindOfClass:NSNumber.class])
-        {
-            NSTimeInterval now = NSDate.date.timeIntervalSinceReferenceDate;
-            currentValid = now >= notBefore.doubleValue && now <= notAfter.doubleValue ? @"YES" : @"NO";
-        }
-        NSDictionary *usageEntry = values[(id)kSecOIDKeyUsage];
-        NSNumber *usage = usageEntry[(id)kSecPropertyKeyValue];
-        if (!usageEntry)
-        {
-            signing = @"allowed_unrestricted";
-        }
-        else if ([usage isKindOfClass:NSNumber.class])
-        {
-            signing = ((SecKeyUsage)usage.unsignedLongLongValue & kSecKeyUsageDigitalSignature)
-                ? @"allowed" : @"not_allowed";
-        }
-        SecPolicyRef policy = SecPolicyCreateSSL(false, NULL);
-        SecTrustRef trustRef = NULL;
-        status = SecTrustCreateWithCertificates(certificate, policy, &trustRef);
-        CFRelease(policy);
-        if (status == errSecSuccess && trustRef)
-        {
-            status = SecTrustSetNetworkFetchAllowed(trustRef, false);
-            if (status == errSecSuccess)
-            {
-                CFErrorRef trustError = NULL;
-                BOOL success = SecTrustEvaluateWithError(trustRef, &trustError);
-                NSError *error = CFBridgingRelease(trustError);
-                BOOL useModernTrustChainAPI = NO;
-                if (@available(macOS 12.0, *))
-                {
-                    useModernTrustChainAPI = YES;
-                }
-                NSArray *chain = [self certificatesFromTrust:trustRef
-                                              useModernAPI:useModernTrustChainAPI];
-                NSMutableArray<NSString *> *chainFingerprints = [NSMutableArray arrayWithCapacity:chain.count];
-                for (id object in chain)
-                {
-                    if (CFGetTypeID((__bridge CFTypeRef)object) != SecCertificateGetTypeID())
-                    {
-                        continue;
-                    }
-                    SecCertificateRef chainCertificate = (__bridge SecCertificateRef)object;
-                    NSString *hash = [self sha256HashForData:CFBridgingRelease(SecCertificateCopyData(chainCertificate))];
-                    if (hash)
-                    {
-                        [chainFingerprints addObject:hash];
-                    }
-                    if (!CFEqual(chainCertificate, certificate))
-                    {
-                        [self appendDistinguishedNameDiagnosticsForCertificate:chainCertificate
-                                                                       rawNames:rawNames
-                                                                normalizedNames:normalizedNames
-                                                                   hashSummaries:certificateDNHashSummaries];
-                    }
-                }
-                trust = @{@"trust_success": success ? @"YES" : @"NO",
-                          @"trust_domain": error.domain ?: @"none", @"trust_code": @(error.code),
-                          @"chain_count": @(chain.count), @"chain_fingerprints": [chainFingerprints copy],
-                          @"network_fetch": @"NO",
-                          @"trust_interpretation": success ? @"trust_validated"
-                              : @"missing_intermediate_is_local_chain_build_diagnostic_not_bad_card_evidence"};
-            }
-        }
-        if (trustRef)
-        {
-            CFRelease(trustRef);
-        }
+        NSDictionary *details = [self certificateDiagnostics:certificate
+                                             acceptableNames:acceptableNames
+                                                 hashSummary:hashSummary];
         CFRelease(certificate);
+        return details;
     }
-    if (![trust objectForKey:@"trust_success"])
+
+    NSMutableDictionary *details = [hashSummary mutableCopy];
+    details[@"current_valid"] = MSIDCBADiagnosticUnavailable;
+    details[@"key_usage"] = MSIDCBADiagnosticUnavailable;
+    details[@"extended_key_usage"] = MSIDCBADiagnosticUnavailable;
+    details[@"client_auth_eku"] = MSIDCBADiagnosticUnavailable;
+    details[@"smart_card_logon_eku"] = MSIDCBADiagnosticUnavailable;
+    details[@"issuer_dn"] = MSIDCBADiagnosticUnavailable;
+    details[@"issuer_dn_hash"] = MSIDCBADiagnosticUnavailable;
+    details[@"acceptable_dn_match"] = MSIDCBADiagnosticUnavailable;
+    details[@"acceptable_dn_match_chain"] = MSIDCBADiagnosticUnavailable;
+    [details addEntriesFromDictionary:[self trustFailureSummaryWithStatus:status]];
+    return [details copy];
+}
+
++ (NSDictionary *)certificateDiagnostics:(SecCertificateRef)certificate
+                        acceptableNames:(NSArray<NSData *> *)acceptableNames
+                            hashSummary:(NSDictionary *)hashSummary
+{
+    NSMutableDictionary *details = [hashSummary mutableCopy];
+    NSMutableArray<NSData *> *chainNames = [NSMutableArray new];
+    NSMutableArray<NSData *> *directIssuerNames = [NSMutableArray new];
+    NSMutableArray<NSDictionary *> *issuerHashSummaries = [NSMutableArray new];
+    [self appendDistinguishedNameDiagnosticsForCertificate:certificate
+                                                   rawNames:chainNames
+                                                directNames:directIssuerNames
+                                               hashSummaries:issuerHashSummaries];
+
+    NSString *currentValid = MSIDCBADiagnosticUnavailable;
+    NSArray *validityKeys = @[(id)kSecOIDX509V1ValidityNotBefore,
+                              (id)kSecOIDX509V1ValidityNotAfter];
+    CFErrorRef valuesError = NULL;
+    CFDictionaryRef valuesRef = SecCertificateCopyValues(certificate,
+                                                        (__bridge CFArrayRef)validityKeys,
+                                                        &valuesError);
+    NSDictionary *values = CFBridgingRelease(valuesRef);
+    if (valuesError)
+    {
+        CFRelease(valuesError);
+    }
+    NSDictionary *notBeforeEntry = values[(id)kSecOIDX509V1ValidityNotBefore];
+    NSDictionary *notAfterEntry = values[(id)kSecOIDX509V1ValidityNotAfter];
+    NSNumber *notBefore = notBeforeEntry[(id)kSecPropertyKeyValue];
+    NSNumber *notAfter = notAfterEntry[(id)kSecPropertyKeyValue];
+    if ([notBefore isKindOfClass:NSNumber.class] && [notAfter isKindOfClass:NSNumber.class])
+    {
+        NSTimeInterval now = NSDate.date.timeIntervalSinceReferenceDate;
+        currentValid = now >= notBefore.doubleValue && now <= notAfter.doubleValue ? @"YES" : @"NO";
+    }
+
+    NSString *extendedKeyUsage = [self extendedKeyUsageSummaryForCertificate:certificate]
+        ?: MSIDCBADiagnosticUnavailable;
+    NSString *keyUsage = [self keyUsageSummaryForCertificate:certificate]
+        ?: MSIDCBADiagnosticUnavailable;
+    NSData *rawIssuer = [self rawIssuerForCertificate:certificate];
+    NSString *issuerDN = [self readableDistinguishedNameForDER:rawIssuer]
+        ?: MSIDCBADiagnosticUnavailable;
+    NSString *issuerHash = [self sha256HashForData:rawIssuer] ?: MSIDCBADiagnosticUnavailable;
+
+    NSDictionary *trust = nil;
+    SecPolicyRef policy = SecPolicyCreateSSL(false, NULL);
+    SecTrustRef trustRef = NULL;
+    OSStatus status = SecTrustCreateWithCertificates(certificate, policy, &trustRef);
+    CFRelease(policy);
+    if (status == errSecSuccess && trustRef)
+    {
+        status = SecTrustSetNetworkFetchAllowed(trustRef, false);
+        if (status == errSecSuccess)
+        {
+            CFErrorRef trustError = NULL;
+            BOOL success = SecTrustEvaluateWithError(trustRef, &trustError);
+            NSError *error = CFBridgingRelease(trustError);
+            BOOL useModernTrustChainAPI = NO;
+            if (@available(macOS 12.0, *))
+            {
+                useModernTrustChainAPI = YES;
+            }
+            NSArray *chain = [self certificatesFromTrust:trustRef
+                                          useModernAPI:useModernTrustChainAPI];
+            NSMutableArray<NSString *> *chainFingerprints = [NSMutableArray arrayWithCapacity:chain.count];
+            for (id object in chain)
+            {
+                if (CFGetTypeID((__bridge CFTypeRef)object) != SecCertificateGetTypeID())
+                {
+                    continue;
+                }
+                SecCertificateRef chainCertificate = (__bridge SecCertificateRef)object;
+                NSString *hash = [self sha256HashForData:
+                                  CFBridgingRelease(SecCertificateCopyData(chainCertificate))];
+                if (hash)
+                {
+                    [chainFingerprints addObject:hash];
+                }
+                if (!CFEqual(chainCertificate, certificate))
+                {
+                    [self appendDistinguishedNameDiagnosticsForCertificate:chainCertificate
+                                                                   rawNames:chainNames
+                                                                directNames:directIssuerNames
+                                                               hashSummaries:issuerHashSummaries];
+                }
+            }
+            trust = @{@"trust_success": success ? @"YES" : @"NO",
+                      @"trust_domain": error.domain ?: @"none",
+                      @"trust_code": @(error.code),
+                      @"chain_count": @(chain.count),
+                      @"chain_fingerprints": [chainFingerprints copy],
+                      @"network_fetch": @"NO",
+                      @"trust_interpretation": success ? @"trust_validated"
+                          : @"missing_intermediate_is_local_chain_build_diagnostic_not_bad_card_evidence"};
+        }
+    }
+    if (trustRef)
+    {
+        CFRelease(trustRef);
+    }
+    if (!trust)
     {
         trust = [self trustFailureSummaryWithStatus:status];
     }
+
     NSDictionary *distinguishedNameMatch =
         [self distinguishedNameMatchSummaryWithAcceptableNames:acceptableNames
-                                                rawIdentityNames:rawNames
-                                         normalizedIdentityNames:normalizedNames];
+                                             directIssuerNames:directIssuerNames
+                                                    chainNames:chainNames];
     details[@"current_valid"] = currentValid;
-    details[@"signing"] = signing;
-    details[@"certificate_dn_hashes"] = [certificateDNHashSummaries copy];
+    details[@"key_usage"] = keyUsage;
+    details[@"extended_key_usage"] = extendedKeyUsage;
+    details[@"client_auth_eku"] = [extendedKeyUsage containsString:@"client_auth=YES"] ? @"YES"
+        : ([extendedKeyUsage isEqualToString:MSIDCBADiagnosticUnavailable] ? MSIDCBADiagnosticUnavailable : @"NO");
+    details[@"smart_card_logon_eku"] = [extendedKeyUsage containsString:@"smart_card_logon=YES"] ? @"YES"
+        : ([extendedKeyUsage isEqualToString:MSIDCBADiagnosticUnavailable] ? MSIDCBADiagnosticUnavailable : @"NO");
+    details[@"issuer_dn"] = issuerDN;
+    details[@"issuer_dn_hash"] = issuerHash;
+    details[@"certificate_dn_hashes"] = [issuerHashSummaries copy];
     [details addEntriesFromDictionary:distinguishedNameMatch];
     [details addEntriesFromDictionary:trust];
     return [details copy];
@@ -714,7 +1381,7 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
 
 + (nullable NSDictionary *)pickerSummaryForQueryResult:(nullable id)queryResult
 {
-    NSArray *identities = [self identitiesFromQueryResult:queryResult];
+    NSArray *identities = [self referencesFromQueryResult:queryResult];
     NSMutableArray<NSString *> *fingerprints = [NSMutableArray arrayWithCapacity:identities.count];
     NSMutableArray<NSString *> *tokenHashes = [NSMutableArray arrayWithCapacity:identities.count];
     NSUInteger pivCount = 0;
@@ -736,6 +1403,7 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
 }
 
 + (void)logProductionQueryForStatus:(OSStatus)status
+                            query:(NSDictionary *)query
                            summary:(NSDictionary *)summary
                      correlationId:(NSUUID *)correlationId
 {
@@ -743,9 +1411,15 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
                                                 resultCount:[summary[@"result_count"] unsignedIntegerValue]
                                                    pivCount:[summary[@"piv_count"] unsignedIntegerValue]
                                        candidateFingerprints:summary[@"passed_fingerprints"]
-                                         candidateTokenIDHashes:summary[@"passed_token_id_hashes"]];
-    MSID_LOG_WITH_CORR(MSIDLogLevelInfo, correlationId,
-                       @"CBA diagnostics production_query_summary %@", result);
+                                         candidateTokenIDHashes:summary[@"passed_token_id_hashes"]
+                                                   queryKeys:[self queryKeyNamesForQuery:query]
+                                                  issuerCount:[query[(id)kSecMatchIssuers] count]];
+    MSID_CBA_DIAGNOSTIC_LOG(correlationId,
+                            @"CBA diagnostics production_query_summary %@", result);
+    [self recordProductionQueryForCorrelationId:correlationId
+                                         status:status
+                                    resultCount:[summary[@"result_count"] unsignedIntegerValue]
+                                       pivCount:[summary[@"piv_count"] unsignedIntegerValue]];
 }
 
 + (void)logPickerOutcomeForSummary:(NSDictionary *)summary
@@ -768,7 +1442,9 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
                                                     passedTokenIDHashes:summary[@"passed_token_id_hashes"]
                                                                 outcome:selectedIdentity ? @"selected" : @"cancelled"
                                                     selectedFingerprint:selectedFingerprint];
-    MSID_LOG_WITH_CORR(MSIDLogLevelInfo, correlationId, @"CBA diagnostics picker_summary %@", result);
+    MSID_CBA_DIAGNOSTIC_LOG(correlationId, @"CBA diagnostics picker_summary %@", result);
+    [self recordOutcomeForCorrelationId:correlationId
+                                outcome:selectedIdentity ? @"selected" : @"cancelled"];
 }
 
 + (BOOL)isCompletedStageStatus:(OSStatus)status
@@ -804,6 +1480,23 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
 {
     NSString *host = challenge.protectionSpace.host;
     NSArray<NSData*> *distinguishedNames = challenge.protectionSpace.distinguishedNames;
+    NSUUID *correlationId = context.correlationId;
+    if ([MSIDCertAuthDiagnostics isEnabled])
+    {
+        [MSIDCertAuthDiagnostics captureIdentityInventoryWithDistinguishedNames:distinguishedNames
+                                                                  correlationId:correlationId
+                                                                     completion:nil];
+        [MSIDCertAuthDiagnostics recordChallengeForCorrelationId:correlationId path:@"embedded"];
+        MSID_CBA_DIAGNOSTIC_LOG(correlationId,
+                                @"CBA diagnostics challenge path=embedded host=%@ authentication_method=%@ acceptable_dn_count=%lu acceptable_dns=%@ duna=%@ disable_preferred_identity=%@ origin_fix=%@ preferred_used=pending",
+                                host ?: MSIDCBADiagnosticUnavailable,
+                                challenge.protectionSpace.authenticationMethod ?: MSIDCBADiagnosticUnavailable,
+                                (unsigned long)distinguishedNames.count,
+                                [MSIDCertAuthDiagnostics acceptableDistinguishedNameLogs:distinguishedNames],
+                                [MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_SUPPORT_DUNA_CBA] ? @"YES" : @"NO",
+                                [MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_DISABLE_PREFERRED_IDENTITY_CBA] ? @"YES" : @"NO",
+                                [MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_ENABLE_CBA_ORIGIN_FIX] ? @"YES" : @"NO");
+    }
     Class<MSIDCertAuthIdentityProviding> identityProvider = [self resolvedIdentityProvider];
     BOOL persistenceEnabled = [self isIdentityPersistenceEnabled];
     BOOL isIdentityValid = NO;
@@ -876,16 +1569,18 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
 
     if ([MSIDCertAuthDiagnostics isEnabled])
     {
-        MSID_LOG_WITH_CTX(MSIDLogLevelInfo, context,
-                          @"CBA diagnostics preferred_identity %@",
-                          [MSIDCertAuthDiagnostics preferredIdentityDecisionSummaryWithPersistenceEnabled:persistenceEnabled
-                                                                                               exactHostResult:exactHostResult
-                                                                                              fallbackAttempted:fallbackAttempted
-                                                                                                 fallbackResult:fallbackResult
-                                                                                            fallbackBlockReason:fallbackBlockReason
-                                                                                                 validityResult:validityResult
-                                                                                                fingerprintHash:fingerprintHash
-                                                                                                   preferredUsed:isIdentityValid]);
+        MSID_CBA_DIAGNOSTIC_LOG(correlationId,
+                                @"CBA diagnostics preferred_identity %@",
+                                [MSIDCertAuthDiagnostics preferredIdentityDecisionSummaryWithPersistenceEnabled:persistenceEnabled
+                                                                                                             exactHostResult:exactHostResult
+                                                                                                            fallbackAttempted:fallbackAttempted
+                                                                                                               fallbackResult:fallbackResult
+                                                                                                          fallbackBlockReason:fallbackBlockReason
+                                                                                                               validityResult:validityResult
+                                                                                                              fingerprintHash:fingerprintHash
+                                                                                                                 preferredUsed:isIdentityValid]);
+        [MSIDCertAuthDiagnostics recordPreferredIdentityForCorrelationId:correlationId
+                                                                      used:isIdentityValid];
     }
       
     if (isIdentityValid)
@@ -911,6 +1606,8 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
          {
              if (selectedIdentity == NULL)
              {
+                 [MSIDCertAuthDiagnostics recordOutcomeForCorrelationId:context.correlationId
+                                                                 outcome:@"no_identity"];
                  MSID_LOG_WITH_CTX(MSIDLogLevelInfo, context, @"No identity returned from cert chooser");
                  
                  // If no identity comes back then we can't handle the request
@@ -932,6 +1629,8 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
              
              // Adding a retain count to match the retain count from SecIdentityCopyPreferred
              CFRetain(selectedIdentity);
+             [MSIDCertAuthDiagnostics recordOutcomeForCorrelationId:context.correlationId
+                                                             outcome:@"selected"];
              MSID_LOG_WITH_CTX(MSIDLogLevelInfo, context, @"Using user selected certificate");
              [self respondCertAuthChallengeWithIdentity:selectedIdentity context:context completionHandler:completionHandler];
          }];
@@ -994,13 +1693,6 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
     NSDictionary *query = [MSIDCertAuthDiagnostics productionIdentityQueryWithIssuers:issuers];
 
     BOOL diagnosticsEnabled = [MSIDCertAuthDiagnostics isEnabled];
-    if (diagnosticsEnabled)
-    {
-        [MSIDCertAuthDiagnostics captureIdentityInventoryForAttemptWithDistinguishedNames:issuers
-                                                                           correlationId:correlationId
-                                                                              attemptId:[NSUUID UUID]
-                                                                              completion:nil];
-    }
     
     dispatch_async(dispatch_get_global_queue( DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(void){
         CFTypeRef result = NULL;
@@ -1012,6 +1704,7 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
         if (diagnosticsEnabled)
         {
             [MSIDCertAuthDiagnostics logProductionQueryForStatus:status
+                                                           query:query
                                                          summary:pickerSummary
                                                    correlationId:correlationId];
         }
@@ -1043,7 +1736,7 @@ static NSArray *MSIDLegacyTrustCertificateChain(SecTrustRef trust)
                 };
             }
 
-            NSArray *identities = [MSIDCertAuthDiagnostics identitiesFromQueryResult:retainedResult];
+            NSArray *identities = [MSIDCertAuthDiagnostics referencesFromQueryResult:retainedResult];
             [MSIDCertificateChooserHelper showCertSelectionSheet:identities
                                                              host:host
                                                           webview:webview

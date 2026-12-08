@@ -123,9 +123,9 @@
 #if TARGET_OS_OSX
     if ([MSIDCertAuthDiagnostics isEnabled])
     {
-        MSID_LOG_WITH_CTX(MSIDLogLevelInfo, parameters,
-                          @"CBA diagnostics duna_state switch_browser_support_advertised=%@",
-                          isDUNASupported ? @"YES" : @"NO");
+        MSID_CBA_DIAGNOSTIC_LOG(parameters.correlationId,
+                                @"CBA diagnostics duna_state path=switch_browser support_advertised=%@",
+                                isDUNASupported ? @"YES" : @"NO");
     }
 #endif
     if (isDUNASupported)
@@ -268,8 +268,9 @@
         }
         if (operation)
         {
-            MSID_LOG_WITH_CTX(MSIDLogLevelInfo, context,
-                              @"CBA diagnostics duna_state switch_browser_response_received=YES operation=%@", operation);
+            MSID_CBA_DIAGNOSTIC_LOG(context.correlationId,
+                                    @"CBA diagnostics duna_state path=switch_browser response_received=YES operation=%@",
+                                    operation);
         }
     }
 #endif

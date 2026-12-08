@@ -26,6 +26,7 @@
 
 #import <Foundation/Foundation.h>
 #import "MSIDChallengeHandling.h"
+#import "MSIDLogger.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -34,24 +35,47 @@ NS_ASSUME_NONNULL_BEGIN
 @end
 
 #if TARGET_OS_OSX
+#define MSID_CBA_DIAGNOSTIC_LOG(correlationId, ...) \
+    [MSIDCertAuthDiagnostics logWithCorrelationId:correlationId format:__VA_ARGS__]
+
 @interface MSIDCertAuthDiagnostics : NSObject
 
 + (BOOL)isEnabled;
++ (MSIDLogLevel)logLevel;
++ (void)setLogLevel:(MSIDLogLevel)logLevel;
++ (void)logWithCorrelationId:(nullable NSUUID *)correlationId
+                      format:(NSString *)format, ... NS_FORMAT_FUNCTION(2, 3);
 + (nullable NSString *)sha256HashForData:(nullable NSData *)data;
 + (NSArray<NSString *> *)hashesForDistinguishedNames:(nullable NSArray<NSData *> *)names;
 + (BOOL)matchesAcceptableDistinguishedNames:(NSArray<NSData *> *)acceptableNames identityDistinguishedNames:(NSArray<NSData *> *)identityNames;
 + (NSDictionary<NSString *, NSString *> *)distinguishedNameMatchSummaryWithAcceptableNames:(NSArray<NSData *> *)acceptableNames
-                                                                  rawIdentityNames:(NSArray<NSData *> *)rawIdentityNames
-                                                           normalizedIdentityNames:(NSArray<NSData *> *)normalizedIdentityNames;
+                                                                 directIssuerNames:(NSArray<NSData *> *)directIssuerNames
+                                                                      chainNames:(NSArray<NSData *> *)chainNames;
++ (nullable NSString *)readableDistinguishedNameForDER:(nullable NSData *)data;
++ (NSArray<NSString *> *)acceptableDistinguishedNameLogs:(nullable NSArray<NSData *> *)names;
 + (NSDictionary *)productionIdentityQueryWithIssuers:(nullable NSArray<NSData *> *)issuers;
 + (NSDictionary *)diagnosticIdentityQueryWithIssuers:(nullable NSArray<NSData *> *)issuers validityFilter:(BOOL)validityFilter;
++ (NSDictionary *)tokenIdentityQueryForClass:(CFStringRef)itemClass;
++ (NSArray<NSString *> *)queryKeyNamesForQuery:(NSDictionary *)query;
 + (NSString *)stageSummaryForStage:(NSString *)stage status:(int32_t)status identityCount:(NSUInteger)identityCount pivCount:(NSUInteger)pivCount;
 + (NSString *)productionQuerySummaryForStatus:(int32_t)status
                                  resultCount:(NSUInteger)resultCount
                                     pivCount:(NSUInteger)pivCount
                         candidateFingerprints:(NSArray<NSString *> *)candidateFingerprints
-                    candidateTokenIDHashes:(NSArray<NSString *> *)candidateTokenIDHashes;
+                    candidateTokenIDHashes:(NSArray<NSString *> *)candidateTokenIDHashes
+                                  queryKeys:(NSArray<NSString *> *)queryKeys
+                                 issuerCount:(NSUInteger)issuerCount;
 + (NSString *)stageClassificationForUnfilteredStatus:(int32_t)unfilteredStatus unfilteredPIVCount:(NSUInteger)unfilteredPIVCount currentValidStatus:(int32_t)currentValidStatus currentValidPIVCount:(NSUInteger)currentValidPIVCount issuerFilterStatus:(int32_t)issuerFilterStatus issuerFilteredPIVCount:(NSUInteger)issuerFilteredPIVCount;
++ (NSString *)stageClassificationForTokenGroupStatus:(int32_t)tokenGroupStatus
+                                  tokenGroupPIVCount:(NSUInteger)tokenGroupPIVCount
+                                     tokenCertStatus:(int32_t)tokenCertStatus
+                                      tokenCertPIVCount:(NSUInteger)tokenCertPIVCount
+                                   unfilteredStatus:(int32_t)unfilteredStatus
+                                unfilteredPIVCount:(NSUInteger)unfilteredPIVCount
+                                 currentValidStatus:(int32_t)currentValidStatus
+                              currentValidPIVCount:(NSUInteger)currentValidPIVCount
+                                 issuerFilterStatus:(int32_t)issuerFilterStatus
+                            issuerFilteredPIVCount:(NSUInteger)issuerFilteredPIVCount;
 + (NSString *)pickerOutcomeSummaryForFilteredResultCount:(NSUInteger)filteredResultCount pivCount:(NSUInteger)pivCount passedFingerprints:(NSArray<NSString *> *)fingerprints passedTokenIDHashes:(NSArray<NSString *> *)tokenHashes outcome:(NSString *)outcome selectedFingerprint:(nullable NSString *)selectedFingerprint;
 + (NSString *)preferredIdentityDecisionSummaryWithPersistenceEnabled:(BOOL)persistenceEnabled
                                                    exactHostResult:(NSString *)exactHostResult
@@ -61,6 +85,19 @@ NS_ASSUME_NONNULL_BEGIN
                                                      validityResult:(NSString *)validityResult
                                                     fingerprintHash:(nullable NSString *)fingerprintHash
                                                    preferredUsed:(BOOL)preferredUsed;
++ (NSString *)challengeSummaryForValues:(NSDictionary<NSString *, id> *)values;
+
++ (void)recordChallengeForCorrelationId:(nullable NSUUID *)correlationId path:(NSString *)path;
++ (void)recordPreferredIdentityForCorrelationId:(nullable NSUUID *)correlationId
+                                        used:(BOOL)used;
++ (void)recordProductionQueryForCorrelationId:(nullable NSUUID *)correlationId
+                                       status:(OSStatus)status
+                                  resultCount:(NSUInteger)resultCount
+                                      pivCount:(NSUInteger)pivCount;
++ (void)recordPickerShownForCorrelationId:(nullable NSUUID *)correlationId
+                                    shown:(BOOL)shown;
++ (void)recordOutcomeForCorrelationId:(nullable NSUUID *)correlationId
+                              outcome:(NSString *)outcome;
 
 @end
 #endif

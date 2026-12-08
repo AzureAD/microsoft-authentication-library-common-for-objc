@@ -23,6 +23,7 @@
 
 #import <SecurityInterface/SFChooseIdentityPanel.h>
 #import "MSIDCertificateChooser.h"
+#import "MSIDCertAuthHandler.h"
 #import "MSIDMainThreadUtil.h"
 #import <MSIDNotifications.h>
 
@@ -43,6 +44,16 @@
 {
     NSString *localizedTemplate = NSLocalizedString(@"Please select a certificate for %1", @"certificate dialog selection prompt \"%1\" will be replaced with the URL host");
     NSString *message = [localizedTemplate stringByReplacingOccurrencesOfString:@"%1" withString:host];
+    BOOL webviewPresent = webview != nil;
+    BOOL windowPresent = webview.window != nil;
+    if ([MSIDCertAuthDiagnostics isEnabled])
+    {
+        MSID_CBA_DIAGNOSTIC_LOG(correlationId,
+                                @"CBA diagnostics picker_presentation identity_count=%lu webview_present=%@ window_present=%@",
+                                (unsigned long)identities.count,
+                                webviewPresent ? @"YES" : @"NO",
+                                windowPresent ? @"YES" : @"NO");
+    }
     
     MSIDCertificateChooserHelper *helper = [MSIDCertificateChooserHelper new];
     helper->_correlationId = correlationId;
@@ -64,6 +75,15 @@
                      identities:identities
                         message:message];
     
+    if ([MSIDCertAuthDiagnostics isEnabled])
+    {
+        MSID_CBA_DIAGNOSTIC_LOG(_correlationId,
+                                @"CBA diagnostics picker_presented=%@ identity_count=%lu",
+                                _window ? @"YES" : @"NO",
+                                (unsigned long)identities.count);
+        [MSIDCertAuthDiagnostics recordPickerShownForCorrelationId:_correlationId
+                                                              shown:_window != nil];
+    }
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(webAuthDidFail:) name:MSIDNotifications.webAuthDidFailNotificationName object:nil];
 }
 
@@ -105,9 +125,13 @@
     NSString *outcome = [MSIDCertificateChooserHelper panelOutcomeForReturnCode:returnCode
                                                                 webAuthFailure:_webAuthFailure
                                                                     hasIdentity:identity != NULL];
-    MSID_LOG_WITH_CORR(MSIDLogLevelInfo, _correlationId,
-                       @"CBA diagnostics picker_panel return_code=%ld outcome=%@ identity_selected=%@",
-                       (long)returnCode, outcome, identity ? @"YES" : @"NO");
+    if ([MSIDCertAuthDiagnostics isEnabled])
+    {
+        MSID_CBA_DIAGNOSTIC_LOG(_correlationId,
+                                @"CBA diagnostics picker_panel return_code=%ld outcome=%@ identity_selected=%@",
+                                (long)returnCode, outcome, identity ? @"YES" : @"NO");
+        [MSIDCertAuthDiagnostics recordOutcomeForCorrelationId:_correlationId outcome:outcome];
+    }
 
     void (^completionHandler)(SecIdentityRef identity) = _completionHandler;
     _completionHandler = nil;
@@ -141,8 +165,13 @@
         if (sheets.count < 1)
         {
             MSID_LOG_WITH_CORR(MSIDLogLevelError, self->_correlationId, @"Unable to find sheet to dismiss for client cert auth handler.");
-            MSID_LOG_WITH_CORR(MSIDLogLevelInfo, self->_correlationId,
-                               @"CBA diagnostics picker_panel return_code=unavailable outcome=web_auth_failure identity_selected=NO");
+            if ([MSIDCertAuthDiagnostics isEnabled])
+            {
+                MSID_CBA_DIAGNOSTIC_LOG(self->_correlationId,
+                                        @"CBA diagnostics picker_panel return_code=unavailable outcome=web_auth_failure identity_selected=NO");
+                [MSIDCertAuthDiagnostics recordOutcomeForCorrelationId:self->_correlationId
+                                                                 outcome:@"web_auth_failure"];
+            }
             return;
         }
         // It turns out the SFChooseIdentityPanel is not the real sheet that gets displayed, so telling the window to end it
