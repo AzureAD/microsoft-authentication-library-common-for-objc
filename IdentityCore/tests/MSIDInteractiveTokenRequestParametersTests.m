@@ -416,6 +416,15 @@
     XCTAssertFalse([state tryConsumeInitialAuthorizeOwnerHeaderSlotWithDecision:NO]);
     XCTAssertFalse(state.isEwvOwnerProtocolEnabled);
     XCTAssertFalse(state.isNestedIntuneDunaArmed);
+
+    // Resetting the slot at the end of a top-level request allows the next leg to stamp Sec-MS-AppId.
+    [state resetInitialAuthorizeOwnerHeaderSlot];
+    XCTAssertFalse(state.hasRecordedInitialAuthorizeOwnerDecision);
+    XCTAssertFalse(state.isEwvOwnerProtocolEnabled);
+    XCTAssertFalse(state.isNestedIntuneDunaArmed);
+    XCTAssertNil(state.activeNestedSwitchBrowserState);
+    XCTAssertTrue([state tryConsumeInitialAuthorizeOwnerHeaderSlotWithDecision:YES]);
+    XCTAssertTrue(state.isEwvOwnerProtocolEnabled);
 }
 
 - (void)testMobileOnboardingState_whenIneligibleOwnerRecorded_shouldKeepProtocolDisabledAndRefuseArming

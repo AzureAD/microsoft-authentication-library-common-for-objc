@@ -36,6 +36,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic) BOOL didSendEwvOwnerHeaderInWebView;
 
 - (BOOL)tryConsumeInitialAuthorizeOwnerHeaderSlotWithDecision:(BOOL)enabled;
+- (void)resetInitialAuthorizeOwnerHeaderSlot;
 - (BOOL)armNestedIntuneDunaIfEligible;
 - (void)clearNestedIntuneDuna;
 - (BOOL)beginNestedSwitchBrowserWithState:(nullable NSString *)state;

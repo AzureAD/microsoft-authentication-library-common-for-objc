@@ -407,11 +407,13 @@
         return;
     }
 
-    // Preserve EwvOwner cookie across non-terminal sso_nonce retry continuations.
+    // Preserve EwvOwner cookie across non-terminal sso_nonce retry continuations,
+    // while resetting the per-leg initial-authorize slot so the retry request can
+    // re-stamp Sec-MS-AppId (especially when Cookie: "" suppresses cookies).
     BOOL isSsoNonceContinuation = ![NSString msidIsStringNilOrBlank:error.userInfo[MSID_SSO_NONCE_QUERY_PARAM_KEY]];
     if (isSsoNonceContinuation)
     {
-        [onboardingState clearActiveNestedSwitchBrowserState];
+        [onboardingState resetInitialAuthorizeOwnerHeaderSlot];
         if (completion)
         {
             completion();
@@ -419,7 +421,7 @@
         return;
     }
 
-    [onboardingState clearNestedIntuneDuna];
+    [onboardingState resetInitialAuthorizeOwnerHeaderSlot];
 
 #if !MSID_EXCLUDE_WEBKIT
     if (onboardingState.didSendEwvOwnerHeaderInWebView)

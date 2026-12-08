@@ -1623,6 +1623,35 @@
     }
 }
 
+- (void)testResolveEnrollAndCompliance_whenSwitchBrowserPresentWithoutWebAuthn_shouldForwardSwitchBrowserIndependentlyAndArmDuna
+{
+    NSString *initialURL = @"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=app1&switch_browser=1";
+
+    // 1. Enroll adds webauthn=1 (isEnrollFlow) AND forwards switch_browser=1 independently.
+    MSIDOAuth2EmbeddedWebviewController *enrollController = [self createOnboardingDunaControllerWithStartURLString:initialURL
+                                                                                         isNewMobileOnboardingFlow:YES
+                                                                                               ewvOwnerEnabledSlot:YES];
+    MSIDWebviewNavigationDecision *enrollDecision = [self.resolver resolveDecisionForURL:[NSURL URLWithString:@"msauth://enroll?intuneRedirectUrl=https%3A%2F%2Fportal.manage.microsoft.com%2Fenrollment"]
+                                                               embeddedWebviewController:enrollController
+                                                                       additionalHeaders:nil];
+    XCTAssertEqual(enrollDecision.type, MSIDWebviewNavigationDecisionLoadRequest);
+    XCTAssertTrue(((MSIDInteractiveRequestParameters *)enrollController.context).mobileOnboardingState.isNestedIntuneDunaArmed);
+    XCTAssertEqual([self queryItemsNamed:MSID_WEBAUTHN_QUERY_PARAM_KEY inURL:enrollDecision.request.URL].count, 1U);
+    XCTAssertEqual([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:enrollDecision.request.URL].count, 1U);
+
+    // 2. Non-Broker / CBA-only compliance forwards switch_browser=1 WITHOUT requiring or adding webauthn=1.
+    MSIDOAuth2EmbeddedWebviewController *complianceController = [self createOnboardingDunaControllerWithStartURLString:initialURL
+                                                                                             isNewMobileOnboardingFlow:YES
+                                                                                                   ewvOwnerEnabledSlot:YES];
+    MSIDWebviewNavigationDecision *complianceDecision = [self.resolver resolveDecisionForURL:[NSURL URLWithString:@"msauth://compliance?intuneRedirectUrl=https%3A%2F%2Fportal.manage.microsoft.com%2Fcompliance"]
+                                                                   embeddedWebviewController:complianceController
+                                                                           additionalHeaders:nil];
+    XCTAssertEqual(complianceDecision.type, MSIDWebviewNavigationDecisionLoadRequest);
+    XCTAssertTrue(((MSIDInteractiveRequestParameters *)complianceController.context).mobileOnboardingState.isNestedIntuneDunaArmed);
+    XCTAssertEqual([self queryItemsNamed:MSID_WEBAUTHN_QUERY_PARAM_KEY inURL:complianceDecision.request.URL].count, 0U);
+    XCTAssertEqual([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:complianceDecision.request.URL].count, 1U);
+}
+
 - (void)testResolveEnrollAndCompliance_whenSmuggledParamsAndIneligibleSessionOrUntrustedHost_shouldStripParamsAndDisarmDuna
 {
     NSString *smuggledEnroll = @"msauth://enroll?webauthn=1&SWITCH_BROWSER=1&intuneRedirectUrl=https%3A%2F%2Fportal.manage.microsoft.com%2Fenrollment%3FWebAuthn%3D1%26switch_browser%3D1%26keep%3Dyes";

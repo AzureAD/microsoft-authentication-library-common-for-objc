@@ -174,8 +174,8 @@
     [result addEntriesFromDictionary:MSIDDeviceId.deviceId];
         
 #if TARGET_OS_IPHONE || TARGET_OS_OSX
-    NSString *tenantId = parameters.accountIdentifier.utid;
-    if ([self isDUNASupportedForTenantId:tenantId])
+    if ([self isDUNASupportedForTenantId:parameters.accountIdentifier.utid]
+        || [self isDUNASupportedForTenantId:parameters.authority.realm])
     {
         // Let server know that we support new cba flow
         result[MSID_BROWSER_RESPONSE_SWITCH_BROWSER] = @"1";

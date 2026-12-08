@@ -47,6 +47,10 @@
 #import "MSIDInteractiveAuthorizationCodeRequest.h"
 #import "MSIDWebviewAuthorization.h"
 #import "MSIDAADOauth2Factory.h"
+#import "MSIDWebviewFactory.h"
+#import "MSIDAuthorizeWebRequestConfiguration.h"
+#import "MSIDOpenIdProviderMetadata.h"
+#import "MSIDAuthority+Internal.h"
 #import "NSString+MSIDTestUtil.h"
 #import "MSIDBrokerConstants.h"
 
@@ -1018,17 +1022,17 @@
 {
     MSIDInteractiveTokenRequestParameters *parameters = [MSIDInteractiveTokenRequestParameters new];
     parameters.authority = [@"https://login.microsoftonline.com/common" aadAuthority];
+    MSIDOpenIdProviderMetadata *metadata = [MSIDOpenIdProviderMetadata new];
+    metadata.authorizationEndpoint = [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize"];
+    parameters.authority.metadata = metadata;
     parameters.clientId = @"target-client-id";
     parameters.redirectUri = @"msauth://com.microsoft.azureauthenticator";
     parameters.requestType = MSIDRequestLocalType;
 
     MSIDMobileOnboardingState *onboardingState = [parameters ensureMobileOnboardingState];
-    XCTAssertTrue([onboardingState tryConsumeInitialAuthorizeOwnerHeaderSlotWithDecision:YES]);
-    XCTAssertTrue([onboardingState armNestedIntuneDunaIfEligible]);
-    XCTAssertTrue([onboardingState beginNestedSwitchBrowserWithState:@"nested-state-1"]);
     onboardingState.didSendEwvOwnerHeaderInWebView = YES;
 
-    // 1. Broker sso_nonce error: clears activeNestedSwitchBrowserState, keeps DUNA armed & EwvOwner cookie intact.
+    // 1. Broker sso_nonce error: resets initial-authorize slot for retry leg, keeps EwvOwner cookie tracking intact.
     MSIDTestInteractiveAuthorizationCodeRequest *nonceRequest = [[MSIDTestInteractiveAuthorizationCodeRequest alloc]
                                                                  initWithRequestParameters:parameters
                                                                               oauthFactory:[MSIDAADOauth2Factory new]];
@@ -1050,12 +1054,13 @@
     }];
     [self waitForExpectationsWithTimeout:2.0 handler:nil];
 
+    XCTAssertFalse(parameters.mobileOnboardingState.hasRecordedInitialAuthorizeOwnerDecision);
+    XCTAssertFalse(parameters.mobileOnboardingState.isEwvOwnerProtocolEnabled);
     XCTAssertNil(parameters.mobileOnboardingState.activeNestedSwitchBrowserState);
-    XCTAssertTrue(parameters.mobileOnboardingState.isNestedIntuneDunaArmed);
+    XCTAssertFalse(parameters.mobileOnboardingState.isNestedIntuneDunaArmed);
     XCTAssertTrue(parameters.mobileOnboardingState.didSendEwvOwnerHeaderInWebView);
 
-    // 2. Terminal error: clears nested DUNA state AND resets didSendEwvOwnerHeaderInWebView after cookie purge.
-    XCTAssertTrue([parameters.mobileOnboardingState beginNestedSwitchBrowserWithState:@"nested-state-2"]);
+    // 2. Terminal error (or leg completion): purges EwvOwner cookie AND resets slot so Leg 2 can re-stamp Sec-MS-AppId.
     MSIDTestInteractiveAuthorizationCodeRequest *terminalRequest = [[MSIDTestInteractiveAuthorizationCodeRequest alloc]
                                                                     initWithRequestParameters:parameters
                                                                                  oauthFactory:[MSIDAADOauth2Factory new]];
@@ -1080,6 +1085,12 @@
     XCTAssertNil(parameters.mobileOnboardingState.activeNestedSwitchBrowserState);
     XCTAssertFalse(parameters.mobileOnboardingState.isNestedIntuneDunaArmed);
     XCTAssertFalse(parameters.mobileOnboardingState.didSendEwvOwnerHeaderInWebView);
+    XCTAssertFalse(parameters.mobileOnboardingState.hasRecordedInitialAuthorizeOwnerDecision);
+
+    // 3. Subsequent top-level leg (e.g. Broker discovery -> PRT interrupt with target app clientId) re-stamps Sec-MS-AppId.
+    parameters.clientId = @"leg2-target-app-client-id";
+    MSIDAuthorizeWebRequestConfiguration *leg2Config = [[MSIDAADOauth2Factory new].webviewFactory authorizeWebRequestConfigurationWithRequestParameters:parameters];
+    XCTAssertEqualObjects([leg2Config consumePendingInitialAuthorizeOwnerAppId], @"leg2-target-app-client-id");
 }
 
 @end

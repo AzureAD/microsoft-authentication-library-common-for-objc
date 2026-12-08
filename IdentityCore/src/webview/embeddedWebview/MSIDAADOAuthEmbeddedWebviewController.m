@@ -42,6 +42,7 @@
 #import "MSIDOnboardingBlobBuilder.h"
 #import "MSIDOnboardingBlobFieldKeys.h"
 #import "MSIDCBAWebAADAuthResponse.h"
+#import "MSIDSwitchBrowserResponse.h"
 #import "MSIDDIContainer.h"
 
 #if !MSID_EXCLUDE_WEBKIT
@@ -142,13 +143,19 @@
         && [MSID_MDM_ENROLL_HOST caseInsensitiveCompare:requestURL.host] == NSOrderedSame;
     BOOL isComplianceRedirect = isBrokerUrl
         && [MSID_COMPLIANCE_HOST caseInsensitiveCompare:requestURL.host] == NSOrderedSame;
+    BOOL isOnboardingCompletionRedirect = isBrokerUrl
+        && ([MSID_MDM_ENROLLMENT_COMPLETION_HOST caseInsensitiveCompare:requestURL.host] == NSOrderedSame
+            || [MSID_MDM_PROFILE_DOWNLOAD_COMPLETE_HOST caseInsensitiveCompare:requestURL.host] == NSOrderedSame);
+    BOOL isBrokerDunaRedirect = isBrokerUrl
+        && ([MSIDSwitchBrowserResponse isDUNAActionUrl:requestURL operation:MSID_BROWSER_RESPONSE_SWITCH_BROWSER]
+            || [MSIDSwitchBrowserResponse isDUNAActionUrl:requestURL operation:MSID_BROWSER_RESPONSE_SWITCH_BROWSER_RESUME]);
     BOOL isServerRedirectFromNewOnboardingFlow = isEnrollRedirect || isComplianceRedirect;
-    if (isServerRedirectFromNewOnboardingFlow
+    if ((isServerRedirectFromNewOnboardingFlow || isOnboardingCompletionRedirect || isBrokerDunaRedirect)
         && ((navigationAction.sourceFrame && !navigationAction.sourceFrame.isMainFrame)
             || (navigationAction.targetFrame && !navigationAction.targetFrame.isMainFrame)))
     {
         MSID_LOG_WITH_CTX(MSIDLogLevelWarning, self.context,
-                          @"Rejecting mobile onboarding redirect outside the main frame.");
+                          @"Rejecting mobile onboarding or switch_browser redirect outside the main frame.");
         decisionHandler(WKNavigationActionPolicyCancel);
         return YES;
     }

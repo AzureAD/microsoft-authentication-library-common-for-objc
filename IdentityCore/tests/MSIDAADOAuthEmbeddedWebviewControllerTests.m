@@ -1711,16 +1711,21 @@ static MSIDActivationOpenCapture *s_activationOpenCapture;
 
 - (void)testDecidePolicyForNavigationAction_whenEnrollOrComplianceComesFromSubframe_shouldCancelWithoutInvokingOnboardingDelegate
 {
-    NSArray<NSString *> *specialURLs = @[
-        @"msauth://enroll?intuneRedirectUrl=https%3A%2F%2Fportal.manage.microsoft.com%2Fenrollment",
-        @"msauth://compliance?intuneRedirectUrl=https%3A%2F%2Fportal.manage.microsoft.com%2Fcompliance"
-    ];
+    NSDictionary<NSString *, NSString *> *urlToEndRedirect = @{
+        @"msauth://enroll?intuneRedirectUrl=https%3A%2F%2Fportal.manage.microsoft.com%2Fenrollment": @"msauth://com.microsoft.azureauthenticator",
+        @"msauth://compliance?intuneRedirectUrl=https%3A%2F%2Fportal.manage.microsoft.com%2Fcompliance": @"msauth://com.microsoft.azureauthenticator",
+        @"msauth://in_app_enrollment_complete?status=succeeded": @"msauth://com.microsoft.azureauthenticator",
+        @"msauth://profile_download_complete": @"msauth://com.microsoft.azureauthenticator",
+        @"msauth://com.microsoft.azureauthenticator//switch_browser?action_uri=https%3A%2F%2Flogin.microsoftonline.com%2Fcommon%2Ffederation%2Foauth2&code=c&state=s": @"msauth://com.microsoft.azureauthenticator",
+        @"msauth.com.microsoft.msaltestapp://auth/switch_browser?action_uri=https%3A%2F%2Flogin.microsoftonline.com%2Fcommon%2Ffederation%2Foauth2&code=c&state=s": @"msauth.com.microsoft.msaltestapp://auth"
+    };
 
-    for (NSString *urlString in specialURLs)
+    for (NSString *urlString in urlToEndRedirect)
     {
+        NSString *endURLString = urlToEndRedirect[urlString];
         MSIDAADOAuthEmbeddedWebviewController *webVC = [[MSIDAADOAuthEmbeddedWebviewController alloc]
                 initWithStartURL:[NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize"]
-                          endURL:[NSURL URLWithString:@"msauth://com.microsoft.azureauthenticator"]
+                          endURL:[NSURL URLWithString:endURLString]
                          webview:nil
                    customHeaders:nil
                   platfromParams:nil

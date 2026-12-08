@@ -667,7 +667,7 @@
         allQueryParams[MSID_WEBAUTHN_QUERY_PARAM_KEY] = @"1";
     }
 
-    if (onboardingState.isEwvOwnerProtocolEnabled && initialHadWebAuthn && initialHadSwitchBrowser)
+    if (onboardingState.isEwvOwnerProtocolEnabled && initialHadSwitchBrowser)
     {
         allQueryParams[MSID_BROWSER_RESPONSE_SWITCH_BROWSER] = @"1";
         return YES;

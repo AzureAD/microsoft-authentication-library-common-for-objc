@@ -133,6 +133,17 @@
     }
 }
 
+- (void)resetInitialAuthorizeOwnerHeaderSlot
+{
+    @synchronized (self)
+    {
+        _hasRecordedInitialAuthorizeOwnerDecision = NO;
+        _isEwvOwnerProtocolEnabled = NO;
+        _isNestedIntuneDunaArmed = NO;
+        _activeNestedSwitchBrowserState = nil;
+    }
+}
+
 - (BOOL)armNestedIntuneDunaIfEligible
 {
     @synchronized (self)

@@ -1119,6 +1119,25 @@
     XCTAssertNil([realmConfig consumePendingInitialAuthorizeOwnerAppId]);
     XCTAssertFalse(realmParams.mobileOnboardingState.isEwvOwnerProtocolEnabled);
     realmFlightManager.flightProvider = nil;
+
+    // 4. Per-tenant DUNA flight via authority.realm when accountIdentifier is nil (first-time sign-in)
+    MSIDFlightManagerMockProvider *globalDunaOff = [MSIDFlightManagerMockProvider new];
+    globalDunaOff.boolForKeyContainer = @{MSID_FLIGHT_SUPPORT_DUNA_CBA: @NO};
+    MSIDFlightManager.sharedInstance.flightProvider = globalDunaOff;
+
+    MSIDFlightManagerMockProvider *tenantDunaOn = [MSIDFlightManagerMockProvider new];
+    tenantDunaOn.boolForKeyContainer = @{MSID_FLIGHT_SUPPORT_DUNA_CBA: @YES};
+    realmFlightManager.flightProvider = tenantDunaOn;
+
+    MSIDInteractiveTokenRequestParameters *firstSignInParams = [self interactiveParametersForBroker:NO
+                                                                                          authority:[realmAuthorityString aadAuthority]
+                                                                                        endpointURL:[NSString stringWithFormat:@"%@/oauth2/v2.0/authorize", realmAuthorityString]];
+    firstSignInParams.accountIdentifier = nil;
+    MSIDAuthorizeWebRequestConfiguration *firstSignInConfig = [factory authorizeWebRequestConfigurationWithRequestParameters:firstSignInParams];
+    XCTAssertEqualObjects([firstSignInConfig.initialAuthorizeURL msidQueryParameters][MSID_BROWSER_RESPONSE_SWITCH_BROWSER], @"1");
+
+    realmFlightManager.flightProvider = nil;
+    MSIDFlightManager.sharedInstance.flightProvider = nil;
 }
 
 #if !MSID_EXCLUDE_WEBKIT

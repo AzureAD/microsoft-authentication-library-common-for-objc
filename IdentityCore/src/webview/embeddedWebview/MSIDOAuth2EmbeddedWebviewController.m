@@ -49,6 +49,7 @@
 #import "MSIDAADAuthority.h"
 #import "MSIDWebviewConstants.h"
 #import "MSIDMobileOnboardingState.h"
+#import "MSIDSwitchBrowserResponse.h"
 #import "NSURL+MSIDExtensions.h"
 #if TARGET_OS_IPHONE && !MSID_EXCLUDE_WEBKIT
 #import "MSIDWebCPScriptMessageHandler.h"
@@ -769,6 +770,17 @@ NSString *const SDM_CAMERA_CONSENT_PROMPT_SUPPRESS_KEY = @"Microsoft.Broker.Feat
     // Stop at the end URL.
     if ([requestURLString hasPrefix:[_endURL.absoluteString lowercaseString]])
     {
+        if (([MSIDSwitchBrowserResponse isDUNAActionUrl:requestURL operation:MSID_BROWSER_RESPONSE_SWITCH_BROWSER]
+             || [MSIDSwitchBrowserResponse isDUNAActionUrl:requestURL operation:MSID_BROWSER_RESPONSE_SWITCH_BROWSER_RESUME])
+            && ((navigationAction.sourceFrame && !navigationAction.sourceFrame.isMainFrame)
+                || (navigationAction.targetFrame && !navigationAction.targetFrame.isMainFrame)))
+        {
+            MSID_LOG_WITH_CTX(MSIDLogLevelWarning, self.context,
+                              @"Rejecting switch_browser redirect outside the main frame.");
+            decisionHandler(WKNavigationActionPolicyCancel);
+            return;
+        }
+
         NSURL *url = navigationAction.request.URL;
         [self completeWebAuthWithURL:url];
         decisionHandler(WKNavigationActionPolicyCancel);
