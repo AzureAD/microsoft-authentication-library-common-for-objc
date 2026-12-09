@@ -144,6 +144,8 @@
     }];
     MSIDTokenResult *expected = [self resultWithParameters:parameters];
     XCTAssertNotNil(expected);
+    expected.accessToken.tokenType = @"DPoP";
+    expected.accessToken.kid = @"Key-X";
     MSIDTestTokenRequestProvider *provider = [[MSIDTestTokenRequestProvider alloc] initWithTestResponse:expected
                                                                                            testError:nil
                                                                                testWebMSAuthResponse:nil];

@@ -1,4 +1,5 @@
 TBD
+* Return interaction-required for caller-key DPoP silent cache misses without a silent Broker route, preserving interactive recovery without local refresh-token redemption.
 * Reuse the normal iOS Broker transport selection for interactive caller-key DPoP, allowing existing SSO Extension or URL app-flip routing without direct-token fallback.
 * Fix caller-key DPoP access-token cache keys to preserve the Broker application-isolation suffix so saved tokens remain selectable on later acquisitions.
 * Add typed caller-key DPoP request/result validation and key-isolated access-token caching for the broker req_cnf profile, preserving existing Bearer and PoP records and access to the separate macOS DPoP blob across legacy-empty restarts.
