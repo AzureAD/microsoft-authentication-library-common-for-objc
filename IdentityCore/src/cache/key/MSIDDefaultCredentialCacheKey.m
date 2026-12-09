@@ -59,7 +59,8 @@ static NSString *keyDelimiter = @"-";
                          (tokenType ? keyDelimiter : @""),
                          (tokenType ? tokenType : @"")];
     
-    if (![NSString msidIsStringNilOrBlank:appKey])
+    BOOL isDPoP = type == MSIDAccessTokenDPoPType;
+    if (!isDPoP && ![NSString msidIsStringNilOrBlank:appKey])
     {
         service  = [NSString stringWithFormat:@"%@|%@", service, appKey];
     }
@@ -72,6 +73,12 @@ static NSString *keyDelimiter = @"-";
     if (type == MSIDAccessTokenDPoPType && ![NSString msidIsStringNilOrBlank:self.kid])
     {
         service = [NSString stringWithFormat:@"%@|%@", service, self.kid.msidBase64UrlEncode];
+    }
+
+    // Broker readers use the final component to isolate the calling application.
+    if (isDPoP && ![NSString msidIsStringNilOrBlank:appKey])
+    {
+        service = [NSString stringWithFormat:@"%@|%@", service, appKey];
     }
 
     return service;
