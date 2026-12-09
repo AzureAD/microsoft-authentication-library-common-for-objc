@@ -143,11 +143,11 @@
         return;
     }
 
-    if (!result && !error && !self.fallbackController &&
+    if (!result && !error &&
         self.requestParameters.authScheme.authScheme == MSIDAuthSchemeDPoP)
     {
         error = MSIDCreateError(MSIDErrorDomain, MSIDErrorInteractionRequired,
-                                @"No cached caller-key DPoP token or silent Broker route is available. User interaction is required.",
+                                @"No cached caller-key DPoP token is available. User interaction is required if silent Broker acquisition cannot complete.",
                                 nil, nil, nil, self.requestParameters.correlationId, nil, YES);
     }
     

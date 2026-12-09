@@ -1,4 +1,5 @@
 ## [TBD]
+* Guard macOS legacy cache mutations while reads are disabled, retain access to existing account and ID-token data when isolated DPoP tokens are present, and preserve interaction-required errors when DPoP SSO fallback fails unexpectedly.
 * Return interaction-required for caller-key DPoP silent cache misses without a silent Broker route, preserving interactive recovery without local refresh-token redemption.
 * Reuse the normal iOS Broker transport selection for interactive caller-key DPoP, allowing existing SSO Extension or URL app-flip routing without direct-token fallback.
 * Fix caller-key DPoP access-token cache keys to preserve the Broker application-isolation suffix so saved tokens remain selectable on later acquisitions.
