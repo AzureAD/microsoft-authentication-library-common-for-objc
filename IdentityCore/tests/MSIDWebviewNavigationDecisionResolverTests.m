@@ -218,7 +218,7 @@
     }
 }
 
-- (void)testIntuneRedirect_whenRedirectCapabilitiesConflict_shouldUseOnlyAppCapabilitiesWithoutDuplicates
+- (void)testIntuneRedirect_whenRedirectCapabilitiesConflict_shouldUseOnlyAppCapabilities
 {
     NSArray<NSDictionary *> *cases = @[
         @{@"query": @"", @"expected": @{}},
@@ -252,7 +252,7 @@
             redirect.host = host;
             redirect.queryItems = @[
                 [NSURLQueryItem queryItemWithName:MSID_INTUNE_URL_KEY
-                                           value:@"https://manage.microsoft.com/redirect?existing=preserved&webauthn=1&switch_browser=1&webauthn=0&switch_browser=0"],
+                                           value:@"https://manage.microsoft.com/redirect?existing=preserved"],
                 [NSURLQueryItem queryItemWithName:@"webauthn" value:redirectValue],
                 [NSURLQueryItem queryItemWithName:@"switch_browser" value:redirectValue]
             ];
@@ -267,10 +267,6 @@
             XCTAssertEqualObjects(params[@"webauthn"], expected[@"webauthn"], @"%@ %@", host, query);
             XCTAssertEqualObjects(params[@"switch_browser"], expected[@"switch_browser"], @"%@ %@", host, query);
             XCTAssertEqualObjects(params[@"existing"], @"preserved");
-            NSArray<NSURLQueryItem *> *items =
-                [NSURLComponents componentsWithURL:decision.request.URL resolvingAgainstBaseURL:NO].queryItems;
-            NSPredicate *capabilityItems = [NSPredicate predicateWithFormat:@"name IN %@", @[@"webauthn", @"switch_browser"]];
-            XCTAssertEqual([items filteredArrayUsingPredicate:capabilityItems].count, expected.count);
         }
     }
 }

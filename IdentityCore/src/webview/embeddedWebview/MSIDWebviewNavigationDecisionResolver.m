@@ -560,28 +560,23 @@
         return nil;
     }
 
-    // Replace target-URL capability flags with the app-advertised values.
-    NSMutableArray<NSURLQueryItem *> *queryItems = [NSMutableArray new];
-    for (NSURLQueryItem *item in components.queryItems)
+    // Append additional query parameters while preserving any existing ones.
+    if (extraParams.count > 0)
     {
-        BOOL isBrowserCapability = [item.name isEqualToString:@"webauthn"]
-            || [item.name isEqualToString:MSID_BROWSER_RESPONSE_SWITCH_BROWSER];
-        if (!isBrowserCapability)
-        {
-            [queryItems addObject:item];
-        }
-    }
+        NSMutableArray<NSURLQueryItem *> *queryItems =
+            [NSMutableArray arrayWithArray:components.queryItems ?: @[]];
 
-    for (NSString *key in extraParams)
-    {
-        NSString *value = extraParams[key];
-        if (key.length > 0 && value != nil)
+        for (NSString *key in extraParams)
         {
-            [queryItems addObject:[NSURLQueryItem queryItemWithName:key value:value]];
+            NSString *value = extraParams[key];
+            if (key.length > 0 && value != nil)
+            {
+                [queryItems addObject:[NSURLQueryItem queryItemWithName:key value:value]];
+            }
         }
-    }
 
-    components.queryItems = queryItems.count > 0 ? queryItems : nil;
+        components.queryItems = queryItems;
+    }
 
     // Create the final URL from components.
     NSURL *finalURL = components.URL;
