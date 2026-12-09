@@ -641,26 +641,10 @@
         return NO;
     }
 
-    BOOL initialHadWebAuthn = NO;
-    BOOL initialHadSwitchBrowser = NO;
     NSURL *authorizeURL = embeddedWebviewController.initialAuthorizeURL ?: embeddedWebviewController.startURL;
-    if (authorizeURL)
-    {
-        NSURLComponents *authorizeComponents = [NSURLComponents componentsWithURL:authorizeURL resolvingAgainstBaseURL:NO];
-        for (NSURLQueryItem *item in authorizeComponents.queryItems)
-        {
-            if ([item.name caseInsensitiveCompare:MSID_WEBAUTHN_QUERY_PARAM_KEY] == NSOrderedSame
-                && [item.value isEqualToString:@"1"])
-            {
-                initialHadWebAuthn = YES;
-            }
-            else if ([item.name caseInsensitiveCompare:MSID_BROWSER_RESPONSE_SWITCH_BROWSER] == NSOrderedSame
-                     && [item.value isEqualToString:@"1"])
-            {
-                initialHadSwitchBrowser = YES;
-            }
-        }
-    }
+    NSDictionary<NSString *, NSString *> *authorizeParams = [authorizeURL msidQueryParameters];
+    BOOL initialHadWebAuthn = [authorizeParams[MSID_WEBAUTHN_QUERY_PARAM_KEY] isEqualToString:@"1"];
+    BOOL initialHadSwitchBrowser = [authorizeParams[MSID_BROWSER_RESPONSE_SWITCH_BROWSER] isEqualToString:@"1"];
 
     if (isEnrollFlow || initialHadWebAuthn)
     {
