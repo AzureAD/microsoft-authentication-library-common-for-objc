@@ -35,6 +35,8 @@
 #import "MSIDClaimsRequest.h"
 #import "NSDictionary+MSIDTestUtil.h"
 #import "MSIDAuthenticationSchemePop.h"
+#import "MSIDAuthenticationSchemeDPoP.h"
+#import "MSIDAccessToken.h"
 #import "MSIDAuthenticationSchemeSshCert.h"
 #import "MSIDBartFeatureUtil.h"
 #import "MSIDDefaultBrokerTokenRequest.h"
@@ -280,6 +282,39 @@
     };
     
     XCTAssertEqualObjects(expectedResumeDictionary, request.resumeDictionary);
+}
+
+- (void)testInitBrokerRequest_whenDPoPRequested_shouldPreserveBindingThroughURLAndResumeState
+{
+    [MSIDIntuneEnrollmentIdsCache setSharedCache:[[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:[[MSIDIntuneInMemoryCacheDataSource alloc] initWithCache:[MSIDCache new]]]];
+    [MSIDIntuneMAMResourcesCache setSharedCache:[[MSIDIntuneMAMResourcesCache alloc] initWithDataSource:[[MSIDIntuneInMemoryCacheDataSource alloc] initWithCache:[MSIDCache new]]]];
+    for (NSString *key in @[@"Key-X", @"key-x", @"Key-X+/?|"])
+    {
+        MSIDInteractiveTokenRequestParameters *parameters = [self defaultTestParameters];
+        NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"kid": key, @"xms_ksl": @"sw"} options:0 error:nil];
+        NSString *confirmation = [NSString msidBase64UrlEncodedStringFromData:json];
+        parameters.authScheme = [[MSIDAuthenticationSchemeDPoP alloc] initWithSchemeParameters:@{
+            MSID_OAUTH2_TOKEN_TYPE: @"DPoP",
+            MSID_OAUTH2_REQUEST_CONFIRMATION: confirmation
+        }];
+
+        NSError *error = nil;
+        MSIDBrokerTokenRequest *request = [[MSIDBrokerTokenRequest alloc] initWithRequestParameters:parameters
+                                                                                       brokerKey:@"synthetic-broker-key"
+                                                                          brokerApplicationToken:@"synthetic-application-token"
+                                                                                 sdkCapabilities:nil
+                                                                                           error:&error];
+        XCTAssertNotNil(request);
+        XCTAssertNil(error);
+        NSDictionary *query = [request.brokerRequestURL msidQueryParameters];
+        XCTAssertEqualObjects(query[MSID_OAUTH2_TOKEN_TYPE], @"DPoP");
+        XCTAssertEqualObjects(query[MSID_OAUTH2_REQUEST_CONFIRMATION], confirmation);
+        XCTAssertNil(query[MSID_OAUTH2_EXTERNAL_KEY_POP]);
+        MSIDAuthenticationSchemeDPoP *restored = [[MSIDAuthenticationSchemeDPoP alloc] initWithSchemeParameters:request.resumeDictionary];
+        XCTAssertEqualObjects(restored.tokenType, @"DPoP");
+        XCTAssertEqualObjects(restored.accessToken.kid, key);
+        XCTAssertEqualObjects(restored.schemeParameters[MSID_OAUTH2_REQUEST_CONFIRMATION], confirmation);
+    }
 }
 
 - (void)testInitBrokerRequest_whenValidParameters_shouldReturnValidPayload_SshCertFlow

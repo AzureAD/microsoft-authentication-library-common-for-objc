@@ -343,7 +343,7 @@ static BOOL s_dpopControllerAvailable;
     {
         MSIDTokenResponse *response = [MSIDTokenResponse new];
         response.tokenType = type;
-        response.requestConf = @"Key-Y";
+        response.requestConf = [type isEqualToString:@"DPoP"] ? @"Key-Y" : @"Key-X";
         NSError *error = nil;
         MSIDTokenResult *result = [validator createTokenResultFromResponse:response
                                                              oauthFactory:[MSIDOauth2Factory new]
@@ -353,6 +353,31 @@ static BOOL s_dpopControllerAvailable;
                                                                     error:&error];
         XCTAssertNil(result);
         XCTAssertEqual(error.code, MSIDErrorServerInvalidResponse);
+    }
+}
+
+- (void)testResponseValidation_whenDPoPTypeMatchesAndConfirmationIsOptional_shouldPreserveOpaqueToken
+{
+    self.configuration.authScheme = [self schemeForKey:@"Key-X"];
+    MSIDDPoPTestOauth2Factory *factory = [MSIDDPoPTestOauth2Factory new];
+    factory.tokenToReturn = [self tokenForScheme:self.configuration.authScheme];
+    for (id confirmation in @[@"Key-X", NSNull.null])
+    {
+        MSIDTokenResponse *response = [MSIDTokenResponse new];
+        response.tokenType = @"dpop";
+        response.requestConf = confirmation == NSNull.null ? nil : confirmation;
+        NSError *error = nil;
+        MSIDTokenResult *result = [[MSIDTokenResponseValidator new] createTokenResultFromResponse:response
+                                                                                  oauthFactory:factory
+                                                                                 configuration:self.configuration
+                                                                                requestAccount:self.account
+                                                                                 correlationID:[NSUUID UUID]
+                                                                                         error:&error];
+        XCTAssertNotNil(result);
+        XCTAssertNil(error);
+        XCTAssertEqual(result.accessToken, factory.tokenToReturn);
+        XCTAssertEqualObjects(result.accessToken.accessToken, @"synthetic-access-token");
+        XCTAssertEqualObjects(result.accessToken.kid, @"Key-X");
     }
 }
 
