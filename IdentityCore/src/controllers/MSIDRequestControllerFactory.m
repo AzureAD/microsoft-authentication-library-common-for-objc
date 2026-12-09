@@ -327,10 +327,21 @@
             MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP requires a supported broker transport.", parameters.correlationId);
             return nil;
         }
-        id<MSIDRequestControlling> controller = [self ssoExtensionInteractiveController:parameters
-                                                              tokenRequestProvider:tokenRequestProvider
-                                                                fallbackController:nil
-                                                                             error:error];
+        id<MSIDRequestControlling> controller = nil;
+#if TARGET_OS_IOS
+        controller = [self brokerController:parameters
+                       tokenRequestProvider:tokenRequestProvider
+                         fallbackController:nil
+                                      error:error];
+#elif TARGET_OS_OSX
+        controller = [self ssoExtensionInteractiveController:parameters
+                                      tokenRequestProvider:tokenRequestProvider
+                                        fallbackController:nil
+                                                     error:error];
+#else
+        MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP is not supported on this platform.", parameters.correlationId);
+        return nil;
+#endif
         if (!controller)
         {
             MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"No caller-key DPoP broker transport is available.", parameters.correlationId);

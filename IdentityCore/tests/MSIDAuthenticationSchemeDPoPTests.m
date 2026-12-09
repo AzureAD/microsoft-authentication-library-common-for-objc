@@ -40,6 +40,7 @@
 #import "MSIDTokenResponseValidator.h"
 #import "MSIDProviderType.h"
 #import "MSIDRequestControllerFactory.h"
+#import "MSIDRequestControlling.h"
 #import "MSIDInteractiveTokenRequestParameters.h"
 #import "MSIDDefaultTokenRequestProvider.h"
 #import "MSIDBrokerResponseHandler.h"
@@ -73,12 +74,25 @@
 @end
 
 @interface MSIDDPoPTestInteractiveParameters : MSIDInteractiveTokenRequestParameters
+@property (nonatomic) BOOL brokerDisabled;
 @end
 
 @implementation MSIDDPoPTestInteractiveParameters
 - (BOOL)shouldUseBroker
 {
-    return YES;
+    return !self.brokerDisabled;
+}
+@end
+
+@interface MSIDDPoPTestController : NSObject <MSIDRequestControlling>
+@end
+
+@implementation MSIDDPoPTestController
+- (void)acquireToken:(MSIDRequestCompletionBlock)completionBlock
+{
+    completionBlock(nil, MSIDCreateError(MSIDErrorDomain, MSIDErrorUnsupportedFunctionality,
+                                          @"Routing fixture does not execute acquisition.",
+                                          nil, nil, nil, nil, nil, NO));
 }
 @end
 
@@ -86,8 +100,9 @@
 @end
 
 static BOOL s_dpopSSOControllerRequested;
-static BOOL s_dpopURLControllerRequested;
+static BOOL s_dpopBrokerControllerRequested;
 static BOOL s_dpopFallbackWasNil;
+static BOOL s_dpopControllerAvailable;
 
 @implementation MSIDDPoPTestControllerFactory
 
@@ -98,16 +113,17 @@ static BOOL s_dpopFallbackWasNil;
 {
     s_dpopSSOControllerRequested = YES;
     s_dpopFallbackWasNil = fallback == nil;
-    return nil;
+    return s_dpopControllerAvailable ? [MSIDDPoPTestController new] : nil;
 }
 
 + (id<MSIDRequestControlling>)brokerController:(__unused MSIDInteractiveTokenRequestParameters *)parameters
                          tokenRequestProvider:(__unused id<MSIDTokenRequestProviding>)provider
-                           fallbackController:(__unused id<MSIDRequestControlling>)fallback
+                           fallbackController:(id<MSIDRequestControlling>)fallback
                                         error:(__unused NSError * __autoreleasing *)error
 {
-    s_dpopURLControllerRequested = YES;
-    return nil;
+    s_dpopBrokerControllerRequested = YES;
+    s_dpopFallbackWasNil = fallback == nil;
+    return s_dpopControllerAvailable ? [MSIDDPoPTestController new] : nil;
 }
 
 @end
@@ -166,6 +182,10 @@ static BOOL s_dpopFallbackWasNil;
 - (void)setUp
 {
     [super setUp];
+    s_dpopSSOControllerRequested = NO;
+    s_dpopBrokerControllerRequested = NO;
+    s_dpopFallbackWasNil = NO;
+    s_dpopControllerAvailable = NO;
     self.dataSource = [MSIDTestCacheDataSource new];
     self.cache = [[MSIDDefaultTokenCacheAccessor alloc] initWithDataSource:self.dataSource otherCacheAccessors:nil];
     MSIDAADAuthority *authority = [[MSIDAADAuthority alloc] initWithURL:[NSURL URLWithString:@"https://login.microsoftonline.com/test-tenant"]
@@ -424,11 +444,8 @@ static BOOL s_dpopFallbackWasNil;
     XCTAssertNotNil([self.cache getAccessTokenForAccount:self.account configuration:self.configuration context:nil error:nil]);
 }
 
-- (void)testInteractiveController_whenSSOUnavailable_shouldNotFallBackToURLOrDirectAcquisition
+- (void)testInteractiveController_whenNoSupportedBrokerAvailable_shouldNotFallBackToDirectAcquisition
 {
-    s_dpopSSOControllerRequested = NO;
-    s_dpopURLControllerRequested = NO;
-    s_dpopFallbackWasNil = NO;
     MSIDDPoPTestInteractiveParameters *parameters = [MSIDDPoPTestInteractiveParameters new];
     parameters.authScheme = [self schemeForKey:@"Key-X"];
     parameters.xpcMode = MSIDXpcModeDisabled;
@@ -438,9 +455,55 @@ static BOOL s_dpopFallbackWasNil;
                                                                            error:&error];
     XCTAssertNil(controller);
     XCTAssertEqual(error.code, MSIDErrorUnsupportedFunctionality);
-    XCTAssertTrue(s_dpopSSOControllerRequested);
     XCTAssertTrue(s_dpopFallbackWasNil);
-    XCTAssertFalse(s_dpopURLControllerRequested);
+#if TARGET_OS_IOS
+    XCTAssertTrue(s_dpopBrokerControllerRequested);
+    XCTAssertFalse(s_dpopSSOControllerRequested);
+#else
+    XCTAssertTrue(s_dpopSSOControllerRequested);
+    XCTAssertFalse(s_dpopBrokerControllerRequested);
+#endif
+}
+
+- (void)testInteractiveController_whenBrokerAvailable_shouldUseSupportedPlatformRouteWithoutDirectFallback
+{
+    s_dpopControllerAvailable = YES;
+    MSIDDPoPTestInteractiveParameters *parameters = [MSIDDPoPTestInteractiveParameters new];
+    parameters.authScheme = [self schemeForKey:@"Key-X"];
+    parameters.xpcMode = MSIDXpcModeDisabled;
+    NSError *error = nil;
+    id<MSIDRequestControlling> controller = [MSIDDPoPTestControllerFactory platformInteractiveController:parameters
+                                                                                  tokenRequestProvider:[MSIDDefaultTokenRequestProvider new]
+                                                                                                 error:&error];
+    XCTAssertNotNil(controller);
+    XCTAssertNil(error);
+    XCTAssertTrue(s_dpopFallbackWasNil);
+#if TARGET_OS_IOS
+    XCTAssertTrue(s_dpopBrokerControllerRequested);
+    XCTAssertFalse(s_dpopSSOControllerRequested);
+#else
+    XCTAssertTrue(s_dpopSSOControllerRequested);
+    XCTAssertFalse(s_dpopBrokerControllerRequested);
+#endif
+}
+
+- (void)testInteractiveController_whenBrokerDisabledOrXpcRequested_shouldRejectBeforeRouting
+{
+    for (NSNumber *brokerDisabled in @[@YES, @NO])
+    {
+        MSIDDPoPTestInteractiveParameters *parameters = [MSIDDPoPTestInteractiveParameters new];
+        parameters.authScheme = [self schemeForKey:@"Key-X"];
+        parameters.brokerDisabled = brokerDisabled.boolValue;
+        parameters.xpcMode = brokerDisabled.boolValue ? MSIDXpcModeDisabled : MSIDXpcModePrimary;
+        NSError *error = nil;
+        id controller = [MSIDDPoPTestControllerFactory platformInteractiveController:parameters
+                                                                tokenRequestProvider:[MSIDDefaultTokenRequestProvider new]
+                                                                               error:&error];
+        XCTAssertNil(controller);
+        XCTAssertEqual(error.code, MSIDErrorUnsupportedFunctionality);
+        XCTAssertFalse(s_dpopSSOControllerRequested);
+        XCTAssertFalse(s_dpopBrokerControllerRequested);
+    }
 }
 
 - (void)testSilentController_whenDPoPXpcRequested_shouldRejectBeforeCreatingController
