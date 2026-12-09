@@ -22,6 +22,10 @@
 // THE SOFTWARE.
 
 extern NSString * _Nonnull const MSID_BROKER_RESUME_DICTIONARY_KEY;
+extern NSString * _Nonnull const MSID_BROKER_AGE_ASSURANCE_TARGETS_KEY;
+extern NSString * _Nonnull const MSID_BROKER_ERROR_DOMAIN_KEY;
+extern NSString * _Nonnull const MSID_BROKER_SUCCESS_KEY;
+extern NSString * _Nonnull const MSID_BROKER_ADDITIONAL_TOKENS_KEY;
 extern NSString * _Nonnull const MSID_BROKER_SYMMETRIC_KEY_TAG;
 extern NSString * _Nonnull const MSID_BROKER_ADAL_SCHEME;
 extern NSString * _Nonnull const MSID_BROKER_MSAL_SCHEME;

@@ -1476,8 +1476,24 @@
     MSIDTokenResult *result = [brokerResponseHandler handleBrokerResponseWithURL:brokerResponseURL sourceApplication:MSID_BROKER_APP_BUNDLE_ID error:&error];
     XCTAssertNotNil(error);
     XCTAssertNil(result);
-    NSString *authMismatchErrorDescription = @"Please update Microsoft Authenticator to the latest version. Pop tokens are not supported with this broker version.";
-    XCTAssertNotEqual(error.userInfo[MSIDErrorDescriptionKey], authMismatchErrorDescription);
+    XCTAssertEqualObjects(error.domain, @"MSALErrorDomain");
+    XCTAssertEqual(error.code, -50004);
+    XCTAssertEqualObjects(error.userInfo[MSIDErrorDescriptionKey], @"AADSTS53005: Application needs to enforce Intune protection policies");
+
+    MSIDTokenResult *additionalResult = error.userInfo[MSIDInvalidTokenResultKey];
+    XCTAssertNotNil(additionalResult);
+    XCTAssertEqualObjects(additionalResult.tokenResponse.tokenType, @"Bearer");
+    XCTAssertEqualObjects(additionalResult.accessToken.accessToken, @"access token");
+    XCTAssertEqualObjects(additionalResult.refreshToken.refreshToken, @"refreshtoken");
+    NSArray *accessTokens = [MSIDTestCacheAccessorHelper getAllDefaultAccessTokens:self.cacheAccessor];
+    XCTAssertEqual(accessTokens.count, 1);
+    MSIDAccessToken *cachedAccessToken = accessTokens.firstObject;
+    XCTAssertEqualObjects(cachedAccessToken.accessToken, additionalResult.accessToken.accessToken);
+    XCTAssertEqual([MSIDTestCacheAccessorHelper getAllDefaultRefreshTokens:self.cacheAccessor].count, 2);
+    NSArray *idTokens = [MSIDTestCacheAccessorHelper getAllIdTokens:self.cacheAccessor];
+    XCTAssertEqual(idTokens.count, 1);
+    MSIDIdToken *cachedIdToken = idTokens.firstObject;
+    XCTAssertEqualObjects(cachedIdToken.rawIdToken, additionalResult.rawIdToken);
 }
 
 
@@ -1485,16 +1501,7 @@
 
 - (void)saveResumeStateWithAuthority:(NSString *)authority
 {
-    NSDictionary *resumeState = @{@"authority" : authority,
-                                  @"scope" : @"myscope1 myscope2",
-                                  @"keychain_group" : @"com.microsoft.adalcache",
-                                  @"redirect_uri" : @"x-msauth-test://com.microsoft.testapp",
-                                  @"broker_nonce" : @"nonce",
-                                  @"instance_aware" : @"NO",
-                                  @"provided_authority_url" : authority,
-                                  };
-    
-    [[NSUserDefaults standardUserDefaults] setObject:resumeState forKey:MSID_BROKER_RESUME_DICTIONARY_KEY];
+    [MSIDTestBrokerResponseHelper saveResumeStateWithAuthority:authority legacy:NO];
 }
 
 - (void)saveResumeStateWithauthScheme:(NSString *)authScheme
@@ -1537,7 +1544,10 @@
         @"authority" : @"https://login.microsoftonline.com/common",
         @"scope" : @"myscope",
         @"client_id" : @"my_client_id",
-        @"id_token" : @"token_string",
+        @"id_token" : [MSIDTestIdTokenUtil idTokenWithName:@"Test user"
+                                      preferredUsername:@"user@contoso.com"
+                                                    oid:@"1"
+                                               tenantId:@"1234-5678-90abcdefg"],
         @"client_info" : rawClientInfo,
         @"home_account_id" : @"1.1234-5678-90abcdefg",
         @"access_token" : @"i-am-a-access-token",
@@ -1565,7 +1575,10 @@
         @"authority" : @"https://login.microsoftonline.com/common",
         @"scope" : @"myscope",
         @"client_id" : @"my_client_id",
-        @"id_token" : @"token_string",
+        @"id_token" : [MSIDTestIdTokenUtil idTokenWithName:@"Test user"
+                                      preferredUsername:@"user@contoso.com"
+                                                    oid:@"1"
+                                               tenantId:@"1234-5678-90abcdefg"],
         @"client_info" : rawClientInfo,
         @"home_account_id" : @"1.1234-5678-90abcdefg",
         @"access_token" : @"i-am-a-access-token",
@@ -1607,10 +1620,32 @@
 
 - (NSURL *)createFailureResponseFromBrokerWithAdditionalToken
 {
+    NSString *idToken = [MSIDTestIdTokenUtil idTokenWithName:@"Test user"
+                                        preferredUsername:@"user@contoso.com"
+                                                      oid:nil
+                                                 tenantId:@"f645ad92-e38d-4d1a-b510-d1b09a74a8ca"];
+    NSDictionary *additionalTokens = @{
+        @"client_info": @"eyJ1aWQiOiI1ODY4YWUzYS0wY2IwLTQwODUtYmI1ZC1mYzc3YzAwN2Q2ODQiLCJ1dGlkIjoiZjY0NWFkOTItZTM4ZC00ZDFhLWI1MTAtZDFiMDlhNzRhOGNhIn0",
+        @"authority": @"https://login.microsoftonline.com/f645ad92-e38d-4d1a-b510-d1b09a74a8ca",
+        @"token_type": @"Bearer",
+        @"x-broker-app-ver": @"1.0",
+        @"refresh_token": @"refreshtoken",
+        @"scope": @"https://msmamservice.api.application/user_impersonation https://msmamservice.api.application/.default",
+        @"ext_expires_on": @"1594853027",
+        @"foci": @"1",
+        @"application_token": @"app token",
+        @"expires_on": @"1594853027",
+        @"success": @YES,
+        @"correlation_id": @"0D74889A-AAC4-4D0C-9956-797E47AFACFB",
+        @"client_id": @"27922004-5251-4030-b22d-91ecd9a37ea4",
+        @"id_token": idToken,
+        @"vt": @"YES",
+        @"access_token": @"access token"
+    };
     NSDictionary *brokerResponseParams =
     @{
             
-        @"additional_tokens" :@"{\"client_info\":\"eyJ1aWQiOiI1ODY4YWUzYS0wY2IwLTQwODUtYmI1ZC1mYzc3YzAwN2Q2ODQiLCJ1dGlkIjoiZjY0NWFkOTItZTM4ZC00ZDFhLWI1MTAtZDFiMDlhNzRhOGNhIn0\",\"authority\":\"https://login.microsoftonline.com/f645ad92-e38d-4d1a-b510-d1b09a74a8ca\",\"token_type\":\"Bearer\",\"x-broker-app-ver\":\"1.0\",\"refresh_token\":\"refreshtoken\",\"scope\":\"https://msmamservice.api.application/user_impersonation https://msmamservice.api.application/.default\",\"ext_expires_on\":\"1594853027\",\"foci\":\"1\",\"application_token\":\"app token\",\"expires_on\":\"1594853027\",\"success\":true,\"correlation_id\":\"0D74889A-AAC4-4D0C-9956-797E47AFACFB\",\"client_id\":\"27922004-5251-4030-b22d-91ecd9a37ea4\",\"id_token\":\"idtoken\",\"vt\":\"YES\",\"access_token\":\"access token\"}",
+        @"additional_tokens": [additionalTokens msidJSONSerializeWithContext:nil],
         @"broker_error_code" : @"-50004",
         @"broker_error_domain" : @"MSALErrorDomain",
         @"broker_nonce" : @"nonce",

@@ -298,6 +298,13 @@
                                  saveSSOStateOnly:(BOOL)saveSSOStateOnly
                                             error:(NSError *__autoreleasing*)error
 {
+    BOOL validateReceipt = tokenResponse && !tokenResponse.error;
+    BOOL receiptIsValid = !validateReceipt || [parameters validateAgeAssuranceIdToken:tokenResponse.idToken error:error];
+    if (!receiptIsValid)
+    {
+        return nil;
+    }
+
     MSIDTokenResult *tokenResult = [self validateTokenResponse:tokenResponse
                                                   oauthFactory:factory
                                                  configuration:parameters.msidConfiguration
@@ -309,7 +316,7 @@
     {
         return nil;
     }
-    
+
     if ([MSID_REFRESH_TOKEN_TYPE_BOUND_APP_RT isEqualToString:tokenResponse.additionalServerInfo[MSID_REFRESH_TOKEN_TYPE]] && tokenResponse.boundAppRefreshTokenDeviceId)
     {
         tokenResult.refreshToken = [[MSIDBoundRefreshToken alloc] initWithRefreshToken:(MSIDRefreshToken *)tokenResult.refreshToken

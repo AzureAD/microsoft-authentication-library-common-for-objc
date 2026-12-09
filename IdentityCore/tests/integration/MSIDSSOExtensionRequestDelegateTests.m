@@ -27,12 +27,53 @@
 #import <Foundation/Foundation.h>
 #import <AuthenticationServices/AuthenticationServices.h>
 #import "MSIDSSOExtensionRequestDelegate.h"
+#import "MSIDSSOExtensionTokenRequestDelegate.h"
+#import "ASAuthorizationSingleSignOnCredentialMock.h"
+#import "ASAuthorizationSingleSignOnProvider+MSIDExtensions.h"
+#import "MSIDTestTokenResponse.h"
+#import "MSIDAADV2TokenResponse.h"
 
 @interface MSIDSSOExtensionRequestDelegateTests : XCTestCase
 
 @end
 
 @implementation MSIDSSOExtensionRequestDelegateTests
+
+- (void)testAuthorizationController_whenReceiptValidationFails_shouldPreserveTerminalMismatch
+{
+    ASAuthorizationController *controller = [[ASAuthorizationController alloc] initWithAuthorizationRequests:
+                                            @[[[ASAuthorizationSingleSignOnProvider msidSharedProvider] createRequest]]];
+    for (NSNumber *malformedPrimary in @[@YES, @NO])
+    {
+        NSMutableDictionary *json = [[MSIDTestTokenResponse v2DefaultTokenResponse].jsonDictionary mutableCopy];
+        json[@"operation"] = @"login";
+        json[@"success"] = @"0";
+        json[@"operation_response_type"] = @"operation_token_response";
+        if (malformedPrimary.boolValue)
+        {
+            json[@"id_token"] = @"";
+        }
+        else
+        {
+            NSMutableDictionary *additional = [json mutableCopy];
+            additional[@"id_token"] = @"";
+            json[@"additional_token_reponse"] = [additional msidJSONSerializeWithContext:nil];
+        }
+        ASAuthorizationSingleSignOnCredentialMock *credential = [[ASAuthorizationSingleSignOnCredentialMock alloc] initResponseHeaders:json];
+        ASAuthorizationMock *authorization = [[ASAuthorizationMock alloc] initWithCredential:credential];
+        MSIDSSOExtensionTokenRequestDelegate *delegate = [MSIDSSOExtensionTokenRequestDelegate new];
+        __block NSUInteger completions = 0;
+        delegate.completionBlock = ^(id response, NSError *error)
+        {
+            completions++;
+            XCTAssertNil(response);
+            XCTAssertEqual(error.code, MSIDErrorAgeAssuranceTargetMismatch);
+            XCTAssertEqualObjects(error.domain, MSIDOAuthErrorDomain);
+        };
+        [delegate authorizationController:controller didCompleteWithAuthorization:authorization];
+        XCTAssertEqual(completions, 1);
+    }
+}
 
 - (void)testAuthorizationControllerDidCompleteWithError_whenErrorIsSSOCancelled_shouldReturnUserCancelError
 {

@@ -45,6 +45,10 @@ MSID_FORM_ACCESSOR(@"user_id", userId);
     {
         self.tokenResponse = [[MSIDAADV1TokenResponse alloc] initWithJSONDictionary:form
                                                                               error:error];
+        if (!self.tokenResponse)
+        {
+            return nil;
+        }
     }
 
     return self;

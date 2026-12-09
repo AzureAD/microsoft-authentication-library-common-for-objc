@@ -155,7 +155,9 @@
         [error.domain isEqualToString:MSIDErrorDomain] &&
         (error.code == MSIDErrorServerInvalidResponse || error.code == MSIDErrorUnsupportedFunctionality ||
          error.code == MSIDErrorInvalidInternalParameter);
-    if (result || !self.fallbackController || terminalDPoPError)
+    BOOL ageAssuranceMismatch = [error.domain isEqualToString:MSIDOAuthErrorDomain]
+        && error.code == MSIDErrorAgeAssuranceTargetMismatch;
+    if (result || !self.fallbackController || terminalDPoPError || ageAssuranceMismatch)
     {
 #if !EXCLUDE_FROM_MSALCPP
         MSIDTelemetryAPIEvent *telemetryEvent = [self telemetryAPIEvent];

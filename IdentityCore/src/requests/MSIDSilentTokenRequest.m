@@ -53,6 +53,8 @@
 #import "MSIDAADTokenRequestServerTelemetry.h"
 #import "MSIDExecutionFlowLogger.h"
 #import "MSIDExecutionFlowConstants.h"
+#import "MSIDAADAuthority.h"
+#import "MSIDAADTenant.h"
 
 #if TARGET_OS_OSX && !EXCLUDE_FROM_MSALCPP
 #import "MSIDExternalAADCacheSeeder.h"
@@ -231,6 +233,12 @@ typedef NS_ENUM(NSInteger, MSIDRefreshTokenTypes)
                     completionBlock(tokenResult, nil);
                     return;
                 }
+
+                if (resultError.code == MSIDErrorAgeAssuranceTargetMismatch)
+                {
+                    completionBlock(nil, resultError);
+                    return;
+                }
                 
                 MSID_LOG_WITH_CTX(MSIDLogLevelWarning, self.requestParameters, @"Couldn't create result for cached access token, error %@. Try to recover...", MSID_PII_LOG_MASKABLE(resultError));
             }
@@ -375,6 +383,13 @@ typedef NS_ENUM(NSInteger, MSIDRefreshTokenTypes)
             completionBlock(result, nil);
             return;
         }
+
+        if ([error.domain isEqualToString:MSIDOAuthErrorDomain]
+            && error.code == MSIDErrorAgeAssuranceTargetMismatch)
+        {
+            completionBlock(nil, error);
+            return;
+        }
         
         if ([self isErrorRecoverableByUserInteraction:error])
         {
@@ -443,7 +458,20 @@ typedef NS_ENUM(NSInteger, MSIDRefreshTokenTypes)
     }
     
     NSError *frtError = nil;
-    MSIDIsFRTEnabledStatus frtStatus = [accountCredentialCache checkFRTEnabled:self.requestParameters error:&frtError];
+    NSString *tenantId = self.requestParameters.accountIdentifier.utid;
+    if (tenantId.length == 0
+        && [self.requestParameters.authority isKindOfClass:MSIDAADAuthority.class])
+    {
+        MSIDAADAuthority *authority = (MSIDAADAuthority *)self.requestParameters.authority;
+        if (authority.tenant.type == MSIDAADTenantTypeIdentifier)
+        {
+            tenantId = authority.tenant.rawTenant;
+        }
+    }
+
+    MSIDIsFRTEnabledStatus frtStatus = [accountCredentialCache checkFRTEnabledForTenantId:tenantId
+                                                                                   context:self.requestParameters
+                                                                                     error:&frtError];
     BOOL frtEnabled = frtStatus == MSIDIsFRTEnabledStatusEnabled;
     if (frtError)
     {
@@ -646,6 +674,12 @@ typedef NS_ENUM(NSInteger, MSIDRefreshTokenTypes)
                     completionBlock(tokenResult, nil);
                     return;
                 }
+
+                if (cacheError.code == MSIDErrorAgeAssuranceTargetMismatch)
+                {
+                    completionBlock(nil, cacheError);
+                    return;
+                }
                 
                 MSID_LOG_WITH_CTX(MSIDLogLevelWarning, self.requestParameters, @"Couldn't create result for cached access token, error %@. Try to recover...", MSID_PII_LOG_MASKABLE(cacheError));
                 
@@ -662,7 +696,7 @@ typedef NS_ENUM(NSInteger, MSIDRefreshTokenTypes)
                 
                 MSID_LOG_WITH_CTX(MSIDLogLevelError, self.requestParameters, @"Found error retrieving cache for result %@, %ld", cacheError.domain, (long)cacheError.code);
                 tokenResult.extendedLifeTimeToken = YES;
-                NSError *resultError = (tokenResult ? nil : error);
+                NSError *resultError = tokenResult ? nil : (cacheError.code == MSIDErrorAgeAssuranceTargetMismatch ? cacheError : error);
                 
                 completionBlock(tokenResult, resultError);
                 return;
