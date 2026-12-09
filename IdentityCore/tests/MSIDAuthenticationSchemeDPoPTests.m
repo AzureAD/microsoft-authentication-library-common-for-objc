@@ -37,6 +37,7 @@
 #import "MSIDOauth2Factory.h"
 #import "MSIDTestCacheDataSource.h"
 #import "MSIDTokenResponse.h"
+#import "MSIDTokenResult.h"
 #import "MSIDTokenResponseValidator.h"
 #import "MSIDProviderType.h"
 #import "MSIDRequestControllerFactory.h"
