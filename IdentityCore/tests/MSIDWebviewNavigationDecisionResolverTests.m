@@ -1586,7 +1586,7 @@
 
     XCTAssertEqual(decision.type, MSIDWebviewNavigationDecisionLoadRequest);
     XCTAssertEqualObjects([self queryItemsNamed:MSID_OAUTH2_WEBAUTHN_QUERY_PARAM inURL:decision.request.URL].firstObject.value, @"1");
-    XCTAssertEqualObjects([self queryItemsNamed:MSID_OAUTH2_SWITCH_BROWSER_QUERY_PARAM inURL:decision.request.URL].firstObject.value, @"1");
+    XCTAssertEqualObjects([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:decision.request.URL].firstObject.value, @"1");
 }
 
 - (void)testEnrollURL_whenDunaKillSwitchEnabled_revertsToHardcodedWebAuthnWithoutSwitchBrowser
