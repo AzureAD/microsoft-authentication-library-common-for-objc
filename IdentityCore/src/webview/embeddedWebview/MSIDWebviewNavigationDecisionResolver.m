@@ -208,8 +208,15 @@
 
     // Add enrollment-specific parameters.
     allQueryParams[MSID_IN_APP_KEY] = @"true";
-    [self appendBrowserCapabilitiesToParameters:allQueryParams
-                      embeddedWebviewController:embeddedWebviewController];
+    if ([MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA])
+    {
+        allQueryParams[MSID_OAUTH2_WEBAUTHN_QUERY_PARAM] = @"1";
+    }
+    else
+    {
+        [self appendBrowserCapabilitiesToParameters:allQueryParams
+                          embeddedWebviewController:embeddedWebviewController];
+    }
     
     // Re-attach intuneDeviceId from keychain if it was captured during a prior
     // profile download complete redirect and is not already present in the URL.
@@ -481,8 +488,11 @@
     if (interactiveRequestParameters.isNewMobileOnboardingFlow || allowComplianceInAppAlways)
     {
         allQueryParams[MSID_IN_APP_KEY] = @"true";
-        [self appendBrowserCapabilitiesToParameters:allQueryParams
-                          embeddedWebviewController:embeddedWebviewController];
+        if (![MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA])
+        {
+            [self appendBrowserCapabilitiesToParameters:allQueryParams
+                              embeddedWebviewController:embeddedWebviewController];
+        }
     }
 
     // Build the final request with all query params.

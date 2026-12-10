@@ -38,6 +38,7 @@
 #import "MSIDTelemetryEventStrings.h"
 #import "MSIDMainThreadUtil.h"
 #import "MSIDAppExtensionUtil.h"
+#import "MSIDConstants.h"
 #import "MSIDFlightManager.h"
 #import "MSIDWebviewNavigationDecision.h"
 #import "MSIDOnboardingBlobBuilder.h"
@@ -176,10 +177,13 @@ NSString *const SDM_CAMERA_CONSENT_PROMPT_SUPPRESS_KEY = @"Microsoft.Broker.Feat
             [request addValue:self.customHeaders[headerKey] forHTTPHeaderField:headerKey];
 
         // Attach Sec-MS-AppId once on the initial authorize request to identify the native owner app.
-        NSString *clientId = [self.startURL msidQueryParameters][MSID_OAUTH2_CLIENT_ID];
-        if (clientId.length > 0)
+        if (![MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA])
         {
-            [request setValue:clientId forHTTPHeaderField:MSID_OAUTH2_SEC_MS_APP_ID_HEADER];
+            NSString *clientId = [self.startURL msidQueryParameters][MSID_OAUTH2_CLIENT_ID];
+            if (clientId.length > 0)
+            {
+                [request setValue:clientId forHTTPHeaderField:MSID_OAUTH2_SEC_MS_APP_ID_HEADER];
+            }
         }
         
         [self startRequest:request];
