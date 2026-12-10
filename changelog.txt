@@ -1,4 +1,5 @@
 ## [TBD]
+* Forward `webauthn` and `switch_browser` capabilities from the initial authorize URL on embedded Intune enrollment and compliance redirects, and attach the `Sec-MS-AppId` header on the initial embedded authorize request, gated by the `disable_mobile_onboarding_duna` kill switch (default OFF).
 * Use the registered `pop` JOSE type for proof-of-possession signed HTTP requests.
 * Preserve opaque xms_cc additional info when adding client capabilities; serialize cleared property-only claims as default claims.
 * Keep age-assurance receipt mismatches terminal through refresh-token and silent-controller handling, without automatic reacquisition or interaction-required remapping.

@@ -221,6 +221,8 @@ extern NSString * _Nonnull const MSID_FRT_STATUS_DISABLED;
 
 extern NSString * _Nonnull const MSID_BROWSER_RESPONSE_SWITCH_BROWSER;
 extern NSString * _Nonnull const MSID_BROWSER_RESPONSE_SWITCH_BROWSER_RESUME;
+extern NSString * _Nonnull const MSID_OAUTH2_SEC_MS_APP_ID_HEADER;
+extern NSString * _Nonnull const MSID_OAUTH2_WEBAUTHN_QUERY_PARAM;
 
 extern NSString * _Nonnull const MSID_BOUND_RT_REDEEM;
 
@@ -323,6 +325,14 @@ extern NSString * _Nonnull const MSID_FLIGHT_DISABLE_ENROLL_ONLY_MOBILE_ONBOARDI
 
 /// Kill switch for the app-hosted WebCP onboarding-readiness WebKit bridge. Default: OFF.
 extern NSString * _Nonnull const MSID_FLIGHT_DISABLE_WEBCP_ONBOARDING_READINESS;
+
+/// Kill switch to disable Sec-MS-AppId header injection and mobile onboarding browser
+/// capability forwarding (webauthn and switch_browser).
+/// When ON, Sec-MS-AppId is not sent on the initial authorize request, enrollment redirects
+/// revert to hardcoded webauthn=1, and compliance redirects skip capability forwarding.
+/// Owner: maagubuzo
+/// Default: OFF
+extern NSString * _Nonnull const MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA;
 
 /// Enables the compliant iOS extension's MFA activation universal-link handoff.
 /// Default: OFF until ECS enables it.
