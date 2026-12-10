@@ -208,7 +208,8 @@
 
     // Add enrollment-specific parameters.
     allQueryParams[MSID_IN_APP_KEY] = @"true";
-    allQueryParams[@"webauthn"] = @"1";
+    [self appendBrowserCapabilitiesToParameters:allQueryParams
+                      embeddedWebviewController:embeddedWebviewController];
     
     // Re-attach intuneDeviceId from keychain if it was captured during a prior
     // profile download complete redirect and is not already present in the URL.
@@ -480,6 +481,8 @@
     if (interactiveRequestParameters.isNewMobileOnboardingFlow || allowComplianceInAppAlways)
     {
         allQueryParams[MSID_IN_APP_KEY] = @"true";
+        [self appendBrowserCapabilitiesToParameters:allQueryParams
+                          embeddedWebviewController:embeddedWebviewController];
     }
 
     // Build the final request with all query params.
@@ -617,6 +620,24 @@
     [request setValue:context.correlationId.UUIDString forHTTPHeaderField:MSID_OAUTH2_CORRELATION_ID_REQUEST_VALUE];
 
     return request;
+}
+
+- (void)appendBrowserCapabilitiesToParameters:(NSMutableDictionary *)params
+                    embeddedWebviewController:(MSIDOAuth2EmbeddedWebviewController *)embeddedWebviewController
+{
+    // Forward webauthn and switch_browser only when they were already declared on the initial /authorize startURL.
+    NSDictionary *startURLParams = [embeddedWebviewController.startURL msidQueryParameters];
+    NSString *webauthn = startURLParams[MSID_OAUTH2_WEBAUTHN_QUERY_PARAM];
+    if (webauthn.length > 0)
+    {
+        params[MSID_OAUTH2_WEBAUTHN_QUERY_PARAM] = webauthn;
+    }
+
+    NSString *switchBrowser = startURLParams[MSID_BROWSER_RESPONSE_SWITCH_BROWSER];
+    if (switchBrowser.length > 0)
+    {
+        params[MSID_BROWSER_RESPONSE_SWITCH_BROWSER] = switchBrowser;
+    }
 }
 
 

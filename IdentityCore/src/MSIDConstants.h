@@ -221,6 +221,8 @@ extern NSString * _Nonnull const MSID_FRT_STATUS_DISABLED;
 
 extern NSString * _Nonnull const MSID_BROWSER_RESPONSE_SWITCH_BROWSER;
 extern NSString * _Nonnull const MSID_BROWSER_RESPONSE_SWITCH_BROWSER_RESUME;
+extern NSString * _Nonnull const MSID_OAUTH2_SEC_MS_APP_ID_HEADER;
+extern NSString * _Nonnull const MSID_OAUTH2_WEBAUTHN_QUERY_PARAM;
 
 extern NSString * _Nonnull const MSID_BOUND_RT_REDEEM;
 

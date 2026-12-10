@@ -91,6 +91,8 @@ NSString *const MSID_BROWSER_NATIVE_MESSAGE_ACCOUNT_ID_KEY = @"accountId";
 
 NSString *const MSID_BROWSER_RESPONSE_SWITCH_BROWSER = @"switch_browser";
 NSString *const MSID_BROWSER_RESPONSE_SWITCH_BROWSER_RESUME = @"switch_browser_resume";
+NSString *const MSID_OAUTH2_SEC_MS_APP_ID_HEADER = @"Sec-MS-AppId";
+NSString *const MSID_OAUTH2_WEBAUTHN_QUERY_PARAM = @"webauthn";
 
 // Bound App Refresh token constants
 NSString *const MSID_BOUND_RT_REDEEM = @"bound_rt_redeem";
