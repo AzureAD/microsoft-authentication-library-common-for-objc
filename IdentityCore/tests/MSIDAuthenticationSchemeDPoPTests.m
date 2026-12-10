@@ -35,6 +35,8 @@
 #import "MSIDJsonSerializableFactory.h"
 #import "MSIDOAuth2Constants.h"
 #import "MSIDOauth2Factory.h"
+#import "MSIDAADV2Oauth2Factory.h"
+#import "MSIDAADV2TokenResponse.h"
 #import "MSIDTestCacheDataSource.h"
 #import "MSIDTokenResponse.h"
 #import "MSIDTokenResult.h"
@@ -310,30 +312,67 @@ static BOOL s_dpopControllerAvailable;
     XCTAssertNil([handler authSchemeFromResumeState:invalidState]);
 }
 
-- (void)testResponseValidation_whenCallerKeyNonceProofRequired_shouldReturnUnsupportedAndPreserveDiagnostics
+- (void)testResponseValidation_whenCallerKeyProofRequired_shouldReturnUnsupportedAndPreserveDiagnostics
 {
     self.configuration.authScheme = [self schemeForKey:@"Key-X"];
-    NSError *challenge = [NSError errorWithDomain:MSIDOAuthErrorDomain
-                                             code:MSIDErrorServerInvalidRequest
-                                         userInfo:@{MSIDOAuthErrorKey: @"use_dpop_nonce",
-                                                    MSIDHTTPHeadersKey: @{@"DPoP-Nonce": @"synthetic-test-nonce"}}];
-    MSIDDPoPTestOauth2Factory *factory = [MSIDDPoPTestOauth2Factory new];
-    factory.verificationError = challenge;
-    MSIDTokenResponse *response = [MSIDTokenResponse new];
-    response.clientData = @"synthetic-service-diagnostics";
-    NSError *error = nil;
-    MSIDTokenResult *result = [[MSIDTokenResponseValidator new] validateTokenResponse:response
-                                                                        oauthFactory:factory
-                                                                       configuration:self.configuration
-                                                                      requestAccount:nil
-                                                                       correlationID:[NSUUID UUID]
-                                                                               error:&error];
-    XCTAssertNil(result);
-    XCTAssertEqual(error.code, MSIDErrorUnsupportedFunctionality);
-    XCTAssertEqualObjects(error.userInfo[MSIDOAuthErrorKey], @"use_dpop_nonce");
-    XCTAssertEqualObjects(error.userInfo[NSUnderlyingErrorKey], challenge);
-    XCTAssertEqualObjects(error.userInfo[MSIDHTTPHeadersKey], challenge.userInfo[MSIDHTTPHeadersKey]);
-    XCTAssertEqualObjects(error.userInfo[MSID_CLIENT_DATA_RESPONSE], response.clientData);
+    for (NSString *protocolError in @[@"use_dpop_nonce", @"invalid_dpop_proof"])
+    {
+        NSError *challenge = [NSError errorWithDomain:MSIDOAuthErrorDomain
+                                                 code:MSIDErrorServerInvalidRequest
+                                             userInfo:@{MSIDOAuthErrorKey: protocolError,
+                                                        MSIDHTTPHeadersKey: @{@"DPoP-Nonce": @"synthetic-test-nonce"}}];
+        MSIDDPoPTestOauth2Factory *factory = [MSIDDPoPTestOauth2Factory new];
+        factory.verificationError = challenge;
+        MSIDTokenResponse *response = [MSIDTokenResponse new];
+        response.clientData = @"synthetic-service-diagnostics";
+        NSError *error = nil;
+        MSIDTokenResult *result = [[MSIDTokenResponseValidator new] validateTokenResponse:response
+                                                                            oauthFactory:factory
+                                                                           configuration:self.configuration
+                                                                          requestAccount:nil
+                                                                           correlationID:[NSUUID UUID]
+                                                                                   error:&error];
+        XCTAssertNil(result);
+        XCTAssertEqual(error.code, MSIDErrorUnsupportedFunctionality);
+        XCTAssertEqualObjects(error.userInfo[MSIDOAuthErrorKey], protocolError);
+        XCTAssertEqualObjects(error.userInfo[NSUnderlyingErrorKey], challenge);
+        XCTAssertEqualObjects(error.userInfo[MSIDHTTPHeadersKey], challenge.userInfo[MSIDHTTPHeadersKey]);
+        XCTAssertEqualObjects(error.userInfo[MSID_CLIENT_DATA_RESPONSE], response.clientData);
+    }
+}
+
+- (void)testResponseValidation_whenIssuerRequiresCallerProof_shouldTerminateOnlyDPoP
+{
+    for (NSNumber *dpop in @[@YES, @NO])
+    {
+        self.configuration.authScheme = dpop.boolValue ? [self schemeForKey:@"Key-X"] : [MSIDAuthenticationScheme new];
+        for (NSString *protocolError in @[@"use_dpop_nonce", @"invalid_dpop_proof"])
+        {
+            MSIDAADV2TokenResponse *response = [[MSIDAADV2TokenResponse alloc] initWithJSONDictionary:@{
+                @"error": protocolError, @"error_description": @"Synthetic unsupported proof profile."
+            } error:nil];
+            NSError *error = nil;
+            MSIDTokenResult *result = [[MSIDTokenResponseValidator new] validateTokenResponse:response
+                                                                                oauthFactory:[MSIDAADV2Oauth2Factory new]
+                                                                               configuration:self.configuration
+                                                                              requestAccount:nil
+                                                                               correlationID:[NSUUID UUID]
+                                                                                       error:&error];
+            XCTAssertNil(result);
+            XCTAssertEqualObjects(error.userInfo[MSIDOAuthErrorKey], protocolError);
+            if (dpop.boolValue)
+            {
+                XCTAssertEqualObjects(error.domain, MSIDErrorDomain);
+                XCTAssertEqual(error.code, MSIDErrorUnsupportedFunctionality);
+                XCTAssertNotNil(error.userInfo[NSUnderlyingErrorKey]);
+            }
+            else
+            {
+                XCTAssertEqualObjects(error.domain, MSIDOAuthErrorDomain);
+                XCTAssertNotEqual(error.code, MSIDErrorUnsupportedFunctionality);
+            }
+        }
+    }
 }
 
 - (void)testResponseValidation_whenTypeMissingOrBindingDiffers_shouldRejectBeforeFactory

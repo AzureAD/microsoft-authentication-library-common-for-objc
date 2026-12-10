@@ -58,8 +58,11 @@
     NSError *verificationError = nil;
     if (![factory verifyResponse:tokenResponse context:context error:&verificationError])
     {
+        NSString *protocolError = verificationError.userInfo[MSIDOAuthErrorKey];
+        BOOL requiresCallerProof = [protocolError isEqualToString:@"use_dpop_nonce"] ||
+            [protocolError isEqualToString:@"invalid_dpop_proof"];
         if (configuration.authScheme.authScheme == MSIDAuthSchemeDPoP &&
-            [verificationError.userInfo[MSIDOAuthErrorKey] isEqualToString:@"use_dpop_nonce"])
+            requiresCallerProof)
         {
             if (error)
             {
@@ -70,7 +73,7 @@
                 }
                 *error = MSIDCreateError(MSIDErrorDomain, MSIDErrorUnsupportedFunctionality,
                                          @"The broker profile does not support caller-key token-endpoint proofs.",
-                                         @"use_dpop_nonce", nil, verificationError,
+                                         protocolError, nil, verificationError,
                                          correlationID, userInfo, YES);
             }
             return nil;
