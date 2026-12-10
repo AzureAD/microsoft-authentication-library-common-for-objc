@@ -333,6 +333,41 @@
     }
 }
 
+- (void)testInitBrokerRequest_whenDPoPConfirmationHasNonCanonicalJSON_shouldPreserveExactCallerBytes
+{
+    [MSIDIntuneEnrollmentIdsCache setSharedCache:[[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:[[MSIDIntuneInMemoryCacheDataSource alloc] initWithCache:[MSIDCache new]]]];
+    [MSIDIntuneMAMResourcesCache setSharedCache:[[MSIDIntuneMAMResourcesCache alloc] initWithDataSource:[[MSIDIntuneInMemoryCacheDataSource alloc] initWithCache:[MSIDCache new]]]];
+    MSIDInteractiveTokenRequestParameters *parameters = [self defaultTestParameters];
+    NSString *json = @"{ \"xms_ksl\" : \"sw\", \"kid\" : \"Key-X &/?=+|%\" }";
+    NSString *confirmation = [NSString msidBase64UrlEncodedStringFromData:[json dataUsingEncoding:NSUTF8StringEncoding]];
+    parameters.authScheme = [[MSIDAuthenticationSchemeDPoP alloc] initWithSchemeParameters:@{
+        MSID_OAUTH2_TOKEN_TYPE: @"DPoP", MSID_OAUTH2_REQUEST_CONFIRMATION: confirmation
+    }];
+    NSError *error = nil;
+    MSIDBrokerTokenRequest *request = [[MSIDDefaultBrokerTokenRequest alloc] initWithRequestParameters:parameters
+                                                                                           brokerKey:@"synthetic-broker-key"
+                                                                              brokerApplicationToken:@"synthetic-application-token"
+                                                                                     sdkCapabilities:nil
+                                                                                               error:&error];
+    XCTAssertNotNil(request);
+    XCTAssertNil(error);
+    NSDictionary *query = [request.brokerRequestURL msidQueryParameters];
+    XCTAssertEqualObjects(query[MSID_OAUTH2_REQUEST_CONFIRMATION], confirmation);
+    XCTAssertEqualObjects(request.resumeDictionary[MSID_OAUTH2_REQUEST_CONFIRMATION], confirmation);
+    XCTAssertEqualObjects([query[MSID_OAUTH2_REQUEST_CONFIRMATION] msidBase64UrlDecode], json);
+    NSArray<NSURLQueryItem *> *items = [NSURLComponents componentsWithURL:request.brokerRequestURL resolvingAgainstBaseURL:NO].queryItems;
+    NSPredicate *confirmationItem = [NSPredicate predicateWithBlock:^BOOL(id item, __unused NSDictionary *bindings)
+    {
+        return [((NSURLQueryItem *)item).name isEqualToString:MSID_OAUTH2_REQUEST_CONFIRMATION];
+    }];
+    XCTAssertEqual([items filteredArrayUsingPredicate:confirmationItem].count, 1u);
+    MSIDAuthenticationSchemeDPoP *restored = [[MSIDAuthenticationSchemeDPoP alloc] initWithSchemeParameters:request.resumeDictionary];
+    XCTAssertNotNil(restored);
+    XCTAssertEqualObjects(restored.accessToken.kid, @"Key-X &/?=+|%");
+    XCTAssertEqualObjects(restored.schemeParameters[MSID_OAUTH2_REQUEST_CONFIRMATION], confirmation);
+    XCTAssertNil(query[MSID_OAUTH2_EXTERNAL_KEY_POP]);
+}
+
 - (void)testInitBrokerRequest_whenValidParameters_shouldReturnValidPayload_SshCertFlow
 {
     MSIDInteractiveTokenRequestParameters *parameters = [self defaultTestParametersSshCert];

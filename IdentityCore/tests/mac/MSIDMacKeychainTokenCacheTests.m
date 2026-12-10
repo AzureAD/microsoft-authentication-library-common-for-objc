@@ -323,19 +323,19 @@
     NSArray *mutations = @[
         ^BOOL(NSError **mutationError)
         {
-            return [reopened saveToken:bearer key:[bearer generateCacheKey] serializer:_serializer context:nil error:mutationError];
+            return [reopened saveToken:bearer key:[bearer generateCacheKey] serializer:self->_serializer context:nil error:mutationError];
         },
         ^BOOL(NSError **mutationError)
         {
-            return [reopened saveAccount:_accountA key:_keyA serializer:_serializer context:nil error:mutationError];
+            return [reopened saveAccount:self->_accountA key:self->_keyA serializer:self->_serializer context:nil error:mutationError];
         },
         ^BOOL(NSError **mutationError)
         {
-            return [reopened saveAppMetadata:appMetadata key:appKey serializer:_serializer context:nil error:mutationError];
+            return [reopened saveAppMetadata:appMetadata key:appKey serializer:self->_serializer context:nil error:mutationError];
         },
         ^BOOL(NSError **mutationError)
         {
-            return [reopened saveAccountMetadata:accountMetadata key:metadataKey serializer:_serializer context:nil error:mutationError];
+            return [reopened saveAccountMetadata:accountMetadata key:metadataKey serializer:self->_serializer context:nil error:mutationError];
         },
         ^BOOL(NSError **mutationError)
         {
@@ -343,7 +343,7 @@
         },
         ^BOOL(NSError **mutationError)
         {
-            return [reopened removeAccountsWithKey:_testAccountKey context:nil error:mutationError];
+            return [reopened removeAccountsWithKey:self->_testAccountKey context:nil error:mutationError];
         },
         ^BOOL(NSError **mutationError)
         {
@@ -458,7 +458,8 @@
     key1.username = account1.username;
     key2.username = account2.username;
 
-    BOOL result = [_cache saveAccount:account1 context:nil error:&error];
+    // Seed existing account data before exercising the merge, without marking the legacy store empty.
+    BOOL result = [_dataSource saveAccount:account1 key:key1 serializer:_serializer context:nil error:&error];
     XCTAssertTrue(result);
     XCTAssertNil(error);
 
@@ -1174,6 +1175,120 @@
         XCTAssertEqualObjects(result.account.accountIdentifier.homeAccountId, accessToken.homeAccountId);
     }];
     XCTAssertEqual(completions, 1U);
+}
+
+- (void)testDPoPCredentials_whenOneBindingIsRemoved_shouldPreserveSiblingAndBearerAfterReopen
+{
+    MSIDCredentialCacheItem *first = [self createTestAccessTokenCacheItem];
+    first.credentialType = MSIDAccessTokenDPoPType;
+    first.tokenType = @"DPoP";
+    first.kid = @"Key-X";
+    first.secret = @"synthetic-dpop-upper";
+
+    MSIDCredentialCacheItem *second = [self createTestAccessTokenCacheItem];
+    second.credentialType = MSIDAccessTokenDPoPType;
+    second.tokenType = @"DPoP";
+    second.kid = @"key-x";
+    second.secret = @"synthetic-dpop-lower";
+
+    MSIDCredentialCacheItem *bearer = [self createTestAccessTokenCacheItem];
+    bearer.tokenType = @"Bearer";
+    bearer.secret = @"synthetic-bearer";
+
+    NSError *error = nil;
+    for (MSIDCredentialCacheItem *item in @[first, second, bearer])
+    {
+        XCTAssertTrue([_cache saveCredential:item context:nil error:&error]);
+        XCTAssertNil(error);
+    }
+    // The seeded legacy blob is present; its empty hint is independent of DPoP storage.
+    [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"LoginKeychainEmpty"];
+    MSIDMacKeychainTokenCache *beforeRemoval = [MSIDMacKeychainTokenCache new];
+    XCTAssertNotNil(beforeRemoval);
+    MSIDCredentialCacheItem *persistedBearer = [beforeRemoval tokenWithKey:[bearer generateCacheKey]
+                                                              serializer:_serializer
+                                                                 context:nil
+                                                                   error:&error];
+    XCTAssertNil(error);
+    XCTAssertEqualObjects(persistedBearer.secret, bearer.secret);
+    XCTAssertTrue([_dataSource removeTokensWithKey:[first generateCacheKey] context:nil error:&error]);
+    XCTAssertNil(error);
+
+    MSIDMacKeychainTokenCache *reopened = [MSIDMacKeychainTokenCache new];
+    XCTAssertNotNil(reopened);
+    XCTAssertNil([reopened tokenWithKey:[first generateCacheKey] serializer:_serializer context:nil error:&error]);
+    XCTAssertNil(error);
+
+    MSIDCredentialCacheItem *restored = [reopened tokenWithKey:[second generateCacheKey]
+                                                  serializer:_serializer
+                                                     context:nil
+                                                       error:&error];
+    XCTAssertNil(error);
+    XCTAssertEqualObjects(restored.secret, second.secret);
+    XCTAssertEqualObjects(restored.kid, second.kid);
+    XCTAssertEqualObjects(restored.tokenType, @"DPoP");
+
+    MSIDCredentialCacheItem *restoredBearer = [reopened tokenWithKey:[bearer generateCacheKey]
+                                                        serializer:_serializer
+                                                           context:nil
+                                                             error:&error];
+    XCTAssertNil(error);
+    XCTAssertEqualObjects(restoredBearer.secret, bearer.secret);
+    XCTAssertEqual(restoredBearer.credentialType, MSIDAccessTokenType);
+
+    MSIDDefaultCredentialCacheQuery *query = [MSIDDefaultCredentialCacheQuery new];
+    query.homeAccountId = first.homeAccountId;
+    query.environment = first.environment;
+    query.matchAnyCredentialType = YES;
+    XCTAssertEqual([reopened tokensWithKey:query serializer:_serializer context:nil error:&error].count, 2U);
+    XCTAssertNil(error);
+}
+
+- (void)testDPoPCredentials_whenAccountIsRemoved_shouldPreserveOtherAccountAfterReopen
+{
+    MSIDCredentialCacheItem *first = [self createTestAccessTokenCacheItem];
+    first.credentialType = MSIDAccessTokenDPoPType;
+    first.tokenType = @"DPoP";
+    first.kid = @"Key-X";
+    first.secret = @"synthetic-dpop-first-account";
+
+    MSIDCredentialCacheItem *second = [self createTestAccessTokenCacheItem];
+    second.homeAccountId = _homeAccountIdA;
+    second.credentialType = MSIDAccessTokenDPoPType;
+    second.tokenType = @"DPoP";
+    second.kid = first.kid;
+    second.secret = @"synthetic-dpop-second-account";
+
+    NSError *error = nil;
+    XCTAssertTrue([_cache saveCredential:first context:nil error:&error]);
+    XCTAssertNil(error);
+    XCTAssertTrue([_cache saveCredential:second context:nil error:&error]);
+    XCTAssertNil(error);
+
+    MSIDDefaultCredentialCacheQuery *query = [MSIDDefaultCredentialCacheQuery new];
+    query.homeAccountId = first.homeAccountId;
+    query.environment = first.environment;
+    query.matchAnyCredentialType = YES;
+    XCTAssertTrue([_dataSource removeTokensWithKey:query context:nil error:&error]);
+    XCTAssertNil(error);
+
+    MSIDMacKeychainTokenCache *reopened = [MSIDMacKeychainTokenCache new];
+    XCTAssertNotNil(reopened);
+    XCTAssertEqual([reopened tokensWithKey:query serializer:_serializer context:nil error:&error].count, 0U);
+    XCTAssertNil(error);
+
+    MSIDCredentialCacheItem *restored = [reopened tokenWithKey:[second generateCacheKey]
+                                                  serializer:_serializer
+                                                     context:nil
+                                                       error:&error];
+    XCTAssertNil(error);
+    XCTAssertEqualObjects(restored.secret, second.secret);
+    XCTAssertEqualObjects(restored.kid, second.kid);
+    XCTAssertEqualObjects(restored.tokenType, @"DPoP");
+
+    query.homeAccountId = second.homeAccountId;
+    XCTAssertEqual([reopened tokensWithKey:query serializer:_serializer context:nil error:&error].count, 1U);
+    XCTAssertNil(error);
 }
 
 - (MSIDCredentialCacheItem *)createTestAccessTokenCacheItem
