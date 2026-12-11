@@ -22,6 +22,7 @@
 // THE SOFTWARE.
 
 #import "MSIDSilentController+Internal.h"
+#import "MSIDAuthenticationScheme.h"
 #import "MSIDSilentTokenRequest.h"
 #import "MSIDAccountIdentifier.h"
 #import "MSIDTelemetry+Internal.h"
@@ -141,10 +142,22 @@
         completionBlock(result, error);
         return;
     }
+
+    if (!result && !error &&
+        self.requestParameters.authScheme.authScheme == MSIDAuthSchemeDPoP)
+    {
+        error = MSIDCreateError(MSIDErrorDomain, MSIDErrorInteractionRequired,
+                                @"No cached caller-key DPoP token is available. User interaction is required if silent Broker acquisition cannot complete.",
+                                nil, nil, nil, self.requestParameters.correlationId, nil, YES);
+    }
     
+    BOOL terminalDPoPError = self.requestParameters.authScheme.authScheme == MSIDAuthSchemeDPoP &&
+        [error.domain isEqualToString:MSIDErrorDomain] &&
+        (error.code == MSIDErrorServerInvalidResponse || error.code == MSIDErrorUnsupportedFunctionality ||
+         error.code == MSIDErrorInvalidInternalParameter);
     BOOL ageAssuranceMismatch = [error.domain isEqualToString:MSIDOAuthErrorDomain]
         && error.code == MSIDErrorAgeAssuranceTargetMismatch;
-    if (result || !self.fallbackController || ageAssuranceMismatch)
+    if (result || !self.fallbackController || terminalDPoPError || ageAssuranceMismatch)
     {
 #if !EXCLUDE_FROM_MSALCPP
         MSIDTelemetryAPIEvent *telemetryEvent = [self telemetryAPIEvent];

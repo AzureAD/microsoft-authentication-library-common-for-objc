@@ -22,6 +22,7 @@
 // THE SOFTWARE.
 
 #import "MSIDRequestControllerFactory.h"
+#import "MSIDAuthenticationScheme.h"
 #import "MSIDInteractiveTokenRequestParameters.h"
 #import "MSIDLocalInteractiveController.h"
 #import "MSIDSilentController.h"
@@ -50,6 +51,12 @@
                                                 tokenRequestProvider:(id<MSIDTokenRequestProviding>)tokenRequestProvider
                                                                error:(NSError *__autoreleasing*)error
 {
+    if (parameters.authScheme.authScheme == MSIDAuthSchemeDPoP && parameters.xpcMode != MSIDXpcModeDisabled)
+    {
+        MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP does not support XPC.", parameters.correlationId);
+        return nil;
+    }
+
     MSIDExecutionFlowInsertTag(MSIDStringFromRequestControllerFactoryTag(MSIDSilentControllerForParametersTag),
                                    @{MSID_EXECUTION_FLOW_DIAGNOSTIC_ID:@(parameters.xpcMode)},
                                    parameters.correlationId);
@@ -96,7 +103,7 @@
                                            @{MSID_EXECUTION_FLOW_DIAGNOSTIC_ID:@(parameters.allowUsingLocalCachedRtWhenSsoExtFailed)},
                                            parameters.correlationId);
             MSIDSilentController *localController = nil;
-            if (parameters.allowUsingLocalCachedRtWhenSsoExtFailed)
+            if (parameters.allowUsingLocalCachedRtWhenSsoExtFailed && parameters.authScheme.authScheme != MSIDAuthSchemeDPoP)
             {
                 localController = [[MSIDSilentController alloc] initWithRequestParameters:parameters
                                                                              forceRefresh:YES
@@ -147,6 +154,11 @@
             break;
         default:
             break;
+    }
+
+    if (parameters.authScheme.authScheme == MSIDAuthSchemeDPoP)
+    {
+        localController.skipLocalRt = YES;
     }
     
     MSIDExecutionFlowInsertTag(MSIDStringFromRequestControllerFactoryTag(MSIDSilentControllerFinishTag),
@@ -281,11 +293,20 @@
 
     if (parameters.uiBehaviorType == MSIDUIBehaviorAutoType)
     {
-        finalController = [[MSIDSilentController alloc] initWithRequestParameters:parameters
+        MSIDSilentController *silentController = [[MSIDSilentController alloc] initWithRequestParameters:parameters
                                                                      forceRefresh:NO
                                                              tokenRequestProvider:tokenRequestProvider
                                                     fallbackInteractiveController:interactiveController
                                                                             error:error];
+        if (parameters.authScheme.authScheme == MSIDAuthSchemeDPoP)
+        {
+            if (!interactiveController)
+            {
+                return nil;
+            }
+            silentController.skipLocalRt = YES;
+        }
+        finalController = silentController;
     }
 
     MSIDExecutionFlowInsertTag(MSIDStringFromRequestControllerFactoryTag(MSIDInteractiveControllerFinishTag),
@@ -299,6 +320,35 @@
                                                 tokenRequestProvider:(nonnull id<MSIDTokenRequestProviding>)tokenRequestProvider
                                                                error:(NSError * _Nullable __autoreleasing * _Nullable)error
 {
+    if (parameters.authScheme.authScheme == MSIDAuthSchemeDPoP)
+    {
+        if (![parameters shouldUseBroker] || parameters.xpcMode != MSIDXpcModeDisabled)
+        {
+            MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP requires a supported broker transport.", parameters.correlationId);
+            return nil;
+        }
+        id<MSIDRequestControlling> controller = nil;
+#if TARGET_OS_IOS
+        controller = [self brokerController:parameters
+                       tokenRequestProvider:tokenRequestProvider
+                         fallbackController:nil
+                                      error:error];
+#elif TARGET_OS_OSX
+        controller = [self ssoExtensionInteractiveController:parameters
+                                      tokenRequestProvider:tokenRequestProvider
+                                        fallbackController:nil
+                                                     error:error];
+#else
+        MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP is not supported on this platform.", parameters.correlationId);
+        return nil;
+#endif
+        if (!controller)
+        {
+            MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"No caller-key DPoP broker transport is available.", parameters.correlationId);
+        }
+        return controller;
+    }
+
     id<MSIDRequestControlling> localController = [self localInteractiveController:parameters
                                                              tokenRequestProvider:tokenRequestProvider
                                                                             error:error];

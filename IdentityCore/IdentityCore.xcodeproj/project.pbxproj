@@ -2204,6 +2204,11 @@
 		FA7100080000000000000001 /* MSIDInteractiveTokenRequestParameters+BrowserNativeMessageGetTokenTests.m in Sources */ = {isa = PBXBuildFile; fileRef = FA7100150000000000000001 /* MSIDInteractiveTokenRequestParameters+BrowserNativeMessageGetTokenTests.m */; };
 		FA7200010000000000000001 /* MSIDDefaultSilentTokenRequestBoundRefreshTokenTests.m in Sources */ = {isa = PBXBuildFile; fileRef = FA7200030000000000000001 /* MSIDDefaultSilentTokenRequestBoundRefreshTokenTests.m */; };
 		FA7200020000000000000001 /* MSIDDefaultSilentTokenRequestBoundRefreshTokenTests.m in Sources */ = {isa = PBXBuildFile; fileRef = FA7200030000000000000001 /* MSIDDefaultSilentTokenRequestBoundRefreshTokenTests.m */; };
+		2C25C91064E62491BAB1FD4D /* MSIDAuthenticationSchemeDPoPTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 524FBEDD730C12A77F9DC996 /* MSIDAuthenticationSchemeDPoPTests.m */; };
+		32E7EB6DF8CB702C58EE6D58 /* MSIDAuthenticationSchemeDPoPTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 524FBEDD730C12A77F9DC996 /* MSIDAuthenticationSchemeDPoPTests.m */; };
+		C8CAA43D26135294B922078E /* MSIDAuthenticationSchemeDPoP.h in Headers */ = {isa = PBXBuildFile; fileRef = 49D9B9F98DAC95E8B9E21E04 /* MSIDAuthenticationSchemeDPoP.h */; };
+		713F092DB2B4EE16C751E73B /* MSIDAuthenticationSchemeDPoP.m in Sources */ = {isa = PBXBuildFile; fileRef = A6946B8967DED2AAE54D48A5 /* MSIDAuthenticationSchemeDPoP.m */; };
+		3817B73AF93F79700CC2513C /* MSIDAuthenticationSchemeDPoP.m in Sources */ = {isa = PBXBuildFile; fileRef = A6946B8967DED2AAE54D48A5 /* MSIDAuthenticationSchemeDPoP.m */; };
 		FAC100010000000000000001 /* MSIDAuthenticationAvailabilityStatus.h in Headers */ = {isa = PBXBuildFile; fileRef = FAC100010000000000000011 /* MSIDAuthenticationAvailabilityStatus.h */; };
 		FAC100010000000000000002 /* MSIDAuthenticationAvailabilityProvider.h in Headers */ = {isa = PBXBuildFile; fileRef = FAC100010000000000000012 /* MSIDAuthenticationAvailabilityProvider.h */; };
 		FAC100010000000000000003 /* MSIDWebCPOnboardingReadinessContract.h in Headers */ = {isa = PBXBuildFile; fileRef = FAC100010000000000000013 /* MSIDWebCPOnboardingReadinessContract.h */; };
@@ -3879,6 +3884,9 @@
 		FA7100120000000000000001 /* MSIDInteractiveTokenRequestParameters+BrowserNativeMessageGetToken.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "MSIDInteractiveTokenRequestParameters+BrowserNativeMessageGetToken.m"; sourceTree = "<group>"; };
 		FA7100150000000000000001 /* MSIDInteractiveTokenRequestParameters+BrowserNativeMessageGetTokenTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "MSIDInteractiveTokenRequestParameters+BrowserNativeMessageGetTokenTests.m"; sourceTree = "<group>"; };
 		FA7200030000000000000001 /* MSIDDefaultSilentTokenRequestBoundRefreshTokenTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MSIDDefaultSilentTokenRequestBoundRefreshTokenTests.m; sourceTree = "<group>"; };
+		524FBEDD730C12A77F9DC996 /* MSIDAuthenticationSchemeDPoPTests.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MSIDAuthenticationSchemeDPoPTests.m; sourceTree = "<group>"; };
+		49D9B9F98DAC95E8B9E21E04 /* MSIDAuthenticationSchemeDPoP.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MSIDAuthenticationSchemeDPoP.h; sourceTree = "<group>"; };
+		A6946B8967DED2AAE54D48A5 /* MSIDAuthenticationSchemeDPoP.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MSIDAuthenticationSchemeDPoP.m; sourceTree = "<group>"; };
 		FAC100010000000000000011 /* MSIDAuthenticationAvailabilityStatus.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MSIDAuthenticationAvailabilityStatus.h; sourceTree = "<group>"; };
 		FAC100010000000000000012 /* MSIDAuthenticationAvailabilityProvider.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MSIDAuthenticationAvailabilityProvider.h; sourceTree = "<group>"; };
 		FAC100010000000000000013 /* MSIDWebCPOnboardingReadinessContract.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MSIDWebCPOnboardingReadinessContract.h; sourceTree = "<group>"; };
@@ -4093,7 +4101,9 @@
 			isa = PBXGroup;
 			children = (
 				1E365899247EF3260044A072 /* MSIDAuthenticationSchemePop.h */,
+				49D9B9F98DAC95E8B9E21E04 /* MSIDAuthenticationSchemeDPoP.h */,
 				1E36589A247EF3260044A072 /* MSIDAuthenticationSchemePop.m */,
+				A6946B8967DED2AAE54D48A5 /* MSIDAuthenticationSchemeDPoP.m */,
 				1E5319A624A425B7007BCF30 /* MSIDAuthenticationScheme.h */,
 				1E5319A724A425B7007BCF30 /* MSIDAuthenticationScheme.m */,
 				5887EBEF2BBF6490005F9634 /* MSIDAuthenticationSchemeSshCert.h */,
@@ -6389,6 +6399,7 @@
 				1E0B144F24CF5ADD00825143 /* MSIDAssymetricKeyPair+Test.m */,
 				A08D09DE24A85A1D00C9193D /* MSIDAssymetricKeyPairTest.m */,
 				A08D09E024A85A1D00C9193D /* MSIDAuthenticationSchemePopTest.m */,
+				524FBEDD730C12A77F9DC996 /* MSIDAuthenticationSchemeDPoPTests.m */,
 				586DE2A72BC884600082137F /* MSIDAuthenticationSchemeSshCertTest.m */,
 				A08D0A4724A8841400C9193D /* MSIDAuthenticationSchemeTest.m */,
 				23419F7B239B0D1C00EA78C5 /* MSIDAuthorityTests.m */,
@@ -6698,6 +6709,7 @@
 				232C657A2137684E002A41FE /* MSIDDRSDiscoveryResponseSerializer.h in Headers */,
 				B253154C23DE31F700432133 /* MSIDBrokerOperationGetDeviceInfoRequest.h in Headers */,
 				1E36589B247EF3260044A072 /* MSIDAuthenticationSchemePop.h in Headers */,
+				C8CAA43D26135294B922078E /* MSIDAuthenticationSchemeDPoP.h in Headers */,
 				B286B9E22389DFAB007833AD /* MSIDDRSType.h in Headers */,
 				96F94A39208184790034676C /* MSIDOAuth2EmbeddedWebviewController.h in Headers */,
 				B2000C9920EC64CA0092790A /* MSIDCredentialType.h in Headers */,
@@ -8015,6 +8027,7 @@
 				B2DD4B3320A8DA4B0047A66E /* MSIDLegacyCacheKeyTests.m in Sources */,
 				D6D9A4BE1FBE712900EFA430 /* MSIDStringExtensionsTests.m in Sources */,
 				A08D0A2B24A85C9800C9193D /* MSIDAuthenticationSchemePopTest.m in Sources */,
+				2C25C91064E62491BAB1FD4D /* MSIDAuthenticationSchemeDPoPTests.m in Sources */,
 				2347D6662D5415EB00372D20 /* MSIDSwitchBrowserResumeResponseTest.swift in Sources */,
 				B2936F8D20AD4AA30050C585 /* MSIDWipeDataTelemetryTests.m in Sources */,
 				E733EE0C25C0A50A00ACB79A /* MSIDThumbprintCalculatorTests.m in Sources */,
@@ -8417,6 +8430,7 @@
 				2306D2B420AD05A700F875A3 /* MSIDURLSessionDelegate.m in Sources */,
 				728209CA26FE94D800B5F018 /* MSIDJwtAlgorithm.m in Sources */,
 				1E36589D247EF3260044A072 /* MSIDAuthenticationSchemePop.m in Sources */,
+				3817B73AF93F79700CC2513C /* MSIDAuthenticationSchemeDPoP.m in Sources */,
 				600D19B320964CE70004CD43 /* MSIDPkeyAuthHelper.m in Sources */,
 				1E3C0ED7217FE2BF0022D61D /* MSIDAppMetadataCacheQuery.m in Sources */,
 				239222B4243D3791009736C4 /* MSIDLastRequestTelemetry.m in Sources */,
@@ -8650,6 +8664,7 @@
 				1E65C47C2177DC8B00694293 /* MSIDAppMetadataCacheKeyTests.m in Sources */,
 				96DAC2CE21431DE30001FBF5 /* NSString+MSIDTestUtil.m in Sources */,
 				A08D0A3824A85C9900C9193D /* MSIDAuthenticationSchemePopTest.m in Sources */,
+				32E7EB6DF8CB702C58EE6D58 /* MSIDAuthenticationSchemeDPoPTests.m in Sources */,
 				23B3A4562187BA79009070B2 /* MSIDIntuneEnrollmentIdsCacheTests.m in Sources */,
 				B41DD0AA2FB41A0000F81A9A /* MSIDIntuneDeviceIdCacheTests.m in Sources */,
 				23D00DA92ABD0805006D7F16 /* MSIDBrowserNativeMessageGetTokenRequestTests.m in Sources */,
@@ -9263,6 +9278,7 @@
 				2A465DCE2F0C57AC006E7571 /* MSIDExecutionFlow.m in Sources */,
 				23B5DF7F234031EE002C530F /* MSIDSSOExtensionSilentTokenRequestController.m in Sources */,
 				1E36589C247EF3260044A072 /* MSIDAuthenticationSchemePop.m in Sources */,
+				713F092DB2B4EE16C751E73B /* MSIDAuthenticationSchemeDPoP.m in Sources */,
 				B217863423A5948D00839CE8 /* MSIDSignoutController.m in Sources */,
 				B20657CC1FC9271000412B7D /* MSIDTelemetryUIEvent.m in Sources */,
 				589BDB1A2718BC2200BF3799 /* MSIDBrokerOperationGetSsoCookiesRequest.m in Sources */,

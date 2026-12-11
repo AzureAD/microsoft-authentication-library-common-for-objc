@@ -34,6 +34,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, readonly) BOOL isExternalKeyPop;
 
+// Subclasses retain the confirmation/copy implementation for their own scheme.
++ (MSIDAuthScheme)authSchemeType;
+
 @end
 
 NS_ASSUME_NONNULL_END

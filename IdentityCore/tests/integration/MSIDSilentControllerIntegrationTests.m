@@ -39,6 +39,10 @@
 #import "MSIDSSOExtensionSilentTokenRequestController.h"
 #import "MSIDAADRequestErrorHandler.h"
 #import "MSIDTestBoundAppRefreshTokenRequest.h"
+#import "MSIDAuthenticationSchemeDPoP.h"
+#import "MSIDRequestControllerFactory.h"
+#import "MSIDTestSilentTokenRequest.h"
+#import "MSIDOAuth2Constants.h"
 
 @interface MSIDSilentControllerIntegrationTests : XCTestCase
 
@@ -92,6 +96,114 @@
 }
 
 #pragma mark - tests
+
+- (void)testAcquireToken_whenDPoPHasNoBroker_shouldSkipLocalRefreshAndRequireInteraction
+{
+    MSIDInteractiveTokenRequestParameters *parameters = [self requestParameters];
+    parameters.requestType = MSIDRequestLocalType;
+    parameters.xpcMode = MSIDXpcModeDisabled;
+    parameters.authScheme = [[MSIDAuthenticationSchemeDPoP alloc] initWithSchemeParameters:@{
+        MSID_OAUTH2_TOKEN_TYPE: @"DPoP",
+        MSID_OAUTH2_REQUEST_CONFIRMATION: @"eyJraWQiOiJLZXktWCJ9"
+    }];
+    // The test request returns this result only if the factory leaves local refresh enabled.
+    MSIDTestTokenRequestProvider *provider = [[MSIDTestTokenRequestProvider alloc] initWithTestResponse:[MSIDTokenResult new]
+                                                                                           testError:nil
+                                                                               testWebMSAuthResponse:nil];
+    NSError *factoryError = nil;
+    id<MSIDRequestControlling> controller = [MSIDRequestControllerFactory silentControllerForParameters:parameters
+                                                                                         forceRefresh:NO
+                                                                                          skipLocalRt:MSIDSilentControllerForceUsingLocalRt
+                                                                                 tokenRequestProvider:provider
+                                                                                                error:&factoryError];
+    XCTAssertNotNil(controller);
+    XCTAssertNil(factoryError);
+    __block NSUInteger completions = 0;
+    [controller acquireToken:^(MSIDTokenResult *result, NSError *error)
+    {
+        completions++;
+        XCTAssertNil(result);
+        XCTAssertEqualObjects(error.domain, MSIDErrorDomain);
+        XCTAssertEqual(error.code, MSIDErrorInteractionRequired);
+    }];
+    XCTAssertEqual(completions, 1U);
+    XCTAssertTrue(provider.silentRequest.skipLocalRt);
+}
+
+- (void)testAcquireToken_whenDPoPHasFallback_shouldPreserveTheControllerHandoff
+{
+    MSIDInteractiveTokenRequestParameters *parameters = [self requestParameters];
+    parameters.authScheme = [[MSIDAuthenticationSchemeDPoP alloc] initWithSchemeParameters:@{
+        MSID_OAUTH2_TOKEN_TYPE: @"DPoP",
+        MSID_OAUTH2_REQUEST_CONFIRMATION: @"eyJraWQiOiJLZXktWCJ9"
+    }];
+    MSIDTokenResult *expected = [self resultWithParameters:parameters];
+    XCTAssertNotNil(expected);
+    expected.accessToken.tokenType = @"DPoP";
+    expected.accessToken.kid = @"Key-X";
+    MSIDTestTokenRequestProvider *provider = [[MSIDTestTokenRequestProvider alloc] initWithTestResponse:expected
+                                                                                           testError:nil
+                                                                               testWebMSAuthResponse:nil];
+    MSIDLocalInteractiveController *fallback = [[MSIDLocalInteractiveController alloc] initWithInteractiveRequestParameters:parameters
+                                                                                                     tokenRequestProvider:provider
+                                                                                                                    error:nil];
+    MSIDSilentController *controller = [[MSIDSilentController alloc] initWithRequestParameters:parameters
+                                                                               forceRefresh:NO
+                                                                       tokenRequestProvider:provider
+                                                              fallbackInteractiveController:fallback
+                                                                                      error:nil];
+    XCTAssertNotNil(fallback);
+    XCTAssertNotNil(controller);
+    controller.skipLocalRt = YES;
+    __block NSUInteger completions = 0;
+    [controller acquireToken:^(MSIDTokenResult *result, NSError *error)
+    {
+        completions++;
+        XCTAssertEqual(result, expected);
+        XCTAssertNil(error);
+    }];
+    XCTAssertEqual(completions, 1U);
+    XCTAssertTrue(provider.silentRequest.skipLocalRt);
+}
+
+- (void)testAcquireToken_whenDPoPFallbackFailsUnexpectedly_shouldPreserveInteractionRequired
+{
+    MSIDInteractiveTokenRequestParameters *parameters = [self requestParameters];
+    parameters.authScheme = [[MSIDAuthenticationSchemeDPoP alloc] initWithSchemeParameters:@{
+        MSID_OAUTH2_TOKEN_TYPE: @"DPoP",
+        MSID_OAUTH2_REQUEST_CONFIRMATION: @"eyJraWQiOiJLZXktWCJ9"
+    }];
+    MSIDTestTokenRequestProvider *provider = [[MSIDTestTokenRequestProvider alloc] initWithTestResponse:nil
+                                                                                       testError:nil
+                                                                               testWebMSAuthResponse:nil];
+    NSError *fallbackError = MSIDCreateError(MSIDErrorDomain, MSIDErrorSSOExtensionUnexpectedError,
+                                             @"Unexpected SSO failure.", nil, nil, nil, parameters.correlationId, nil, NO);
+    MSIDTestTokenRequestProvider *fallbackProvider = [[MSIDTestTokenRequestProvider alloc] initWithTestResponse:nil
+                                                                                               testError:fallbackError
+                                                                                   testWebMSAuthResponse:nil];
+    MSIDSilentController *fallback = [[MSIDSilentController alloc] initWithRequestParameters:parameters
+                                                                              forceRefresh:NO
+                                                                      tokenRequestProvider:fallbackProvider
+                                                                                     error:nil];
+    MSIDSilentController *controller = [[MSIDSilentController alloc] initWithRequestParameters:parameters
+                                                                                forceRefresh:NO
+                                                                        tokenRequestProvider:provider
+                                                               fallbackInteractiveController:fallback
+                                                                                   error:nil];
+    XCTAssertNotNil(fallback);
+    XCTAssertNotNil(controller);
+    controller.skipLocalRt = YES;
+    __block NSUInteger completions = 0;
+    [controller acquireToken:^(MSIDTokenResult *result, NSError *error)
+    {
+        completions++;
+        XCTAssertNil(result);
+        XCTAssertEqualObjects(error.domain, MSIDErrorDomain);
+        XCTAssertEqual(error.code, MSIDErrorInteractionRequired);
+    }];
+    XCTAssertEqual(completions, 1U);
+    XCTAssertNotNil(fallbackProvider.silentRequest);
+}
 
 - (void)testAcquireTokenSilent_whenReceiptMismatches_shouldNotInvokeFallbackController
 {

@@ -32,6 +32,8 @@ NSString * MSIDAuthSchemeParamFromType(MSIDAuthScheme type)
             return @"Bearer";
         case MSIDAuthSchemeSshCert:
             return @"ssh-cert";
+        case MSIDAuthSchemeDPoP:
+            return @"DPoP";
         default:
             return @"Bearer";
     }
@@ -50,6 +52,10 @@ MSIDAuthScheme MSIDAuthSchemeTypeFromString(NSString *authSchemeString)
     else if ([authSchemeString isEqualToString:@"ssh-cert"])
     {
         return MSIDAuthSchemeSshCert;
+    }
+    else if ([authSchemeString.lowercaseString isEqualToString:@"dpop"])
+    {
+        return MSIDAuthSchemeDPoP;
     }
 
     return MSIDAuthSchemeBearer;

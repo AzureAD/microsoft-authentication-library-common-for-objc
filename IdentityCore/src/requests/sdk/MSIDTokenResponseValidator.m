@@ -58,6 +58,27 @@
     NSError *verificationError = nil;
     if (![factory verifyResponse:tokenResponse context:context error:&verificationError])
     {
+        NSString *protocolError = verificationError.userInfo[MSIDOAuthErrorKey];
+        BOOL requiresCallerProof = [protocolError isEqualToString:@"use_dpop_nonce"] ||
+            [protocolError isEqualToString:@"invalid_dpop_proof"];
+        if (configuration.authScheme.authScheme == MSIDAuthSchemeDPoP &&
+            requiresCallerProof)
+        {
+            if (error)
+            {
+                NSMutableDictionary *userInfo = [verificationError.userInfo mutableCopy];
+                if (tokenResponse.clientData)
+                {
+                    userInfo[MSID_CLIENT_DATA_RESPONSE] = tokenResponse.clientData;
+                }
+                *error = MSIDCreateError(MSIDErrorDomain, MSIDErrorUnsupportedFunctionality,
+                                         @"The broker profile does not support caller-key token-endpoint proofs.",
+                                         protocolError, nil, verificationError,
+                                         correlationID, userInfo, YES);
+            }
+            return nil;
+        }
+
         if (error)
         {
             // Propagate clientData from /token response header into the error userInfo
@@ -97,6 +118,18 @@
                                              error:(NSError *__autoreleasing*)error
 
 {
+    if (configuration.authScheme.authScheme == MSIDAuthSchemeDPoP)
+    {
+        BOOL matchesType = [tokenResponse.tokenType.lowercaseString isEqualToString:MSID_OAUTH2_DPOP.lowercaseString];
+        NSString *expectedKey = configuration.authScheme.accessToken.kid;
+        BOOL matchesKey = !tokenResponse.requestConf || [tokenResponse.requestConf isEqualToString:expectedKey];
+        if (!matchesType || [NSString msidIsStringNilOrBlank:expectedKey] || !matchesKey)
+        {
+            MSIDFillAndLogError(error, MSIDErrorServerInvalidResponse, @"DPoP response type or key association is invalid.", correlationID);
+            return nil;
+        }
+    }
+
     MSIDAccessToken *accessToken = [factory accessTokenFromResponse:tokenResponse configuration:configuration];
     MSIDRefreshToken *refreshToken = [factory refreshTokenFromResponse:tokenResponse configuration:configuration];
     

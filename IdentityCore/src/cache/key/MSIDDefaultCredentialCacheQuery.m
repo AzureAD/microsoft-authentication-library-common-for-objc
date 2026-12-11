@@ -63,6 +63,7 @@
             return [self serviceForAccessToken];
         }
         case MSIDAccessTokenWithAuthSchemeType:
+        case MSIDAccessTokenDPoPType:
         {
             return [self serviceForAccessToken];
         }
@@ -154,7 +155,7 @@
         genericString = [self credentialIdWithType:self.credentialType
                                           clientId:clientId
                                              realm:self.realm
-                             applicationIdentifier:(self.credentialType == MSIDAccessTokenType || self.credentialType == MSIDAccessTokenWithAuthSchemeType) ? self.applicationIdentifier : nil];
+                             applicationIdentifier:(self.credentialType == MSIDAccessTokenType || self.credentialType == MSIDAccessTokenWithAuthSchemeType || self.credentialType == MSIDAccessTokenDPoPType) ? self.applicationIdentifier : nil];
     }
 
     return [genericString dataUsingEncoding:NSUTF8StringEncoding];

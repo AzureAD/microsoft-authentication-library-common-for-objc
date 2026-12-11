@@ -30,7 +30,16 @@
 
 - (MSIDCredentialType)credentialType
 {
+    if ([self.tokenType.lowercaseString isEqualToString:MSID_OAUTH2_DPOP.lowercaseString])
+    {
+        return MSIDAccessTokenDPoPType;
+    }
     return MSIDAccessTokenWithAuthSchemeType;
+}
+
+- (BOOL)supportsCredentialType:(MSIDCredentialType)credentialType
+{
+    return credentialType == MSIDAccessTokenWithAuthSchemeType || credentialType == MSIDAccessTokenDPoPType;
 }
 
 - (MSIDCredentialCacheItem *)tokenCacheItem
@@ -109,6 +118,12 @@
         if (!_tokenType)
         {
             MSID_LOG_WITH_CTX(MSIDLogLevelWarning,nil, @"Trying to initialize access token when missing token type field");
+            return nil;
+        }
+        if (tokenCacheItem.credentialType != self.credentialType ||
+            (self.credentialType == MSIDAccessTokenDPoPType && [NSString msidIsStringNilOrBlank:_kid]))
+        {
+            MSID_LOG_WITH_CTX(MSIDLogLevelWarning, nil, @"Invalid DPoP cache category or key association.");
             return nil;
         }
     }

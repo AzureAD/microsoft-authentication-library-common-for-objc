@@ -47,6 +47,7 @@
             return [[MSIDAccessToken alloc] initWithTokenCacheItem:self];
         }
         case MSIDAccessTokenWithAuthSchemeType:
+        case MSIDAccessTokenDPoPType:
         {
             return [[MSIDAccessTokenWithAuthScheme alloc] initWithTokenCacheItem:self];
         }

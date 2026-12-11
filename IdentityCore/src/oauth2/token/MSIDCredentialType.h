@@ -35,6 +35,7 @@ typedef NS_ENUM(NSInteger, MSIDCredentialType)
     MSIDAccessTokenWithAuthSchemeType = 7,
     MSIDFamilyRefreshTokenType = 8,
     MSIDBoundRefreshTokenType = 9,
+    MSIDAccessTokenDPoPType = 10,
     MSIDCredentialTypeLast
 };
 

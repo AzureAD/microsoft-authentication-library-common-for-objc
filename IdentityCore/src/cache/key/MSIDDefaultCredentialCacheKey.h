@@ -38,6 +38,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nullable, nonatomic) NSString *applicationIdentifier;
 @property (nonatomic) MSIDCredentialType credentialType;
 @property (nonatomic) NSString *tokenType;
+@property (nullable, nonatomic, copy) NSString *kid;
 @property (nullable, nonatomic) NSString *requestedClaims;
 
 - (instancetype)initWithHomeAccountId:(NSString *)homeAccountId

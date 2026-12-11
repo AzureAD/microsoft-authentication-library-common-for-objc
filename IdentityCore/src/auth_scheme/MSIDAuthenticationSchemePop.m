@@ -55,13 +55,18 @@
     [MSIDJsonSerializableFactory registerClass:self forClassType:MSIDAuthSchemeParamFromType(MSIDAuthSchemePop)];
 }
 
++ (MSIDAuthScheme)authSchemeType
+{
+    return MSIDAuthSchemePop;
+}
+
 - (instancetype)initWithSchemeParameters:(NSDictionary *)schemeParameters
 {
     self = [super initWithSchemeParameters:schemeParameters];
     
     if (self)
     {
-        if (_authScheme != MSIDAuthSchemePop)
+        if (_authScheme != self.class.authSchemeType)
         {
             MSID_LOG_WITH_CTX(MSIDLogLevelError, nil, @"Wrong token_type string");
             return nil;
@@ -201,7 +206,7 @@
 - (NSDictionary *)jsonDictionary
 {
     NSMutableDictionary *json = [NSMutableDictionary new];
-    if (self.authScheme != MSIDAuthSchemePop)
+    if (self.authScheme != self.class.authSchemeType)
     {
         MSID_LOG_WITH_CTX(MSIDLogLevelError, nil, @"Failed to create json for %@: invalid auth_scheme.", self.class);
         return nil;
