@@ -209,16 +209,21 @@ static BOOL s_dpopControllerAvailable;
              MSID_OAUTH2_REQUEST_CONFIRMATION: [NSString msidBase64UrlEncodedStringFromData:json]};
 }
 
-- (MSIDAuthenticationScheme *)schemeForKey:(NSString *)key
+- (MSIDAuthenticationScheme *)schemeWithParameters:(NSDictionary *)parameters
 {
     NSError *error = nil;
-    MSIDAuthenticationScheme *scheme = (MSIDAuthenticationScheme *)[MSIDJsonSerializableFactory createFromJSONDictionary:[self parametersForKey:key]
+    MSIDAuthenticationScheme *scheme = (MSIDAuthenticationScheme *)[MSIDJsonSerializableFactory createFromJSONDictionary:parameters
                                                                                                      classTypeJSONKey:MSID_OAUTH2_TOKEN_TYPE
                                                                                                     assertKindOfClass:MSIDAuthenticationScheme.class
                                                                                                                 error:&error];
     XCTAssertNotNil(scheme);
     XCTAssertNil(error);
     return scheme;
+}
+
+- (MSIDAuthenticationScheme *)schemeForKey:(NSString *)key
+{
+    return [self schemeWithParameters:[self parametersForKey:key]];
 }
 
 - (MSIDAccessToken *)tokenForScheme:(MSIDAuthenticationScheme *)scheme
@@ -236,12 +241,13 @@ static BOOL s_dpopControllerAvailable;
 
 - (void)testFactory_whenDPoPRequested_shouldPreserveConfirmationAndCopy
 {
-    MSIDAuthenticationScheme *scheme = [self schemeForKey:@"Key-X"];
+    NSDictionary *parameters = [self parametersForKey:@"Key-X"];
+    MSIDAuthenticationScheme *scheme = [self schemeWithParameters:parameters];
     XCTAssertEqualObjects(MSIDAuthSchemeParamFromType(scheme.authScheme), @"DPoP");
     XCTAssertEqualObjects(scheme.tokenType, @"DPoP");
     XCTAssertNotEqual(scheme.credentialType, MSIDAccessTokenWithAuthSchemeType);
     XCTAssertEqualObjects(scheme.accessToken.kid, @"Key-X");
-    XCTAssertEqualObjects([scheme jsonDictionary], [self parametersForKey:@"Key-X"]);
+    XCTAssertEqualObjects([scheme jsonDictionary], parameters);
     XCTAssertEqualObjects([[scheme copy] jsonDictionary], [scheme jsonDictionary]);
     XCTAssertEqualObjects(scheme.tokenEndpointParameters, [scheme jsonDictionary]);
 }
@@ -451,6 +457,8 @@ static BOOL s_dpopControllerAvailable;
     XCTAssertEqualObjects(restoredSecond.kid, second.kid);
     XCTAssertTrue([self.cache removeToken:restoredFirst context:nil error:nil]);
     XCTAssertNotNil([self.cache getAccessTokenForAccount:self.account configuration:self.configuration context:nil error:nil]);
+    self.configuration.authScheme = firstScheme;
+    XCTAssertNil([self.cache getAccessTokenForAccount:self.account configuration:self.configuration context:nil error:nil]);
 }
 
 - (void)testCache_whenScopesOverlap_shouldReplaceOnlyMatchingKey
@@ -463,8 +471,11 @@ static BOOL s_dpopControllerAvailable;
     MSIDDPoPTestOauth2Factory *factory = [MSIDDPoPTestOauth2Factory new];
     factory.tokenToReturn = [self tokenForScheme:firstScheme];
     factory.tokenToReturn.scopes = [NSOrderedSet orderedSetWithObject:@"scope.one"];
+    factory.tokenToReturn.accessToken = @"replacement-access-token";
     self.configuration.authScheme = firstScheme;
     XCTAssertTrue([self.cache saveAccessTokenWithConfiguration:self.configuration response:nil factory:factory context:nil error:nil]);
+    MSIDAccessToken *replacement = [self.cache getAccessTokenForAccount:self.account configuration:self.configuration context:nil error:nil];
+    XCTAssertEqualObjects(replacement.accessToken, factory.tokenToReturn.accessToken);
     self.configuration.authScheme = secondScheme;
     MSIDAccessToken *second = [self.cache getAccessTokenForAccount:self.account configuration:self.configuration context:nil error:nil];
     XCTAssertEqualObjects(second.kid, @"Key-Y");
