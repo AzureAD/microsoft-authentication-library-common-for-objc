@@ -70,7 +70,9 @@ jobs:
   - script: |
      /bin/bash -c "sudo xcode-select -s /Applications/Xcode_$(xcodeVersion).app"
 
-  - template: msal/azure_pipelines/templates/ios-setup.yml@OneAuth
+  - template: msalcpp-consumer-setup.yml
+    parameters:
+      platform: ios
 
   - task: PythonScript@0
     name: Build
