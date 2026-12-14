@@ -119,11 +119,15 @@ static BOOL MSIDIsConcreteTenantId(NSString * _Nullable tenantId)
         MSID_LOG_WITH_CTX(MSIDLogLevelInfo, context, @"(%@) credential query requires exact match with the cached credential items. Performing additional filtering checks.", className);
         for (MSIDCredentialCacheItem *cacheItem in results)
         {
-            if (cacheQuery.credentialType == MSIDAccessTokenDPoPType &&
-                ((cacheQuery.tokenType && ![cacheItem.tokenType.lowercaseString isEqualToString:cacheQuery.tokenType.lowercaseString]) ||
-                 (cacheQuery.kid && ![cacheItem.kid isEqualToString:cacheQuery.kid])))
+            if (cacheQuery.credentialType == MSIDAccessTokenDPoPType)
             {
-                continue;
+                BOOL matchesType = !cacheQuery.tokenType ||
+                    [cacheItem.tokenType.lowercaseString isEqualToString:cacheQuery.tokenType.lowercaseString];
+                BOOL matchesKey = !cacheQuery.kid || [cacheItem.kid isEqualToString:cacheQuery.kid];
+                if (!matchesType || !matchesKey)
+                {
+                    continue;
+                }
             }
 
             MSID_LOG_WITH_CTX_PII(MSIDLogLevelVerbose, context, @"(%@) performing filtering check on cached credential item with the following properties - client ID: %@, target: %@, realm: %@, environment: %@, familyID: %@, homeAccountId: %@, enrollmentId: %@, appKey: %@, applicationIdentifier: %@, tokenType: %@", className, cacheItem.clientId, cacheItem.target, cacheItem.realm, cacheItem.environment, cacheItem.familyId, MSID_PII_LOG_TRACKABLE(cacheItem.homeAccountId), MSID_PII_LOG_MASKABLE(cacheItem.enrollmentId), MSID_PII_LOG_MASKABLE(cacheItem.appKey), MSID_EUII_ONLY_LOG_MASKABLE(cacheItem.applicationIdentifier), cacheItem.tokenType);
@@ -256,12 +260,15 @@ static BOOL MSIDIsConcreteTenantId(NSString * _Nullable tenantId)
 {
     assert(credential);
 
-    if (credential.credentialType == MSIDAccessTokenDPoPType &&
-        ([NSString msidIsStringNilOrBlank:credential.kid] ||
-         ![credential.tokenType.lowercaseString isEqualToString:MSID_OAUTH2_DPOP.lowercaseString]))
+    if (credential.credentialType == MSIDAccessTokenDPoPType)
     {
-        MSIDFillAndLogError(error, MSIDErrorInvalidInternalParameter, @"Cannot cache an invalid DPoP credential.", context.correlationId);
-        return NO;
+        BOOL hasKey = ![NSString msidIsStringNilOrBlank:credential.kid];
+        BOOL matchesType = [credential.tokenType.lowercaseString isEqualToString:MSID_OAUTH2_DPOP.lowercaseString];
+        if (!hasKey || !matchesType)
+        {
+            MSIDFillAndLogError(error, MSIDErrorInvalidInternalParameter, @"Cannot cache an invalid DPoP credential.", context.correlationId);
+            return NO;
+        }
     }
 
     MSID_LOG_WITH_CTX_PII(MSIDLogLevelVerbose, context, @"(Default cache) Saving token %@ for userID %@ with environment %@, realm %@, clientID %@,", MSID_PII_LOG_MASKABLE(credential), MSID_PII_LOG_TRACKABLE(credential.homeAccountId), credential.environment, credential.realm, credential.clientId);

@@ -40,6 +40,36 @@
 
 @implementation MSIDTokenResponseValidator
 
+- (BOOL)handleUnsupportedDPoPChallengeInResponse:(MSIDTokenResponse *)tokenResponse
+                              verificationError:(NSError *)verificationError
+                                  configuration:(MSIDConfiguration *)configuration
+                                  correlationID:(NSUUID *)correlationID
+                                          error:(NSError *__autoreleasing *)error
+{
+    NSString *protocolError = verificationError.userInfo[MSIDOAuthErrorKey];
+    BOOL requiresCallerProof = [protocolError isEqualToString:MSID_OAUTH2_ERROR_USE_DPOP_NONCE] ||
+        [protocolError isEqualToString:MSID_OAUTH2_ERROR_INVALID_DPOP_PROOF];
+    if (configuration.authScheme.authScheme != MSIDAuthSchemeDPoP || !requiresCallerProof)
+    {
+        return NO;
+    }
+
+    // This profile has no caller-key proof continuation or local-credential retry.
+    if (error)
+    {
+        NSMutableDictionary *userInfo = [verificationError.userInfo mutableCopy];
+        if (tokenResponse.clientData)
+        {
+            userInfo[MSID_CLIENT_DATA_RESPONSE] = tokenResponse.clientData;
+        }
+        *error = MSIDCreateError(MSIDErrorDomain, MSIDErrorUnsupportedFunctionality,
+                                 @"The broker profile does not support caller-key token-endpoint proofs.",
+                                 protocolError, nil, verificationError,
+                                 correlationID, userInfo, YES);
+    }
+    return YES;
+}
+
 - (MSIDTokenResult *)validateTokenResponse:(MSIDTokenResponse *)tokenResponse
                               oauthFactory:(MSIDOauth2Factory *)factory
                              configuration:(MSIDConfiguration *)configuration
@@ -58,26 +88,12 @@
     NSError *verificationError = nil;
     if (![factory verifyResponse:tokenResponse context:context error:&verificationError])
     {
-        NSString *protocolError = verificationError.userInfo[MSIDOAuthErrorKey];
-        // This profile has no caller-key proof continuation, so these challenges
-        // must terminate rather than retry with a local credential or Bearer.
-        BOOL requiresCallerProof = [protocolError isEqualToString:MSID_OAUTH2_ERROR_USE_DPOP_NONCE] ||
-            [protocolError isEqualToString:MSID_OAUTH2_ERROR_INVALID_DPOP_PROOF];
-        if (configuration.authScheme.authScheme == MSIDAuthSchemeDPoP &&
-            requiresCallerProof)
+        if ([self handleUnsupportedDPoPChallengeInResponse:tokenResponse
+                                       verificationError:verificationError
+                                           configuration:configuration
+                                           correlationID:correlationID
+                                                   error:error])
         {
-            if (error)
-            {
-                NSMutableDictionary *userInfo = [verificationError.userInfo mutableCopy];
-                if (tokenResponse.clientData)
-                {
-                    userInfo[MSID_CLIENT_DATA_RESPONSE] = tokenResponse.clientData;
-                }
-                *error = MSIDCreateError(MSIDErrorDomain, MSIDErrorUnsupportedFunctionality,
-                                         @"The broker profile does not support caller-key token-endpoint proofs.",
-                                         protocolError, nil, verificationError,
-                                         correlationID, userInfo, YES);
-            }
             return nil;
         }
 

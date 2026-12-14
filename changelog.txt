@@ -1,4 +1,5 @@
 ## [TBD]
+* Preserve the first macOS credential-cache cleanup error while continuing best-effort cleanup of the remaining stores.
 * Allow caller-key DPoP over macOS XPC only after the dispatcher confirms support, without falling back to local refresh-token redemption.
 * Keep token-endpoint caller-proof rejection terminal for DPoP while preserving the original OAuth error and diagnostic metadata.
 * Guard unread macOS legacy cache mutations while permitting synchronized first writes and warmed-store cleanup, retain existing account and ID-token data alongside isolated DPoP tokens, and preserve interaction-required errors when DPoP SSO fallback fails unexpectedly.

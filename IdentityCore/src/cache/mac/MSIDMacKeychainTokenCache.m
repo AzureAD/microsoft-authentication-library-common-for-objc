@@ -306,7 +306,7 @@ static NSString *kLoginKeychainEmptyKey = @"LoginKeychainEmpty";
 
 @property (nonatomic) MSIDMacKeychainTokenCache *dpopNamespaceCache;
 @property (nonatomic) BOOL usesDPoPNamespace;
-@property (atomic) BOOL requiresLegacySupportingData;
+@property (nonatomic) BOOL requiresLegacySupportingData;
 @property (atomic) BOOL hasReadLegacyStorage;
 @property (nonatomic, strong) MSIDMacACLKeychainAccessor *storageAccessor;
 @property (nonatomic, strong) NSUserDefaults *userDefaults;
@@ -417,7 +417,7 @@ static NSString *kLoginKeychainEmptyKey = @"LoginKeychainEmpty";
 
 - (nullable instancetype)initWithGroup:(nullable NSString *)keychainGroup
                    trustedApplications:(nullable NSArray *)trustedApplications
-                    usesDPoPNamespace:(BOOL)usesDPoPNamespace
+                     usesDPoPNamespace:(BOOL)usesDPoPNamespace
                                  error:(NSError * _Nullable __autoreleasing * _Nullable)error
 {
     MSID_TRACE;
@@ -450,7 +450,7 @@ static NSString *kLoginKeychainEmptyKey = @"LoginKeychainEmpty";
         {
             return MSIDKeychainUtil.sharedInstance;
         }];
-        _usesDPoPNamespace = usesDPoPNamespace;
+        self.usesDPoPNamespace = usesDPoPNamespace;
         // The legacy-empty hint must not hide DPoP tokens or their supporting data.
         self.appStorageItem = [MSIDMacCredentialStorageItem new];
         self.sharedStorageItem = [MSIDMacCredentialStorageItem new];
@@ -510,6 +510,10 @@ static NSString *kLoginKeychainEmptyKey = @"LoginKeychainEmpty";
         if (![self shouldUseLoginKeychain])
         {
             MSIDMacKeychainTokenCache *cache = [self dpopCacheWithError:error];
+            if (!cache)
+            {
+                return nil;
+            }
             MSIDMacCredentialStorageItem *storageItem = [cache syncStorageItem:NO serializer:self.serializer context:nil error:error];
             if (!storageItem)
             {
@@ -904,13 +908,39 @@ static NSString *kLoginKeychainEmptyKey = @"LoginKeychainEmpty";
          For this particular case, we need to remove tokens from both shared and non-shared blob
          */
         BOOL result = YES;
+        NSError *firstError = nil;
         if (!self.usesDPoPNamespace)
         {
-            result &= [self removeAllMatchingTokens:key context:context serializer:self.serializer isShared:YES error:error];
-            MSIDMacKeychainTokenCache *cache = [self dpopCacheWithError:error];
-            result &= cache && [cache removeTokensWithKey:key context:context error:error];
+            NSError *sharedError = nil;
+            if (![self removeAllMatchingTokens:key context:context serializer:self.serializer isShared:YES error:&sharedError])
+            {
+                result = NO;
+                firstError = sharedError;
+            }
+            NSError *namespaceError = nil;
+            MSIDMacKeychainTokenCache *cache = [self dpopCacheWithError:&namespaceError];
+            if (!cache || ![cache removeTokensWithKey:key context:context error:&namespaceError])
+            {
+                result = NO;
+                if (!firstError)
+                {
+                    firstError = namespaceError;
+                }
+            }
         }
-        result &= [self removeAllMatchingTokens:key context:context serializer:self.serializer isShared:NO error:error];
+        NSError *appError = nil;
+        if (![self removeAllMatchingTokens:key context:context serializer:self.serializer isShared:NO error:&appError])
+        {
+            result = NO;
+            if (!firstError)
+            {
+                firstError = appError;
+            }
+        }
+        if (!result && error)
+        {
+            *error = firstError;
+        }
         return result;
     }
     

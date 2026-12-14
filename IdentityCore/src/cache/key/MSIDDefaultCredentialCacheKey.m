@@ -29,6 +29,7 @@
 #import "MSIDIntuneEnrollmentIdsCache.h"
 
 static NSString *keyDelimiter = @"-";
+static NSString * const MSIDCacheKeyComponentDelimiter = @"|";
 
 @implementation MSIDDefaultCredentialCacheKey
 
@@ -62,23 +63,23 @@ static NSString *keyDelimiter = @"-";
     BOOL isDPoP = type == MSIDAccessTokenDPoPType;
     if (!isDPoP && ![NSString msidIsStringNilOrBlank:appKey])
     {
-        service  = [NSString stringWithFormat:@"%@|%@", service, appKey];
+        service  = [NSString stringWithFormat:@"%@%@%@", service, MSIDCacheKeyComponentDelimiter, appKey];
     }
 
     if (![NSString msidIsStringNilOrBlank:requestedClaims])
     {
-        service  = [NSString stringWithFormat:@"%@|%@", service, requestedClaims.msidTokenHash];
+        service  = [NSString stringWithFormat:@"%@%@%@", service, MSIDCacheKeyComponentDelimiter, requestedClaims.msidTokenHash];
     }
 
     if (type == MSIDAccessTokenDPoPType && ![NSString msidIsStringNilOrBlank:self.kid])
     {
-        service = [NSString stringWithFormat:@"%@|%@", service, self.kid.msidBase64UrlEncode];
+        service = [NSString stringWithFormat:@"%@%@%@", service, MSIDCacheKeyComponentDelimiter, self.kid.msidBase64UrlEncode];
     }
 
     // Broker readers use the final component to isolate the calling application.
     if (isDPoP && ![NSString msidIsStringNilOrBlank:appKey])
     {
-        service = [NSString stringWithFormat:@"%@|%@", service, appKey];
+        service = [NSString stringWithFormat:@"%@%@%@", service, MSIDCacheKeyComponentDelimiter, appKey];
     }
 
     return service;

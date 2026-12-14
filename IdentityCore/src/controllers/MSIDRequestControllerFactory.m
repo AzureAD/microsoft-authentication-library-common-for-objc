@@ -325,43 +325,50 @@
     return finalController;
 }
 
++ (nullable id<MSIDRequestControlling>)callerKeyDPoPBrokerController:(nonnull MSIDInteractiveTokenRequestParameters *)parameters
+                                               tokenRequestProvider:(nonnull id<MSIDTokenRequestProviding>)tokenRequestProvider
+                                                              error:(NSError * _Nullable __autoreleasing * _Nullable)error
+{
+    BOOL useBroker = [parameters shouldUseBroker];
+#if !TARGET_OS_OSX
+    useBroker = useBroker && parameters.xpcMode == MSIDXpcModeDisabled;
+#endif
+    if (!useBroker)
+    {
+        MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP requires a supported broker transport.", parameters.correlationId);
+        return nil;
+    }
+#if TARGET_OS_IOS || TARGET_OS_OSX
+    NSError *transportError = nil;
+    id<MSIDRequestControlling> controller = [self brokerController:parameters
+                                              tokenRequestProvider:tokenRequestProvider
+                                                fallbackController:nil
+                                                             error:&transportError];
+    if (!controller)
+    {
+        if (transportError)
+        {
+            if (error) *error = transportError;
+        }
+        else
+        {
+            MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"No caller-key DPoP broker transport is available.", parameters.correlationId);
+        }
+    }
+    return controller;
+#else
+    MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP is not supported on this platform.", parameters.correlationId);
+    return nil;
+#endif
+}
+
 + (nullable id<MSIDRequestControlling>)platformInteractiveController:(nonnull MSIDInteractiveTokenRequestParameters *)parameters
                                                 tokenRequestProvider:(nonnull id<MSIDTokenRequestProviding>)tokenRequestProvider
                                                                error:(NSError * _Nullable __autoreleasing * _Nullable)error
 {
     if (parameters.authScheme.authScheme == MSIDAuthSchemeDPoP)
     {
-        BOOL useBroker = [parameters shouldUseBroker];
-#if !TARGET_OS_OSX
-        useBroker = useBroker && parameters.xpcMode == MSIDXpcModeDisabled;
-#endif
-        if (!useBroker)
-        {
-            MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP requires a supported broker transport.", parameters.correlationId);
-            return nil;
-        }
-#if TARGET_OS_IOS || TARGET_OS_OSX
-        NSError *transportError = nil;
-        id<MSIDRequestControlling> controller = [self brokerController:parameters
-                                                  tokenRequestProvider:tokenRequestProvider
-                                                    fallbackController:nil
-                                                                 error:&transportError];
-        if (!controller)
-        {
-            if (transportError)
-            {
-                if (error) *error = transportError;
-            }
-            else
-            {
-                MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"No caller-key DPoP broker transport is available.", parameters.correlationId);
-            }
-        }
-        return controller;
-#else
-        MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP is not supported on this platform.", parameters.correlationId);
-        return nil;
-#endif
+        return [self callerKeyDPoPBrokerController:parameters tokenRequestProvider:tokenRequestProvider error:error];
     }
 
     id<MSIDRequestControlling> localController = [self localInteractiveController:parameters

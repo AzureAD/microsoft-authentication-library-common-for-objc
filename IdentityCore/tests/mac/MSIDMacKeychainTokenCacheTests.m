@@ -124,6 +124,12 @@
 @interface MSIDMacCacheTestStorageState : NSObject
 @property (nonatomic, strong) NSMutableDictionary<NSArray<NSString *> *, NSDictionary *> *items;
 @property (nonatomic, strong) NSError *readError;
+@property (nonatomic, strong) NSDictionary<NSString *, NSError *> *readErrorsByAccount;
+@property (nonatomic, strong) NSDictionary<NSString *, NSError *> *mutationErrorsByAccount;
+@property (nonatomic, strong) NSError *initializationError;
+@property (nonatomic) NSUInteger initializationAttempts;
+@property (nonatomic) NSUInteger failingInitializationAttempt;
+@property (nonatomic) NSUInteger mutationAttempts;
 @end
 
 @implementation MSIDMacCacheTestStorageState
@@ -137,12 +143,21 @@
 
 - (nullable instancetype)initWithTrustedApplications:(nullable __unused NSArray *)applications
                                         accessLabel:(nonnull __unused NSString *)label
-                                              error:(NSError * _Nullable __autoreleasing * _Nullable __unused)error
+                                              error:(NSError * _Nullable __autoreleasing * _Nullable)error
 {
     self = [super init];
     if (self)
     {
         _state = [MSIDDIContainer.sharedInstance resolveClass:MSIDMacCacheTestStorageState.class];
+        _state.initializationAttempts++;
+        if (_state.initializationError && _state.initializationAttempts == _state.failingInitializationAttempt)
+        {
+            if (error)
+            {
+                *error = _state.initializationError;
+            }
+            return nil;
+        }
     }
     return self;
 }
@@ -161,11 +176,16 @@
                                   context:(nullable __unused id<MSIDRequestContext>)context
                                     error:(NSError * _Nullable __autoreleasing * _Nullable)error
 {
-    if (self.state.readError)
+    NSError *readError = self.state.readErrorsByAccount[attributes[(id)kSecAttrAccount]];
+    if (!readError)
+    {
+        readError = self.state.readError;
+    }
+    if (readError)
     {
         if (error)
         {
-            *error = self.state.readError;
+            *error = readError;
         }
         return nil;
     }
@@ -176,8 +196,18 @@
 - (BOOL)saveData:(nonnull NSData *)data
      attributes:(nonnull NSDictionary *)attributes
         context:(nullable __unused id<MSIDRequestContext>)context
-          error:(NSError * _Nullable __autoreleasing * _Nullable __unused)error
+          error:(NSError * _Nullable __autoreleasing * _Nullable)error
 {
+    self.state.mutationAttempts++;
+    NSError *mutationError = self.state.mutationErrorsByAccount[attributes[(id)kSecAttrAccount]];
+    if (mutationError)
+    {
+        if (error)
+        {
+            *error = mutationError;
+        }
+        return NO;
+    }
     NSArray *key = @[attributes[(id)kSecAttrAccount], attributes[(id)kSecAttrService]];
     self.state.items[key] = @{@"data": [data copy], @"attributes": [attributes copy]};
     return YES;
@@ -185,8 +215,18 @@
 
 - (BOOL)removeItemWithAttributes:(nonnull NSDictionary *)attributes
                         context:(nullable __unused id<MSIDRequestContext>)context
-                          error:(NSError * _Nullable __autoreleasing * _Nullable __unused)error
+                          error:(NSError * _Nullable __autoreleasing * _Nullable)error
 {
+    self.state.mutationAttempts++;
+    NSError *mutationError = self.state.mutationErrorsByAccount[attributes[(id)kSecAttrAccount]];
+    if (mutationError)
+    {
+        if (error)
+        {
+            *error = mutationError;
+        }
+        return NO;
+    }
     NSArray *key = @[attributes[(id)kSecAttrAccount], attributes[(id)kSecAttrService]];
     [self.state.items removeObjectForKey:key];
     return YES;
@@ -715,6 +755,158 @@
     XCTAssertFalse([cache saveAccount:_testAccount key:_testAccountKey serializer:_serializer context:nil error:&error]);
     XCTAssertEqual(error.code, MSIDErrorInternal);
     XCTAssertEqual(self.memoryStorage.count, 0U);
+}
+
+- (void)testDPoPCredentials_whenEmptyHintNamespaceFails_shouldPreserveInitializationOrReadError
+{
+    NSError *initializationError = [NSError errorWithDomain:MSIDKeychainErrorDomain code:errSecParam userInfo:nil];
+    NSError *readError = [NSError errorWithDomain:MSIDKeychainErrorDomain code:errSecAuthFailed userInfo:nil];
+    [self.cacheDefaults setBool:YES forKey:@"LoginKeychainEmpty"];
+    for (NSError *expectedError in @[initializationError, readError])
+    {
+        self.storageState.initializationError = initializationError;
+        self.storageState.failingInitializationAttempt = expectedError == initializationError
+            ? self.storageState.initializationAttempts + 2 : 0;
+        self.storageState.readError = expectedError == readError ? readError : nil;
+        NSError *error = nil;
+        MSIDMacKeychainTokenCache *cache = [[MSIDMacKeychainTokenCache alloc] initWithGroup:self.testKeychainGroup
+                                                                      trustedApplications:nil
+                                                                                    error:&error];
+        XCTAssertNil(cache);
+        XCTAssertEqualObjects(error, expectedError);
+        XCTAssertEqual(self.memoryStorage.count, 0U);
+        XCTAssertTrue([self.cacheDefaults boolForKey:@"LoginKeychainEmpty"]);
+    }
+    self.storageState.initializationError = nil;
+    self.storageState.readError = nil;
+}
+
+- (void)testDPoPCredentials_whenEnumerationReadFails_shouldReturnOriginalErrorWithoutPartialResults
+{
+    NSError *error = nil;
+    MSIDCredentialCacheItem *bearer = [self createTestAccessTokenCacheItem];
+    MSIDCredentialCacheItem *refreshToken = [self createTestRefreshToken:nil];
+    MSIDCredentialCacheItem *dpop = [self createTestAccessTokenCacheItem];
+    dpop.credentialType = MSIDAccessTokenDPoPType;
+    dpop.tokenType = @"DPoP";
+    dpop.kid = @"Key-X";
+    for (MSIDCredentialCacheItem *item in @[bearer, refreshToken, dpop])
+    {
+        XCTAssertTrue([_cache saveCredential:item context:nil error:&error]);
+        XCTAssertNil(error);
+    }
+
+    MSIDDefaultCredentialCacheQuery *query = [MSIDDefaultCredentialCacheQuery new];
+    query.homeAccountId = bearer.homeAccountId;
+    query.environment = bearer.environment;
+    query.matchAnyCredentialType = YES;
+    NSDictionary *persisted = [self.memoryStorage copy];
+    for (NSArray<NSString *> *storageKey in persisted)
+    {
+        MSIDMacKeychainTokenCache *reopened = [self openTestKeychainCache];
+        NSError *expectedError = [NSError errorWithDomain:MSIDKeychainErrorDomain code:errSecInteractionNotAllowed userInfo:nil];
+        self.storageState.readErrorsByAccount = @{storageKey.firstObject: expectedError};
+        error = nil;
+        XCTAssertNil([reopened tokensWithKey:query serializer:_serializer context:nil error:&error]);
+        XCTAssertEqualObjects(error, expectedError);
+        XCTAssertNil([reopened tokensWithKey:query serializer:_serializer context:nil error:nil]);
+        XCTAssertEqualObjects(self.memoryStorage, persisted);
+        self.storageState.readErrorsByAccount = nil;
+    }
+    XCTAssertEqual(persisted.count, 3U);
+}
+
+- (void)testLegacyMutations_whenSharedReadOrWriteFails_shouldContinueCleanupAndPreserveFirstError
+{
+    NSError *error = nil;
+    MSIDCredentialCacheItem *bearer = [self createTestAccessTokenCacheItem];
+    MSIDCredentialCacheItem *refreshToken = [self createTestRefreshToken:nil];
+    MSIDCredentialCacheItem *dpop = [self createTestAccessTokenCacheItem];
+    dpop.credentialType = MSIDAccessTokenDPoPType;
+    dpop.tokenType = @"DPoP";
+    dpop.kid = @"Key-X";
+    MSIDDefaultCredentialCacheQuery *query = [MSIDDefaultCredentialCacheQuery new];
+    query.homeAccountId = bearer.homeAccountId;
+    query.environment = bearer.environment;
+    query.matchAnyCredentialType = YES;
+    NSString *sharedAccount = _dataSource.keychainGroup;
+    NSString *appAccount = [sharedAccount stringByAppendingString:@"-identitycore.cache.tests"];
+    NSString *dpopAccount = [NSString stringWithFormat:@"%@.caller-key-dpop-identitycore.cache.tests", sharedAccount];
+    NSError *expectedError = [NSError errorWithDomain:MSIDKeychainErrorDomain code:errSecInteractionNotAllowed userInfo:nil];
+    NSError *laterError = [NSError errorWithDomain:MSIDKeychainErrorDomain code:errSecAuthFailed userInfo:nil];
+    for (NSNumber *failRead in @[@YES, @NO])
+    {
+        error = nil;
+        XCTAssertTrue([_cache saveAccount:_testAccount context:nil error:&error]);
+        for (MSIDCredentialCacheItem *item in @[bearer, refreshToken, dpop])
+        {
+            XCTAssertTrue([_cache saveCredential:item context:nil error:&error]);
+            XCTAssertNil(error);
+        }
+        NSMutableDictionary *expectedPersisted = [self.memoryStorage mutableCopy];
+        for (NSArray<NSString *> *storageKey in self.memoryStorage.allKeys)
+        {
+            if ([storageKey.firstObject isEqualToString:appAccount])
+            {
+                [expectedPersisted removeObjectForKey:storageKey];
+            }
+        }
+        XCTAssertEqual(expectedPersisted.count, 2U);
+        MSIDMacKeychainTokenCache *reopened = [self openTestKeychainCache];
+        self.storageState.readErrorsByAccount = failRead.boolValue ? @{sharedAccount: expectedError} : nil;
+        self.storageState.mutationErrorsByAccount = @{
+            sharedAccount: expectedError,
+            dpopAccount: laterError
+        };
+        self.storageState.mutationAttempts = 0;
+        error = nil;
+        XCTAssertFalse([reopened removeTokensWithKey:query context:nil error:&error]);
+        XCTAssertEqualObjects(error, expectedError);
+        XCTAssertEqual(self.storageState.mutationAttempts, failRead.boolValue ? 2U : 3U);
+        XCTAssertEqualObjects(self.memoryStorage, expectedPersisted);
+        self.storageState.readErrorsByAccount = nil;
+        self.storageState.mutationErrorsByAccount = nil;
+    }
+}
+
+- (void)testDPoPCredentials_whenNamespaceRemovalFails_shouldKeepSuccessfulLegacyCleanup
+{
+    NSError *error = nil;
+    MSIDCredentialCacheItem *bearer = [self createTestAccessTokenCacheItem];
+    MSIDCredentialCacheItem *refreshToken = [self createTestRefreshToken:nil];
+    MSIDCredentialCacheItem *dpop = [self createTestAccessTokenCacheItem];
+    dpop.credentialType = MSIDAccessTokenDPoPType;
+    dpop.tokenType = @"DPoP";
+    dpop.kid = @"Key-X";
+    for (MSIDCredentialCacheItem *item in @[bearer, refreshToken, dpop])
+    {
+        XCTAssertTrue([_cache saveCredential:item context:nil error:&error]);
+        XCTAssertNil(error);
+    }
+
+    NSString *dpopAccount = [NSString stringWithFormat:@"%@.caller-key-dpop-identitycore.cache.tests", _dataSource.keychainGroup];
+    NSMutableDictionary *expectedPersisted = [self.memoryStorage mutableCopy];
+    for (NSArray<NSString *> *storageKey in self.memoryStorage.allKeys)
+    {
+        if (![storageKey.firstObject isEqualToString:dpopAccount])
+        {
+            [expectedPersisted removeObjectForKey:storageKey];
+        }
+    }
+    XCTAssertEqual(expectedPersisted.count, 1U);
+    NSError *expectedError = [NSError errorWithDomain:MSIDKeychainErrorDomain code:errSecAuthFailed userInfo:nil];
+    self.storageState.mutationErrorsByAccount = @{dpopAccount: expectedError};
+    self.storageState.mutationAttempts = 0;
+    MSIDDefaultCredentialCacheQuery *query = [MSIDDefaultCredentialCacheQuery new];
+    query.homeAccountId = bearer.homeAccountId;
+    query.environment = bearer.environment;
+    query.matchAnyCredentialType = YES;
+    MSIDMacKeychainTokenCache *reopened = [self openTestKeychainCache];
+    XCTAssertFalse([reopened removeTokensWithKey:query context:nil error:&error]);
+    XCTAssertEqualObjects(error, expectedError);
+    XCTAssertEqual(self.storageState.mutationAttempts, 3U);
+    XCTAssertEqualObjects(self.memoryStorage, expectedPersisted);
+    self.storageState.mutationErrorsByAccount = nil;
 }
 
 - (void)testMacKeychainCache_whenAccountWritten_writesAccountToKeychain
