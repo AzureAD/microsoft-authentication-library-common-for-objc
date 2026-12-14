@@ -44,10 +44,7 @@
 {
     NSString *type = [schemeParameters msidStringObjectForKey:MSID_OAUTH2_TOKEN_TYPE];
     NSString *confirmation = [schemeParameters msidStringObjectForKey:MSID_OAUTH2_REQUEST_CONFIRMATION];
-    NSData *data = [[confirmation msidBase64UrlDecode] dataUsingEncoding:NSUTF8StringEncoding];
-    id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    NSString *key = [json isKindOfClass:NSDictionary.class] ? [json msidStringObjectForKey:MSID_KID_CACHE_KEY] : nil;
-    if (MSIDAuthSchemeTypeFromString(type) != MSIDAuthSchemeDPoP || [NSString msidIsStringNilOrBlank:key])
+    if (MSIDAuthSchemeTypeFromString(type) != MSIDAuthSchemeDPoP || [NSString msidIsStringNilOrBlank:confirmation])
     {
         MSID_LOG_WITH_CTX(MSIDLogLevelError, nil, @"Invalid caller-key DPoP scheme or confirmation.");
         return nil;
@@ -55,7 +52,14 @@
 
     NSDictionary *parameters = @{MSID_OAUTH2_TOKEN_TYPE: MSID_OAUTH2_DPOP,
                                   MSID_OAUTH2_REQUEST_CONFIRMATION: [confirmation copy]};
-    return [super initWithSchemeParameters:parameters];
+    self = [super initWithSchemeParameters:parameters];
+    if (self && [NSString msidIsStringNilOrBlank:self.accessToken.kid])
+    {
+        MSID_LOG_WITH_CTX(MSIDLogLevelError, nil, @"Caller-key DPoP confirmation requires a nonblank key.");
+        return nil;
+    }
+
+    return self;
 }
 
 - (instancetype)initWithJSONDictionary:(NSDictionary *)json error:(NSError *__autoreleasing *)error

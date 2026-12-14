@@ -51,11 +51,13 @@
                                                 tokenRequestProvider:(id<MSIDTokenRequestProviding>)tokenRequestProvider
                                                                error:(NSError *__autoreleasing*)error
 {
+#if !TARGET_OS_OSX
     if (parameters.authScheme.authScheme == MSIDAuthSchemeDPoP && parameters.xpcMode != MSIDXpcModeDisabled)
     {
         MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP does not support XPC.", parameters.correlationId);
         return nil;
     }
+#endif
 
     MSIDExecutionFlowInsertTag(MSIDStringFromRequestControllerFactoryTag(MSIDSilentControllerForParametersTag),
                                    @{MSID_EXECUTION_FLOW_DIAGNOSTIC_ID:@(parameters.xpcMode)},
@@ -156,6 +158,7 @@
             break;
     }
 
+    // This profile permits local bound access-token hits, not local RT redemption.
     if (parameters.authScheme.authScheme == MSIDAuthSchemeDPoP)
     {
         localController.skipLocalRt = YES;
@@ -180,6 +183,7 @@
         [parameters reverseNestedAuthParametersIfNeeded];
     }
     
+    BOOL isDPoP = parameters.authScheme.authScheme == MSIDAuthSchemeDPoP;
     MSIDSilentController *fallbackController = nil;
     
     if ([parameters shouldUseBroker])
@@ -187,7 +191,7 @@
         MSIDExecutionFlowInsertTag(MSIDStringFromRequestControllerFactoryTag(MSIDSilentControllerShouldUseBrokerTag),
                                        @{MSID_EXECUTION_FLOW_DIAGNOSTIC_ID:@(parameters.allowUsingLocalCachedRtWhenSsoExtFailed)},
                                        parameters.correlationId);
-        if (parameters.allowUsingLocalCachedRtWhenSsoExtFailed)
+        if (parameters.allowUsingLocalCachedRtWhenSsoExtFailed && !isDPoP)
         {
             fallbackController = [[MSIDSilentController alloc] initWithRequestParameters:parameters
                                                                          forceRefresh:YES
@@ -227,7 +231,7 @@
             fallbackController = [[MSIDSSOExtensionSilentTokenRequestController alloc] initWithRequestParameters:parameters
                                                                                                     forceRefresh:forceRefresh
                                                                                             tokenRequestProvider:tokenRequestProvider
-                                                                                   fallbackInteractiveController:xpcController?:fallbackController
+                                                                                   fallbackInteractiveController:isDPoP ? nil : (xpcController ?: fallbackController)
                                                                                                            error:error];
         }
     }
@@ -263,6 +267,11 @@
             break;
         default:
             break;
+    }
+
+    if (isDPoP)
+    {
+        silentController.skipLocalRt = YES;
     }
     
     MSIDExecutionFlowInsertTag(MSIDStringFromRequestControllerFactoryTag(MSIDSilentControllerFinishTag),
@@ -322,31 +331,37 @@
 {
     if (parameters.authScheme.authScheme == MSIDAuthSchemeDPoP)
     {
-        if (![parameters shouldUseBroker] || parameters.xpcMode != MSIDXpcModeDisabled)
+        BOOL useBroker = [parameters shouldUseBroker];
+#if !TARGET_OS_OSX
+        useBroker = useBroker && parameters.xpcMode == MSIDXpcModeDisabled;
+#endif
+        if (!useBroker)
         {
             MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP requires a supported broker transport.", parameters.correlationId);
             return nil;
         }
-        id<MSIDRequestControlling> controller = nil;
-#if TARGET_OS_IOS
-        controller = [self brokerController:parameters
-                       tokenRequestProvider:tokenRequestProvider
-                         fallbackController:nil
-                                      error:error];
-#elif TARGET_OS_OSX
-        controller = [self ssoExtensionInteractiveController:parameters
-                                      tokenRequestProvider:tokenRequestProvider
-                                        fallbackController:nil
-                                                     error:error];
+#if TARGET_OS_IOS || TARGET_OS_OSX
+        NSError *transportError = nil;
+        id<MSIDRequestControlling> controller = [self brokerController:parameters
+                                                  tokenRequestProvider:tokenRequestProvider
+                                                    fallbackController:nil
+                                                                 error:&transportError];
+        if (!controller)
+        {
+            if (transportError)
+            {
+                if (error) *error = transportError;
+            }
+            else
+            {
+                MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"No caller-key DPoP broker transport is available.", parameters.correlationId);
+            }
+        }
+        return controller;
 #else
         MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP is not supported on this platform.", parameters.correlationId);
         return nil;
 #endif
-        if (!controller)
-        {
-            MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"No caller-key DPoP broker transport is available.", parameters.correlationId);
-        }
-        return controller;
     }
 
     id<MSIDRequestControlling> localController = [self localInteractiveController:parameters
@@ -435,6 +450,7 @@
                                                   error:(NSError * _Nullable __autoreleasing * _Nullable)error
 {
     id<MSIDRequestControlling> xpcController = nil;
+    BOOL isDPoP = parameters.authScheme.authScheme == MSIDAuthSchemeDPoP;
     
     // By default the xpc flow is disable, and should fallback to previous flow in else condition
     if (parameters.xpcMode != MSIDXpcModeDisabled)
@@ -445,10 +461,19 @@
                                                  error:error];
         if (parameters.xpcMode == MSIDXpcModeSSOExtCompanion || parameters.xpcMode == MSIDXpcModeSSOExtBackup)
         {
+            NSError *ssoExtensionError = nil;
             id<MSIDRequestControlling> ssoExtensionController = [self ssoExtensionInteractiveController:parameters
                                                                                    tokenRequestProvider:tokenRequestProvider
-                                                                                     fallbackController:xpcController?:fallbackController
-                                                                                                  error:error];
+                                                                                     fallbackController:isDPoP ? nil : (xpcController ?: fallbackController)
+                                                                                                  error:&ssoExtensionError];
+            if (!ssoExtensionController && ssoExtensionError)
+            {
+                if (error) *error = ssoExtensionError;
+                if (isDPoP)
+                {
+                    return nil;
+                }
+            }
             if (parameters.xpcMode == MSIDXpcModeSSOExtBackup && !ssoExtensionController)
             {
                 return xpcController;

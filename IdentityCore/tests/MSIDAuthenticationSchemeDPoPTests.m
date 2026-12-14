@@ -104,6 +104,7 @@
 
 static BOOL s_dpopSSOControllerRequested;
 static BOOL s_dpopBrokerControllerRequested;
+static BOOL s_dpopXpcControllerRequested;
 static BOOL s_dpopFallbackWasNil;
 static BOOL s_dpopControllerAvailable;
 
@@ -119,6 +120,17 @@ static BOOL s_dpopControllerAvailable;
     return s_dpopControllerAvailable ? [MSIDDPoPTestController new] : nil;
 }
 
+#if TARGET_OS_OSX
++ (id<MSIDRequestControlling>)xpcInteractiveController:(__unused MSIDInteractiveTokenRequestParameters *)parameters
+                                         tokenRequestProvider:(__unused id<MSIDTokenRequestProviding>)provider
+                                           fallbackController:(id<MSIDRequestControlling>)fallback
+                                                        error:(__unused NSError * __autoreleasing *)error
+{
+    s_dpopXpcControllerRequested = YES;
+    s_dpopFallbackWasNil = fallback == nil;
+    return s_dpopControllerAvailable ? [MSIDDPoPTestController new] : nil;
+}
+#else
 + (id<MSIDRequestControlling>)brokerController:(__unused MSIDInteractiveTokenRequestParameters *)parameters
                          tokenRequestProvider:(__unused id<MSIDTokenRequestProviding>)provider
                            fallbackController:(id<MSIDRequestControlling>)fallback
@@ -128,6 +140,7 @@ static BOOL s_dpopControllerAvailable;
     s_dpopFallbackWasNil = fallback == nil;
     return s_dpopControllerAvailable ? [MSIDDPoPTestController new] : nil;
 }
+#endif
 
 @end
 
@@ -187,6 +200,7 @@ static BOOL s_dpopControllerAvailable;
     [super setUp];
     s_dpopSSOControllerRequested = NO;
     s_dpopBrokerControllerRequested = NO;
+    s_dpopXpcControllerRequested = NO;
     s_dpopFallbackWasNil = NO;
     s_dpopControllerAvailable = NO;
     self.dataSource = [MSIDTestCacheDataSource new];
@@ -252,6 +266,21 @@ static BOOL s_dpopControllerAvailable;
     XCTAssertEqualObjects(scheme.tokenEndpointParameters, [scheme jsonDictionary]);
 }
 
+- (void)testFactory_whenConfirmationUsesNoncanonicalJSON_shouldPreserveOriginalBytes
+{
+    NSString *json = @"{\n  \"xms_ksl\": \"sw\", \"kid\": \"Key-X\", \"optional\": null\n}";
+    NSString *confirmation = [NSString msidBase64UrlEncodedStringFromData:[json dataUsingEncoding:NSUTF8StringEncoding]];
+    NSDictionary *parameters = @{MSID_OAUTH2_TOKEN_TYPE: MSID_OAUTH2_DPOP,
+                                 MSID_OAUTH2_REQUEST_CONFIRMATION: confirmation};
+
+    MSIDAuthenticationScheme *scheme = [self schemeWithParameters:parameters];
+
+    XCTAssertEqualObjects(scheme.accessToken.kid, @"Key-X");
+    XCTAssertEqualObjects(scheme.tokenEndpointParameters[MSID_OAUTH2_REQUEST_CONFIRMATION], confirmation);
+    XCTAssertEqualObjects([scheme jsonDictionary][MSID_OAUTH2_REQUEST_CONFIRMATION], confirmation);
+    XCTAssertEqualObjects([[scheme copy] jsonDictionary][MSID_OAUTH2_REQUEST_CONFIRMATION], confirmation);
+}
+
 - (void)testRequestLogging_whenDPoPRequested_shouldOmitCallerConfirmation
 {
     NSMutableDictionary *parameters = [[self parametersForKey:@"Key-X"] mutableCopy];
@@ -273,8 +302,10 @@ static BOOL s_dpopControllerAvailable;
 
 - (void)testFactory_whenConfirmationMalformed_shouldFailWithError
 {
+    NSDictionary *blankKeyParameters = [self parametersForKey:@" \t\n"];
     NSArray *invalidConfirmations = @[@"", @"not-json", @1,
-                                     @"W10", @"eyJraWQiOltdfQ", @"eyJraWQiOiIifQ"];
+                                     @"W10", @"eyJraWQiOltdfQ", @"eyJraWQiOiIifQ",
+                                     blankKeyParameters[MSID_OAUTH2_REQUEST_CONFIRMATION]];
     for (id confirmation in invalidConfirmations)
     {
         NSError *error = nil;
@@ -546,7 +577,12 @@ static BOOL s_dpopControllerAvailable;
     s_dpopControllerAvailable = YES;
     MSIDDPoPTestInteractiveParameters *parameters = [MSIDDPoPTestInteractiveParameters new];
     parameters.authScheme = [self schemeForKey:@"Key-X"];
+#if TARGET_OS_OSX
+    // Both routes exist, but a dispatched DPoP request must not inherit legacy retries.
+    parameters.xpcMode = MSIDXpcModeSSOExtBackup;
+#else
     parameters.xpcMode = MSIDXpcModeDisabled;
+#endif
     NSError *error = nil;
     id<MSIDRequestControlling> controller = [MSIDDPoPTestControllerFactory platformInteractiveController:parameters
                                                                                   tokenRequestProvider:[MSIDDefaultTokenRequestProvider new]
@@ -560,12 +596,18 @@ static BOOL s_dpopControllerAvailable;
 #else
     XCTAssertTrue(s_dpopSSOControllerRequested);
     XCTAssertFalse(s_dpopBrokerControllerRequested);
+    XCTAssertTrue(s_dpopXpcControllerRequested);
 #endif
 }
 
-- (void)testInteractiveController_whenBrokerDisabledOrXpcRequested_shouldRejectBeforeRouting
+- (void)testInteractiveController_whenBrokerOrRequestedTransportIsUnsupported_shouldRejectBeforeRouting
 {
-    for (NSNumber *brokerDisabled in @[@YES, @NO])
+#if TARGET_OS_OSX
+    NSArray<NSNumber *> *brokerDisabledValues = @[@YES];
+#else
+    NSArray<NSNumber *> *brokerDisabledValues = @[@YES, @NO];
+#endif
+    for (NSNumber *brokerDisabled in brokerDisabledValues)
     {
         MSIDDPoPTestInteractiveParameters *parameters = [MSIDDPoPTestInteractiveParameters new];
         parameters.authScheme = [self schemeForKey:@"Key-X"];
@@ -582,7 +624,25 @@ static BOOL s_dpopControllerAvailable;
     }
 }
 
-- (void)testSilentController_whenDPoPXpcRequested_shouldRejectBeforeCreatingController
+#if TARGET_OS_OSX
+- (void)testInteractiveController_whenDPoPXpcIsSelected_shouldUseXpcWithoutFallback
+{
+    s_dpopControllerAvailable = YES;
+    MSIDDPoPTestInteractiveParameters *parameters = [MSIDDPoPTestInteractiveParameters new];
+    parameters.authScheme = [self schemeForKey:@"Key-X"];
+    parameters.xpcMode = MSIDXpcModePrimary;
+    NSError *error = nil;
+    id<MSIDRequestControlling> controller = [MSIDDPoPTestControllerFactory platformInteractiveController:parameters
+                                                                                  tokenRequestProvider:[MSIDDefaultTokenRequestProvider new]
+                                                                                                 error:&error];
+    XCTAssertNotNil(controller);
+    XCTAssertNil(error);
+    XCTAssertTrue(s_dpopXpcControllerRequested);
+    XCTAssertFalse(s_dpopSSOControllerRequested);
+    XCTAssertTrue(s_dpopFallbackWasNil);
+}
+#else
+- (void)testSilentController_whenDPoPXpcIsRequestedOnOtherPlatforms_shouldReject
 {
     MSIDRequestParameters *parameters = [MSIDRequestParameters new];
     parameters.authScheme = [self schemeForKey:@"Key-X"];
@@ -596,6 +656,7 @@ static BOOL s_dpopControllerAvailable;
     XCTAssertNil(controller);
     XCTAssertEqual(error.code, MSIDErrorUnsupportedFunctionality);
 }
+#endif
 
 - (void)testBrowserRequest_whenEitherTypeIsDPoP_shouldRejectInBothLegacyPoPFlightStates
 {

@@ -659,13 +659,15 @@ static NSString * const MSIDDPoPURLTestBrokerKey = @"BU-bLN3zTfHmyhJ325A8dJJ1tzr
     XCTAssertEqual(self.dataSource.allAccounts.count, 0u);
 }
 
-- (void)testAcquireToken_whenDPoPUsesURLTransport_shouldDispatchCallerConfirmationAndCompleteOnce
+- (void)testAcquireToken_whenDPoPUsesURLTransport_shouldDispatchCallerConfirmation
 {
+    NSString *confirmation = self.parameters.authScheme.schemeParameters[MSID_OAUTH2_REQUEST_CONFIRMATION];
+
     [self startURLRequest];
+
     NSURL *url = self.platform.openedURLs.lastObject;
     NSDictionary *query = [url msidQueryParameters];
     NSDictionary *resumeState = [NSUserDefaults.standardUserDefaults objectForKey:MSID_BROKER_RESUME_DICTIONARY_KEY];
-    NSString *confirmation = self.parameters.authScheme.schemeParameters[MSID_OAUTH2_REQUEST_CONFIRMATION];
     XCTAssertEqualObjects(url.scheme, @"msauthv2");
     XCTAssertEqualObjects(url.host, @"broker");
     XCTAssertEqualObjects(query[MSID_OAUTH2_TOKEN_TYPE], @"DPoP");
@@ -679,10 +681,22 @@ static NSString * const MSIDDPoPURLTestBrokerKey = @"BU-bLN3zTfHmyhJ325A8dJJ1tzr
     XCTAssertEqualObjects(resumeState, [MSIDBrokerInteractiveController currentBrokerRequest].resumeDictionary);
     XCTAssertEqual(self.completionCount, 0u);
     XCTAssertEqual(self.onboardingCache.getOnboardingStatus.phase, MSIDOnboardingPhaseBrokerInteractiveInProgress);
+}
 
+- (void)testCompleteAcquireToken_whenDPoPResponseIsValid_shouldCacheBoundTokenAndCompleteOnce
+{
+    [self startURLRequest];
     NSURL *response = [self responseWithOverrides:@{}];
-    XCTAssertTrue([MSIDBrokerInteractiveController completeAcquireToken:response sourceApplication:MSID_BROKER_APP_BUNDLE_ID
-                                                 brokerResponseHandler:[self responseHandler]]);
+
+    BOOL accepted = [MSIDBrokerInteractiveController completeAcquireToken:response
+                                                        sourceApplication:MSID_BROKER_APP_BUNDLE_ID
+                                                    brokerResponseHandler:[self responseHandler]];
+    BOOL duplicateAccepted = [MSIDBrokerInteractiveController completeAcquireToken:response
+                                                                 sourceApplication:MSID_BROKER_APP_BUNDLE_ID
+                                                             brokerResponseHandler:[self responseHandler]];
+
+    XCTAssertTrue(accepted);
+    XCTAssertFalse(duplicateAccepted);
     XCTAssertNotNil(self.result);
     XCTAssertNil(self.error);
     XCTAssertEqualObjects(self.result.accessToken.accessToken, @"opaque-synthetic-url-access-token");
@@ -704,17 +718,18 @@ static NSString * const MSIDDPoPURLTestBrokerKey = @"BU-bLN3zTfHmyhJ325A8dJJ1tzr
     XCTAssertEqualObjects(cachedToken.realm, DEFAULT_TEST_UTID);
     XCTAssertEqualObjects(cachedToken.kid, MSIDDPoPURLTestCallerKeyID);
     [self assertRequestFinishedWithCompletionCount:1];
-    XCTAssertFalse([MSIDBrokerInteractiveController completeAcquireToken:response sourceApplication:MSID_BROKER_APP_BUNDLE_ID
-                                                  brokerResponseHandler:[self responseHandler]]);
-    XCTAssertEqual(self.completionCount, 1u);
 }
 
 - (void)testCompleteAcquireToken_whenDPoPResponseTypeMismatches_shouldRejectWithoutSavingTokens
 {
     [self startURLRequest];
-    XCTAssertTrue([MSIDBrokerInteractiveController completeAcquireToken:[self responseWithOverrides:@{@"token_type": @"Bearer"}]
-                                                     sourceApplication:MSID_BROKER_APP_BUNDLE_ID
-                                                 brokerResponseHandler:[self responseHandler]]);
+    NSURL *response = [self responseWithOverrides:@{@"token_type": @"Bearer"}];
+
+    BOOL accepted = [MSIDBrokerInteractiveController completeAcquireToken:response
+                                                        sourceApplication:MSID_BROKER_APP_BUNDLE_ID
+                                                    brokerResponseHandler:[self responseHandler]];
+
+    XCTAssertTrue(accepted);
     XCTAssertNil(self.result);
     XCTAssertEqualObjects(self.error.domain, MSIDErrorDomain);
     XCTAssertEqual(self.error.code, MSIDErrorServerInvalidResponse);
@@ -725,9 +740,13 @@ static NSString * const MSIDDPoPURLTestBrokerKey = @"BU-bLN3zTfHmyhJ325A8dJJ1tzr
 - (void)testCompleteAcquireToken_whenDPoPResponseKeyDiffersOnlyInCase_shouldRejectWithoutSavingTokens
 {
     [self startURLRequest];
-    XCTAssertTrue([MSIDBrokerInteractiveController completeAcquireToken:[self responseWithOverrides:@{@"req_cnf": MSIDDPoPURLTestCallerKeyID.lowercaseString}]
-                                                     sourceApplication:MSID_BROKER_APP_BUNDLE_ID
-                                                 brokerResponseHandler:[self responseHandler]]);
+    NSURL *response = [self responseWithOverrides:@{@"req_cnf": MSIDDPoPURLTestCallerKeyID.lowercaseString}];
+
+    BOOL accepted = [MSIDBrokerInteractiveController completeAcquireToken:response
+                                                        sourceApplication:MSID_BROKER_APP_BUNDLE_ID
+                                                    brokerResponseHandler:[self responseHandler]];
+
+    XCTAssertTrue(accepted);
     XCTAssertNil(self.result);
     XCTAssertEqualObjects(self.error.domain, MSIDErrorDomain);
     XCTAssertEqual(self.error.code, MSIDErrorServerInvalidResponse);
@@ -742,10 +761,14 @@ static NSString * const MSIDDPoPURLTestBrokerKey = @"BU-bLN3zTfHmyhJ325A8dJJ1tzr
     self.parameters.authScheme = [self schemeWithKey:@"another-caller-key"];
     [MSIDBrokerInteractiveController setCurrentBrokerRequest:nil];
     NSDictionary *resumeState = [NSUserDefaults.standardUserDefaults objectForKey:MSID_BROKER_RESUME_DICTIONARY_KEY];
+    NSURL *response = [self responseWithOverrides:@{}];
+
+    BOOL accepted = [MSIDBrokerInteractiveController completeAcquireToken:response
+                                                        sourceApplication:nil
+                                                    brokerResponseHandler:[self responseHandler]];
+
     XCTAssertEqualObjects(resumeState[MSID_OAUTH2_REQUEST_CONFIRMATION], confirmation);
-    XCTAssertTrue([MSIDBrokerInteractiveController completeAcquireToken:[self responseWithOverrides:@{}]
-                                                     sourceApplication:nil
-                                                 brokerResponseHandler:[self responseHandler]]);
+    XCTAssertTrue(accepted);
     XCTAssertNotNil(self.result);
     XCTAssertNil(self.error);
     XCTAssertEqualObjects(self.result.accessToken.kid, MSIDDPoPURLTestCallerKeyID);
@@ -755,9 +778,13 @@ static NSString * const MSIDDPoPURLTestBrokerKey = @"BU-bLN3zTfHmyhJ325A8dJJ1tzr
 - (void)testCompleteAcquireToken_whenDPoPNonceMismatchesAndSourceIsUnavailable_shouldRejectResumeState
 {
     [self startURLRequest];
-    XCTAssertTrue([MSIDBrokerInteractiveController completeAcquireToken:[self responseWithOverrides:@{@"broker_nonce": @"other-request-nonce"}]
-                                                     sourceApplication:nil
-                                                 brokerResponseHandler:[self responseHandler]]);
+    NSURL *response = [self responseWithOverrides:@{@"broker_nonce": @"other-request-nonce"}];
+
+    BOOL accepted = [MSIDBrokerInteractiveController completeAcquireToken:response
+                                                        sourceApplication:nil
+                                                    brokerResponseHandler:[self responseHandler]];
+
+    XCTAssertTrue(accepted);
     XCTAssertNil(self.result);
     XCTAssertEqualObjects(self.error.domain, MSIDErrorDomain);
     XCTAssertEqual(self.error.code, MSIDErrorBrokerMismatchedResumeState);
@@ -773,33 +800,44 @@ static NSString * const MSIDDPoPURLTestBrokerKey = @"BU-bLN3zTfHmyhJ325A8dJJ1tzr
         @"success": @NO, @"broker_error_domain": MSIDErrorDomain,
         @"broker_error_code": @(MSIDErrorUserCancel), @"error_description": @"Synthetic broker cancellation"
     }];
-    XCTAssertTrue([MSIDBrokerInteractiveController completeAcquireToken:cancelResponse sourceApplication:MSID_BROKER_APP_BUNDLE_ID
-                                                 brokerResponseHandler:[self responseHandler]]);
+
+    BOOL cancellationAccepted = [MSIDBrokerInteractiveController completeAcquireToken:cancelResponse
+                                                                    sourceApplication:MSID_BROKER_APP_BUNDLE_ID
+                                                                brokerResponseHandler:[self responseHandler]];
+    BOOL duplicateCancellationAccepted = [MSIDBrokerInteractiveController completeAcquireToken:cancelResponse
+                                                                             sourceApplication:MSID_BROKER_APP_BUNDLE_ID
+                                                                         brokerResponseHandler:[self responseHandler]];
+
+    XCTAssertTrue(cancellationAccepted);
+    XCTAssertFalse(duplicateCancellationAccepted);
     XCTAssertNil(self.result);
     XCTAssertEqualObjects(self.error.domain, MSIDErrorDomain);
     XCTAssertEqual(self.error.code, MSIDErrorUserCancel);
     [self assertTokenCacheEmpty];
     [self assertRequestFinishedWithCompletionCount:1];
-    XCTAssertFalse([MSIDBrokerInteractiveController completeAcquireToken:cancelResponse sourceApplication:MSID_BROKER_APP_BUNDLE_ID
-                                                  brokerResponseHandler:[self responseHandler]]);
-    XCTAssertEqual(self.completionCount, 1u);
 
     self.parameters.correlationId = [NSUUID new];
     [self startURLRequest];
     NSDictionary *retryQuery = [self.platform.openedURLs.lastObject msidQueryParameters];
+    NSURL *retryResponse = [self responseWithOverrides:@{}];
+    NSUInteger completionsBeforeRetryResponse = self.completionCount;
+
+    BOOL retryAccepted = [MSIDBrokerInteractiveController completeAcquireToken:retryResponse
+                                                             sourceApplication:MSID_BROKER_APP_BUNDLE_ID
+                                                         brokerResponseHandler:[self responseHandler]];
+    BOOL duplicateRetryAccepted = [MSIDBrokerInteractiveController completeAcquireToken:retryResponse
+                                                                      sourceApplication:MSID_BROKER_APP_BUNDLE_ID
+                                                                  brokerResponseHandler:[self responseHandler]];
+
+    XCTAssertTrue(retryAccepted);
+    XCTAssertFalse(duplicateRetryAccepted);
     XCTAssertNotEqualObjects(retryQuery[@"broker_nonce"], firstQuery[@"broker_nonce"]);
     XCTAssertEqualObjects(retryQuery[MSID_OAUTH2_REQUEST_CONFIRMATION], firstQuery[MSID_OAUTH2_REQUEST_CONFIRMATION]);
-    XCTAssertEqual(self.completionCount, 1u);
-    NSURL *retryResponse = [self responseWithOverrides:@{}];
-    XCTAssertTrue([MSIDBrokerInteractiveController completeAcquireToken:retryResponse sourceApplication:MSID_BROKER_APP_BUNDLE_ID
-                                                 brokerResponseHandler:[self responseHandler]]);
+    XCTAssertEqual(completionsBeforeRetryResponse, 1u);
     XCTAssertNotNil(self.result);
     XCTAssertNil(self.error);
     XCTAssertEqualObjects(self.result.accessToken.kid, MSIDDPoPURLTestCallerKeyID);
     [self assertRequestFinishedWithCompletionCount:2];
-    XCTAssertFalse([MSIDBrokerInteractiveController completeAcquireToken:retryResponse sourceApplication:MSID_BROKER_APP_BUNDLE_ID
-                                                  brokerResponseHandler:[self responseHandler]]);
-    XCTAssertEqual(self.completionCount, 2u);
 }
 
 - (void)testAcquireToken_whenDPoPURLDispatchFails_thenCallerRetries_shouldReleaseTheInteractiveSlot
@@ -821,12 +859,17 @@ static NSString * const MSIDDPoPURLTestBrokerKey = @"BU-bLN3zTfHmyhJ325A8dJJ1tzr
     self.parameters.correlationId = [NSUUID new];
     [self startURLRequest];
     NSDictionary *retryQuery = [self.platform.openedURLs.lastObject msidQueryParameters];
+    NSURL *response = [self responseWithOverrides:@{}];
+    NSUInteger completionsBeforeRetryResponse = self.completionCount;
+
+    BOOL accepted = [MSIDBrokerInteractiveController completeAcquireToken:response
+                                                        sourceApplication:MSID_BROKER_APP_BUNDLE_ID
+                                                    brokerResponseHandler:[self responseHandler]];
+
+    XCTAssertTrue(accepted);
     XCTAssertNotEqualObjects(retryQuery[@"broker_nonce"], failedQuery[@"broker_nonce"]);
     XCTAssertEqualObjects(retryQuery[MSID_OAUTH2_REQUEST_CONFIRMATION], failedQuery[MSID_OAUTH2_REQUEST_CONFIRMATION]);
-    XCTAssertEqual(self.completionCount, 1u);
-    XCTAssertTrue([MSIDBrokerInteractiveController completeAcquireToken:[self responseWithOverrides:@{}]
-                                                     sourceApplication:MSID_BROKER_APP_BUNDLE_ID
-                                                 brokerResponseHandler:[self responseHandler]]);
+    XCTAssertEqual(completionsBeforeRetryResponse, 1u);
     XCTAssertNotNil(self.result);
     XCTAssertNil(self.error);
     [self assertRequestFinishedWithCompletionCount:2];
@@ -841,14 +884,20 @@ static NSString * const MSIDDPoPURLTestBrokerKey = @"BU-bLN3zTfHmyhJ325A8dJJ1tzr
     XCTAssertNotNil(silentController);
     silentController.skipLocalRt = YES;
     __block NSUInteger silentCompletionCount = 0;
+    __block MSIDTokenResult *silentResult = nil;
+    __block NSError *silentError = nil;
+
     [silentController acquireToken:^(MSIDTokenResult *result, NSError *error)
     {
         silentCompletionCount++;
-        XCTAssertNil(result);
-        XCTAssertEqualObjects(error.domain, MSIDErrorDomain);
-        XCTAssertEqual(error.code, MSIDErrorInteractionRequired);
-        XCTAssertEqual(self.platform.openedURLs.count, 0u);
+        silentResult = result;
+        silentError = error;
     }];
+
+    XCTAssertNil(silentResult);
+    XCTAssertEqualObjects(silentError.domain, MSIDErrorDomain);
+    XCTAssertEqual(silentError.code, MSIDErrorInteractionRequired);
+    XCTAssertEqual(self.platform.openedURLs.count, 0u);
     XCTAssertEqual(silentCompletionCount, 1u);
     [self assertTokenCacheEmpty];
     XCTAssertNil([MSIDBrokerInteractiveController currentBrokerController]);
@@ -857,10 +906,15 @@ static NSString * const MSIDDPoPURLTestBrokerKey = @"BU-bLN3zTfHmyhJ325A8dJJ1tzr
     // The caller explicitly starts interactive recovery; the silent controller
     // must not app-flip or redeem a local refresh token on its own.
     [self startURLRequest];
-    XCTAssertEqual(self.completionCount, 0u);
-    XCTAssertTrue([MSIDBrokerInteractiveController completeAcquireToken:[self responseWithOverrides:@{}]
-                                                     sourceApplication:MSID_BROKER_APP_BUNDLE_ID
-                                                 brokerResponseHandler:[self responseHandler]]);
+    NSUInteger completionsBeforeInteractiveResponse = self.completionCount;
+    NSURL *response = [self responseWithOverrides:@{}];
+
+    BOOL accepted = [MSIDBrokerInteractiveController completeAcquireToken:response
+                                                        sourceApplication:MSID_BROKER_APP_BUNDLE_ID
+                                                    brokerResponseHandler:[self responseHandler]];
+
+    XCTAssertTrue(accepted);
+    XCTAssertEqual(completionsBeforeInteractiveResponse, 0u);
     XCTAssertNotNil(self.result);
     XCTAssertNil(self.error);
     XCTAssertEqualObjects(self.result.accessToken.kid, MSIDDPoPURLTestCallerKeyID);

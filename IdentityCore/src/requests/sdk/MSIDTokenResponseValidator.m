@@ -59,8 +59,10 @@
     if (![factory verifyResponse:tokenResponse context:context error:&verificationError])
     {
         NSString *protocolError = verificationError.userInfo[MSIDOAuthErrorKey];
-        BOOL requiresCallerProof = [protocolError isEqualToString:@"use_dpop_nonce"] ||
-            [protocolError isEqualToString:@"invalid_dpop_proof"];
+        // This profile has no caller-key proof continuation, so these challenges
+        // must terminate rather than retry with a local credential or Bearer.
+        BOOL requiresCallerProof = [protocolError isEqualToString:MSID_OAUTH2_ERROR_USE_DPOP_NONCE] ||
+            [protocolError isEqualToString:MSID_OAUTH2_ERROR_INVALID_DPOP_PROOF];
         if (configuration.authScheme.authScheme == MSIDAuthSchemeDPoP &&
             requiresCallerProof)
         {

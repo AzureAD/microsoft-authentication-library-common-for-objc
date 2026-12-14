@@ -99,35 +99,43 @@
 
 - (void)testAcquireToken_whenDPoPHasNoBroker_shouldSkipLocalRefreshAndRequireInteraction
 {
-    MSIDInteractiveTokenRequestParameters *parameters = [self requestParameters];
-    parameters.requestType = MSIDRequestLocalType;
-    parameters.xpcMode = MSIDXpcModeDisabled;
-    parameters.authScheme = [[MSIDAuthenticationSchemeDPoP alloc] initWithSchemeParameters:@{
-        MSID_OAUTH2_TOKEN_TYPE: @"DPoP",
-        MSID_OAUTH2_REQUEST_CONFIRMATION: @"eyJraWQiOiJLZXktWCJ9"
-    }];
-    // The test request returns this result only if the factory leaves local refresh enabled.
-    MSIDTestTokenRequestProvider *provider = [[MSIDTestTokenRequestProvider alloc] initWithTestResponse:[MSIDTokenResult new]
-                                                                                           testError:nil
-                                                                               testWebMSAuthResponse:nil];
-    NSError *factoryError = nil;
-    id<MSIDRequestControlling> controller = [MSIDRequestControllerFactory silentControllerForParameters:parameters
-                                                                                         forceRefresh:NO
-                                                                                          skipLocalRt:MSIDSilentControllerForceUsingLocalRt
-                                                                                 tokenRequestProvider:provider
-                                                                                                error:&factoryError];
-    XCTAssertNotNil(controller);
-    XCTAssertNil(factoryError);
-    __block NSUInteger completions = 0;
-    [controller acquireToken:^(MSIDTokenResult *result, NSError *error)
+#if TARGET_OS_OSX
+    NSArray<NSNumber *> *modes = @[@(MSIDXpcModeDisabled), @(MSIDXpcModeSSOExtBackup)];
+#else
+    NSArray<NSNumber *> *modes = @[@(MSIDXpcModeDisabled)];
+#endif
+    for (NSNumber *mode in modes)
     {
-        completions++;
-        XCTAssertNil(result);
-        XCTAssertEqualObjects(error.domain, MSIDErrorDomain);
-        XCTAssertEqual(error.code, MSIDErrorInteractionRequired);
-    }];
-    XCTAssertEqual(completions, 1U);
-    XCTAssertTrue(provider.silentRequest.skipLocalRt);
+        MSIDInteractiveTokenRequestParameters *parameters = [self requestParameters];
+        parameters.requestType = MSIDRequestLocalType;
+        parameters.xpcMode = mode.integerValue;
+        parameters.authScheme = [[MSIDAuthenticationSchemeDPoP alloc] initWithSchemeParameters:@{
+            MSID_OAUTH2_TOKEN_TYPE: @"DPoP",
+            MSID_OAUTH2_REQUEST_CONFIRMATION: @"eyJraWQiOiJLZXktWCJ9"
+        }];
+        // The provider returns a result only if the factory leaves local refresh enabled.
+        MSIDTestTokenRequestProvider *provider = [[MSIDTestTokenRequestProvider alloc] initWithTestResponse:[MSIDTokenResult new]
+                                                                                              testError:nil
+                                                                                  testWebMSAuthResponse:nil];
+        NSError *factoryError = nil;
+        id<MSIDRequestControlling> controller = [MSIDRequestControllerFactory silentControllerForParameters:parameters
+                                                                                              forceRefresh:NO
+                                                                                               skipLocalRt:MSIDSilentControllerForceUsingLocalRt
+                                                                                      tokenRequestProvider:provider
+                                                                                                     error:&factoryError];
+        XCTAssertNotNil(controller);
+        XCTAssertNil(factoryError);
+        __block NSUInteger completions = 0;
+        [controller acquireToken:^(MSIDTokenResult *result, NSError *error)
+        {
+            completions++;
+            XCTAssertNil(result);
+            XCTAssertEqualObjects(error.domain, MSIDErrorDomain);
+            XCTAssertEqual(error.code, MSIDErrorInteractionRequired);
+        }];
+        XCTAssertEqual(completions, 1U);
+        XCTAssertTrue(provider.silentRequest.skipLocalRt);
+    }
 }
 
 - (void)testAcquireToken_whenDPoPHasFallback_shouldPreserveTheControllerHandoff

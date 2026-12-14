@@ -39,6 +39,10 @@ extern NSString *const MSID_OAUTH2_ERROR;
 extern NSString *const MSID_OAUTH2_ERROR_DESCRIPTION;
 extern NSString *const MSID_OAUTH2_ERROR_SUBCODE;
 extern NSString *const MSID_OAUTH2_ERROR_CODES;
+// The token endpoint requests a fresh DPoP proof containing its nonce.
+extern NSString *const MSID_OAUTH2_ERROR_USE_DPOP_NONCE;
+// The token endpoint rejected the supplied DPoP proof.
+extern NSString *const MSID_OAUTH2_ERROR_INVALID_DPOP_PROOF;
 extern NSString *const MSID_OAUTH2_EXPIRES_IN;
 extern NSString *const MSID_OAUTH2_REFRESH_IN;
 extern NSString *const MSID_OAUTH2_REFRESH_ON;
