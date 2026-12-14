@@ -20,6 +20,27 @@ steps:
 
 - template: /azure_pipelines/templates/setup-python.yml@OneAuth
 
+- task: PythonScript@0
+  displayName: 'Install pinned CMake build prerequisite'
+  inputs:
+    scriptSource: inline
+    script: |
+      import os
+      import subprocess
+      import sys
+      import tempfile
+
+      tools = tempfile.mkdtemp(prefix="msalcpp-cmake-", dir=os.environ["AGENT_TEMPDIRECTORY"])
+      subprocess.check_call([
+          sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
+          "--only-binary=:all:", "--target", tools, "cmake==3.31.10"
+      ])
+      sys.path.insert(0, tools)
+      import cmake
+
+      subprocess.check_call([os.path.join(cmake.CMAKE_BIN_DIR, "cmake"), "--version"])
+      print("##vso[task.prependpath]" + cmake.CMAKE_BIN_DIR)
+
 - task: InstallAppleCertificate@2
   retryCountOnTaskFailure: 3
   inputs:
