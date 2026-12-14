@@ -64,6 +64,11 @@ jobs:
     inputs:
      scriptPath: msal/scripts/update_msalobjc_subtree.py
      arguments: '--skip-checkout --msal-common-repo $(Agent.BuildDirectory)/CommonCore --remote-ref $(commit_number)'
+    env:
+      GIT_AUTHOR_NAME: 'Azure Pipelines'
+      GIT_AUTHOR_EMAIL: 'azure-pipelines@local.invalid'
+      GIT_COMMITTER_NAME: 'Azure Pipelines'
+      GIT_COMMITTER_EMAIL: 'azure-pipelines@local.invalid'
 
   - task: UsePythonVersion@0
     displayName: 'Switch to use Xcode $(xcodeVersion)'
