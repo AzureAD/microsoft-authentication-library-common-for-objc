@@ -1061,6 +1061,7 @@
 		A0E541D425CDDAB30016E167 /* MSIDThrottlingMetaDataCache.h in Headers */ = {isa = PBXBuildFile; fileRef = A0E541D325CDDAB30016E167 /* MSIDThrottlingMetaDataCache.h */; };
 		A0E541EE25CDDAFD0016E167 /* MSIDThrottlingMetaDataCache.m in Sources */ = {isa = PBXBuildFile; fileRef = A0E541ED25CDDAFD0016E167 /* MSIDThrottlingMetaDataCache.m */; };
 		A0E541EF25CDDAFD0016E167 /* MSIDThrottlingMetaDataCache.m in Sources */ = {isa = PBXBuildFile; fileRef = A0E541ED25CDDAFD0016E167 /* MSIDThrottlingMetaDataCache.m */; };
+		AA9C8D1499E02DFE9E70FE09 /* MSIDClientCredentialHelper.m in Sources */ = {isa = PBXBuildFile; fileRef = B2C75908207EE5C900C1FE74 /* MSIDClientCredentialHelper.m */; };
 		AE6838E26F5648EFAB74A481 /* MSIDThrottlingRefreshing.h in Headers */ = {isa = PBXBuildFile; fileRef = CACE5D66E6234506B9936BC5 /* MSIDThrottlingRefreshing.h */; };
 		B2000C8D20EC62D70092790A /* MSIDAADV1IdTokenClaims.m in Sources */ = {isa = PBXBuildFile; fileRef = B2CDB5841FE3427F003A4B5C /* MSIDAADV1IdTokenClaims.m */; };
 		B2000C8E20EC62DF0092790A /* MSIDAADV1IdTokenClaims.m in Sources */ = {isa = PBXBuildFile; fileRef = B2CDB5841FE3427F003A4B5C /* MSIDAADV1IdTokenClaims.m */; };
@@ -2130,8 +2131,11 @@
 		BA000000000000000000F010 /* MSIDSPATokenAcquisitionResult.m in Sources */ = {isa = PBXBuildFile; fileRef = BA000000000000000000E007 /* MSIDSPATokenAcquisitionResult.m */; };
 		BA000000000000000000F011 /* MSIDSPATokenAcquisitionResult.m in Sources */ = {isa = PBXBuildFile; fileRef = BA000000000000000000E007 /* MSIDSPATokenAcquisitionResult.m */; };
 		BA000000000000000000F012 /* MSIDSPATokenAcquiring.h in Headers */ = {isa = PBXBuildFile; fileRef = BA000000000000000000E008 /* MSIDSPATokenAcquiring.h */; };
+		C149DA8AA7DC43F963B04A63 /* MSIDClientCredentialHelperTests.m in Sources */ = {isa = PBXBuildFile; fileRef = EB65D42C409D5A1B7A00AD7B /* MSIDClientCredentialHelperTests.m */; };
 		C2E599251DB14C46D8DD6261 /* MSIDDIContainer.h in Headers */ = {isa = PBXBuildFile; fileRef = 30CDFCBD388F4440556637F9 /* MSIDDIContainer.h */; settings = {ATTRIBUTES = (Project, ); }; };
+		C2F202B53423AFC8FB9BAFD2 /* MSIDClientCredentialHelperTests.m in Sources */ = {isa = PBXBuildFile; fileRef = EB65D42C409D5A1B7A00AD7B /* MSIDClientCredentialHelperTests.m */; };
 		C69BEEDD552FAEE33A6BE2FF /* MSIDCertAuthHandlerTests.m in Sources */ = {isa = PBXBuildFile; fileRef = E83F7EE40617833162571023 /* MSIDCertAuthHandlerTests.m */; };
+		D0552A806EDE5EA717A8AB5B /* MSIDClientCredentialHelper.m in Sources */ = {isa = PBXBuildFile; fileRef = B2C75908207EE5C900C1FE74 /* MSIDClientCredentialHelper.m */; };
 		D11DF760D8901DDC5186BC7A /* MSIDDIContainerTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 2E356C396133919B12FB4F01 /* MSIDDIContainerTests.m */; };
 		D62600131FBD380500EE4487 /* NSString+MSIDExtensions.m in Sources */ = {isa = PBXBuildFile; fileRef = D626000F1FBD380500EE4487 /* NSString+MSIDExtensions.m */; };
 		D62600141FBD380500EE4487 /* NSString+MSIDExtensions.m in Sources */ = {isa = PBXBuildFile; fileRef = D626000F1FBD380500EE4487 /* NSString+MSIDExtensions.m */; };
@@ -3873,6 +3877,7 @@
 		E7B67215257EA84B0053773F /* MSIDThrottlingCacheRecord.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MSIDThrottlingCacheRecord.h; sourceTree = "<group>"; };
 		E7B67293257ED6E30053773F /* MSIDLRUCache.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MSIDLRUCache.h; sourceTree = "<group>"; };
 		E83F7EE40617833162571023 /* MSIDCertAuthHandlerTests.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; path = MSIDCertAuthHandlerTests.m; sourceTree = "<group>"; };
+		EB65D42C409D5A1B7A00AD7B /* MSIDClientCredentialHelperTests.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; path = MSIDClientCredentialHelperTests.m; sourceTree = "<group>"; };
 		F7AB2563ADFC286EF6D81445 /* MSIDWPJMetadata.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MSIDWPJMetadata.h; sourceTree = "<group>"; };
 		F7AB272FEBCF984722F26558 /* MSIDWPJMetadata.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MSIDWPJMetadata.m; sourceTree = "<group>"; };
 		FADE01000000000000000001 /* MSIDDeviceTokenGrantRequestNetworkTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MSIDDeviceTokenGrantRequestNetworkTests.m; sourceTree = "<group>"; };
@@ -6574,6 +6579,7 @@
 				96CD652F20C8ACBE004813EE /* MSIDWebviewResponseTests.m */,
 				80B6BF3B2480A3E30031BFE8 /* MSIDWorkPlaceJoinUtilTests.m */,
 				D626FFE91FBD200A00EE4487 /* util */,
+				EB65D42C409D5A1B7A00AD7B /* MSIDClientCredentialHelperTests.m */,
 			);
 			path = tests;
 			sourceTree = "<group>";
@@ -8034,6 +8040,8 @@
 				60FDA9C521A18D3F001E09B8 /* MSIDDefaultBrokerRequestTests.m in Sources */,
 				B286B9F22389FFC9007833AD /* MSIDAADWebviewFactoryTests.m in Sources */,
 				D11DF760D8901DDC5186BC7A /* MSIDDIContainerTests.m in Sources */,
+				C2F202B53423AFC8FB9BAFD2 /* MSIDClientCredentialHelperTests.m in Sources */,
+				D0552A806EDE5EA717A8AB5B /* MSIDClientCredentialHelper.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -8726,6 +8734,8 @@
 				B500F7332F1144A900E64911 /* MSIDBrokerOperationGetDefaultAccountResponseTests.m in Sources */,
 				0CC830A9C664A75FFE7C032C /* MSIDDIContainerTests.m in Sources */,
 				C69BEEDD552FAEE33A6BE2FF /* MSIDCertAuthHandlerTests.m in Sources */,
+				C149DA8AA7DC43F963B04A63 /* MSIDClientCredentialHelperTests.m in Sources */,
+				AA9C8D1499E02DFE9E70FE09 /* MSIDClientCredentialHelper.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

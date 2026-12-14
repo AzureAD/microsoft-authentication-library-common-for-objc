@@ -32,6 +32,7 @@
 #import "MSIDAADAuthority.h"
 #import "MSIDJwtAlgorithm.h"
 #import "MSIDKeyOperationUtil.h"
+#import "MSIDDIContainer.h"
 #import <CommonCrypto/CommonDigest.h>
 
 @implementation MSIDClientCredentialHelper
@@ -179,7 +180,11 @@
     NSData *requestBody = [[postParams msidWWWFormURLEncode] dataUsingEncoding:NSUTF8StringEncoding];
     [request setHTTPBody:requestBody];
     
-    NSURLSession *session = [NSURLSession sessionWithConfiguration:[NSURLSessionConfiguration defaultSessionConfiguration]];
+    NSURLSession *session = [MSIDDIContainer.sharedInstance resolveClass:NSURLSession.class
+                                                             orDefault:^id
+    {
+        return [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.defaultSessionConfiguration];
+    }];
     
     [[session dataTaskWithRequest:request
                 completionHandler:^(NSData * _Nullable data,
@@ -227,6 +232,7 @@
               {
                   completionHandler(nil, msidError);
               }
+              return;
           }
           
           MSIDAccessToken *accessToken = [factory accessTokenFromResponse:tokenResponse configuration:configuration];

@@ -11,9 +11,9 @@ pr:
 
 parameters:
   - name: useAcesPool
-    displayName: 'Run on the ACES shared pool (Sequoia). Disable to use the hosted macOS-14 image.'
+    displayName: 'Run on the ACES shared pool (Sequoia)'
     type: boolean
-    default: false
+    default: true
 
 variables:
 - group: msal-ci-migration-vars
