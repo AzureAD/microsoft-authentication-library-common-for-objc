@@ -31,6 +31,8 @@
 #import "MSIDTokenResult.h"
 #import "MSIDAccount.h"
 #import "MSIDAADRequestErrorHandler.h"
+#import "MSIDOAuth2Constants.h"
+#import "NSDictionary+MSIDExtensions.h"
 #if TARGET_OS_IPHONE
 #import "MSIDBackgroundTaskManager.h"
 #endif
@@ -151,13 +153,12 @@
                                 nil, nil, nil, self.requestParameters.correlationId, nil, YES);
     }
     
-    BOOL terminalDPoPError = self.requestParameters.authScheme.authScheme == MSIDAuthSchemeDPoP &&
-        [error.domain isEqualToString:MSIDErrorDomain] &&
-        (error.code == MSIDErrorServerInvalidResponse || error.code == MSIDErrorUnsupportedFunctionality ||
-         error.code == MSIDErrorInvalidInternalParameter);
+    BOOL terminalDPoPError = [self isTerminalDPoPError:error];
     BOOL ageAssuranceMismatch = [error.domain isEqualToString:MSIDOAuthErrorDomain]
         && error.code == MSIDErrorAgeAssuranceTargetMismatch;
-    if (result || !self.fallbackController || terminalDPoPError || ageAssuranceMismatch)
+    BOOL shouldComplete = result || !self.fallbackController;
+    BOOL terminalError = terminalDPoPError || ageAssuranceMismatch;
+    if (shouldComplete || terminalError)
     {
 #if !EXCLUDE_FROM_MSALCPP
         MSIDTelemetryAPIEvent *telemetryEvent = [self telemetryAPIEvent];
@@ -191,6 +192,42 @@
     };
     
     [self.fallbackController acquireToken:completionBlockWrapper];
+}
+
+- (BOOL)isTerminalDPoPError:(NSError *)error
+{
+    if (self.requestParameters.authScheme.authScheme != MSIDAuthSchemeDPoP)
+    {
+        return NO;
+    }
+
+    if (![error.domain isEqualToString:MSIDErrorDomain])
+    {
+        return NO;
+    }
+
+    switch (error.code)
+    {
+        case MSIDErrorServerInvalidResponse:
+        case MSIDErrorInvalidInternalParameter:
+            return YES;
+
+        case MSIDErrorUnsupportedFunctionality:
+        {
+            if (self.requestParameters.authScheme.requiresBroker)
+            {
+                return YES;
+            }
+
+            NSString *protocolError = [error.userInfo msidStringObjectForKey:MSIDOAuthErrorKey];
+            BOOL nonceRequired = [protocolError isEqualToString:MSID_OAUTH2_ERROR_USE_DPOP_NONCE];
+            BOOL invalidProof = [protocolError isEqualToString:MSID_OAUTH2_ERROR_INVALID_DPOP_PROOF];
+            return nonceRequired || invalidProof;
+        }
+
+        default:
+            return NO;
+    }
 }
 
 @end

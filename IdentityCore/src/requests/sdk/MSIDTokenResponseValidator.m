@@ -54,7 +54,6 @@
         return NO;
     }
 
-    // This profile has no caller-key proof continuation or local-credential retry.
     if (error)
     {
         NSMutableDictionary *userInfo = [verificationError.userInfo mutableCopy];
@@ -63,7 +62,7 @@
             userInfo[MSID_CLIENT_DATA_RESPONSE] = tokenResponse.clientData;
         }
         *error = MSIDCreateError(MSIDErrorDomain, MSIDErrorUnsupportedFunctionality,
-                                 @"The broker profile does not support caller-key token-endpoint proofs.",
+                                 @"Caller-key DPoP token-endpoint proofs are not supported.",
                                  protocolError, nil, verificationError,
                                  correlationID, userInfo, YES);
     }

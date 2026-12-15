@@ -65,6 +65,16 @@
     return self.schemeParameters;
 }
 
+- (NSDictionary *)authorizationEndpointParameters
+{
+    return @{};
+}
+
+- (BOOL)requiresBroker
+{
+    return NO;
+}
+
 - (MSIDCredentialType)credentialType
 {
     return MSIDAccessTokenType;

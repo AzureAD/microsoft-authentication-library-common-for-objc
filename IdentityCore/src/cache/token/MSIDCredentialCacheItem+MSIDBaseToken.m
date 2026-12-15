@@ -34,6 +34,7 @@
 #import "MSIDFamilyRefreshToken.h"
 #import "MSIDV1IdToken.h"
 #import "MSIDAccessTokenWithAuthScheme.h"
+#import "MSIDAccessTokenDPoP.h"
 #import "MSIDBoundRefreshToken.h"
 
 @implementation MSIDCredentialCacheItem (MSIDBaseToken)
@@ -47,9 +48,12 @@
             return [[MSIDAccessToken alloc] initWithTokenCacheItem:self];
         }
         case MSIDAccessTokenWithAuthSchemeType:
-        case MSIDAccessTokenDPoPType:
         {
             return [[MSIDAccessTokenWithAuthScheme alloc] initWithTokenCacheItem:self];
+        }
+        case MSIDAccessTokenDPoPType:
+        {
+            return [[MSIDAccessTokenDPoP alloc] initWithTokenCacheItem:self];
         }
         case MSIDRefreshTokenType:
         {

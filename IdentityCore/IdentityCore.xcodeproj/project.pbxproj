@@ -77,6 +77,9 @@
 		1EE42FEF248825CE00899491 /* MSIDAccessTokenWithAuthScheme.h in Headers */ = {isa = PBXBuildFile; fileRef = 1EE42FED248825CE00899491 /* MSIDAccessTokenWithAuthScheme.h */; };
 		1EE42FF0248825CE00899491 /* MSIDAccessTokenWithAuthScheme.m in Sources */ = {isa = PBXBuildFile; fileRef = 1EE42FEE248825CE00899491 /* MSIDAccessTokenWithAuthScheme.m */; };
 		1EE42FF1248825CE00899491 /* MSIDAccessTokenWithAuthScheme.m in Sources */ = {isa = PBXBuildFile; fileRef = 1EE42FEE248825CE00899491 /* MSIDAccessTokenWithAuthScheme.m */; };
+		D09A4C110000000000000003 /* MSIDAccessTokenDPoP.h in Headers */ = {isa = PBXBuildFile; fileRef = D09A4C110000000000000001 /* MSIDAccessTokenDPoP.h */; };
+		D09A4C110000000000000004 /* MSIDAccessTokenDPoP.m in Sources */ = {isa = PBXBuildFile; fileRef = D09A4C110000000000000002 /* MSIDAccessTokenDPoP.m */; };
+		D09A4C110000000000000005 /* MSIDAccessTokenDPoP.m in Sources */ = {isa = PBXBuildFile; fileRef = D09A4C110000000000000002 /* MSIDAccessTokenDPoP.m */; };
 		1EE541402458B30300A86414 /* MSIDDevicePopManager.h in Headers */ = {isa = PBXBuildFile; fileRef = 1EE5413E2458B30300A86414 /* MSIDDevicePopManager.h */; };
 		1EE541412458B30300A86414 /* MSIDDevicePopManager.m in Sources */ = {isa = PBXBuildFile; fileRef = 1EE5413F2458B30300A86414 /* MSIDDevicePopManager.m */; };
 		1EE541422458B30300A86414 /* MSIDDevicePopManager.m in Sources */ = {isa = PBXBuildFile; fileRef = 1EE5413F2458B30300A86414 /* MSIDDevicePopManager.m */; };
@@ -2381,6 +2384,8 @@
 		1EC0AB462499764700EAF327 /* MSIDCacheConfig.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MSIDCacheConfig.m; sourceTree = "<group>"; };
 		1EE42FED248825CE00899491 /* MSIDAccessTokenWithAuthScheme.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MSIDAccessTokenWithAuthScheme.h; sourceTree = "<group>"; };
 		1EE42FEE248825CE00899491 /* MSIDAccessTokenWithAuthScheme.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MSIDAccessTokenWithAuthScheme.m; sourceTree = "<group>"; };
+		D09A4C110000000000000001 /* MSIDAccessTokenDPoP.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MSIDAccessTokenDPoP.h; sourceTree = "<group>"; };
+		D09A4C110000000000000002 /* MSIDAccessTokenDPoP.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MSIDAccessTokenDPoP.m; sourceTree = "<group>"; };
 		1EE5413E2458B30300A86414 /* MSIDDevicePopManager.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MSIDDevicePopManager.h; sourceTree = "<group>"; };
 		1EE5413F2458B30300A86414 /* MSIDDevicePopManager.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MSIDDevicePopManager.m; sourceTree = "<group>"; };
 		1EE8FF5624F4BB3800CA1445 /* libIdentityCoreSwift.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libIdentityCoreSwift.a; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -5508,6 +5513,8 @@
 				B251CC352041058D005E0179 /* MSIDAccessToken.m */,
 				1EE42FED248825CE00899491 /* MSIDAccessTokenWithAuthScheme.h */,
 				1EE42FEE248825CE00899491 /* MSIDAccessTokenWithAuthScheme.m */,
+				D09A4C110000000000000001 /* MSIDAccessTokenDPoP.h */,
+				D09A4C110000000000000002 /* MSIDAccessTokenDPoP.m */,
 				B2DD4B1F20A7D2F90047A66E /* MSIDLegacyAccessToken.h */,
 				B2DD4B2020A7D2F90047A66E /* MSIDLegacyAccessToken.m */,
 				B251CC372041058D005E0179 /* MSIDLegacySingleResourceToken.h */,
@@ -6883,6 +6890,7 @@
 				886F516E29CCA83000F09471 /* MSIDCIAMAuthorityResolver.h in Headers */,
 				B286B9D22389DF19007833AD /* MSIDAadAuthorityCache.h in Headers */,
 				1EE42FEF248825CE00899491 /* MSIDAccessTokenWithAuthScheme.h in Headers */,
+				D09A4C110000000000000003 /* MSIDAccessTokenDPoP.h in Headers */,
 				238E19DA2086FE28004DF483 /* MSIDTokenRequest.h in Headers */,
 				B26A0B872071B752006BD95A /* MSIDAADV2Oauth2Factory.h in Headers */,
 				238EF03D208FE4730035ABE6 /* MSIDRefreshTokenGrantRequest.h in Headers */,
@@ -8334,6 +8342,7 @@
 				B4CC96612F982FEA007F281A /* MSIDSessionCachePersistence.m in Sources */,
 				B286B9832389DC15007833AD /* MSIDBrokerOperationInteractiveTokenRequest.m in Sources */,
 				1EE42FF1248825CE00899491 /* MSIDAccessTokenWithAuthScheme.m in Sources */,
+				D09A4C110000000000000005 /* MSIDAccessTokenDPoP.m in Sources */,
 				606830062098ACED00CCA6AB /* MSIDNegotiateHandler.m in Sources */,
 				D62600171FBD380500EE4487 /* NSDictionary+MSIDExtensions.m in Sources */,
 				04930F8B1FEC8EB900FC4DCD /* MSIDAadAuthorityCache.m in Sources */,
@@ -8942,6 +8951,7 @@
 				B23ECEF01FF2F6270015FC1D /* MSIDAADV2IdTokenClaims.m in Sources */,
 				60B3855E20A96E0600D546D0 /* MSIDWebviewUIController.m in Sources */,
 				1EE42FF0248825CE00899491 /* MSIDAccessTokenWithAuthScheme.m in Sources */,
+				D09A4C110000000000000004 /* MSIDAccessTokenDPoP.m in Sources */,
 				2A59B4392D78FE6B00304FB1 /* MSIDSSORemoteInteractiveTokenRequest.m in Sources */,
 				583BFCAF24D9052E0035B901 /* MSIDRedirectUriVerifier.m in Sources */,
 				23FB5C3022551866002BF1EB /* MSIDClaimsRequest+ClientCapabilities.m in Sources */,

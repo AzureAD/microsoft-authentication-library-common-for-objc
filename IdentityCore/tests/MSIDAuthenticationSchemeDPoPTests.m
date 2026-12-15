@@ -53,8 +53,18 @@
 #import "NSDictionary+MSIDLogging.h"
 #import "NSDictionary+MSIDExtensions.h"
 #import "NSString+MSIDExtensions.h"
+#import "MSIDDIContainer.h"
+#import "MSIDSilentController.h"
+#import "MSIDSSOExtensionSilentTokenRequestController.h"
+#import "MSIDTestTokenRequestProvider.h"
+#import "MSIDTestSilentTokenRequest.h"
+#import "MSIDWebviewFactory.h"
+#import "MSIDPkce.h"
+#import "MSIDCredentialCacheItem+MSIDBaseToken.h"
+#import "MSIDRefreshToken.h"
 #if TARGET_OS_OSX
 #import "MSIDMacCredentialStorageItem.h"
+#import "MSIDXpcSilentTokenRequestController.h"
 #endif
 
 @interface MSIDTokenResponseValidator (DPoPTests)
@@ -107,8 +117,17 @@ static BOOL s_dpopBrokerControllerRequested;
 static BOOL s_dpopXpcControllerRequested;
 static BOOL s_dpopFallbackWasNil;
 static BOOL s_dpopControllerAvailable;
+static MSIDDPoPTestController *s_dpopLocalController;
 
 @implementation MSIDDPoPTestControllerFactory
+
++ (id<MSIDRequestControlling>)localInteractiveController:(__unused MSIDInteractiveTokenRequestParameters *)parameters
+                                   tokenRequestProvider:(__unused id<MSIDTokenRequestProviding>)provider
+                                                  error:(__unused NSError * _Nullable __autoreleasing * _Nullable)error
+{
+    s_dpopLocalController = [MSIDDPoPTestController new];
+    return s_dpopLocalController;
+}
 
 + (id<MSIDRequestControlling>)ssoExtensionInteractiveController:(__unused MSIDInteractiveTokenRequestParameters *)parameters
                                          tokenRequestProvider:(__unused id<MSIDTokenRequestProviding>)provider
@@ -141,6 +160,63 @@ static BOOL s_dpopControllerAvailable;
     return s_dpopControllerAvailable ? [MSIDDPoPTestController new] : nil;
 }
 #endif
+
+@end
+
+@interface MSIDDPoPTestSSOSilentController : MSIDSSOExtensionSilentTokenRequestController
+@end
+
+@implementation MSIDDPoPTestSSOSilentController
++ (BOOL)canPerformRequest
+{
+    return s_dpopControllerAvailable;
+}
+@end
+
+#if TARGET_OS_OSX
+@interface MSIDDPoPTestXpcSilentController : MSIDXpcSilentTokenRequestController
+@end
+
+@implementation MSIDDPoPTestXpcSilentController
++ (BOOL)canPerformRequest
+{
+    return s_dpopControllerAvailable;
+}
+@end
+#endif
+
+@interface MSIDDPoPFallbackTestProvider : MSIDTestTokenRequestProvider
+@property (nonatomic) NSUInteger localRequestCount;
+@property (nonatomic) NSUInteger ssoRequestCount;
+@property (nonatomic) NSUInteger xpcRequestCount;
+@end
+
+@implementation MSIDDPoPFallbackTestProvider
+
+- (MSIDSilentTokenRequest *)silentTokenRequestWithParameters:(MSIDRequestParameters *)parameters
+                                               forceRefresh:(BOOL)forceRefresh
+{
+    self.localRequestCount++;
+    return [super silentTokenRequestWithParameters:parameters forceRefresh:forceRefresh];
+}
+
+- (MSIDSilentTokenRequest *)silentSSOExtensionTokenRequestWithParameters:(MSIDRequestParameters *)parameters
+                                                           forceRefresh:(__unused BOOL)forceRefresh
+{
+    self.ssoRequestCount++;
+    NSError *error = MSIDCreateError(MSIDErrorDomain, MSIDErrorSSOExtensionUnexpectedError,
+                                    @"Synthetic unavailable SSO transport.", nil, nil, nil, parameters.correlationId, nil, NO);
+    return [[MSIDTestSilentTokenRequest alloc] initWithTestResponse:nil testError:error];
+}
+
+- (MSIDSilentTokenRequest *)silentXpcTokenRequestWithParameters:(MSIDRequestParameters *)parameters
+                                                  forceRefresh:(__unused BOOL)forceRefresh
+{
+    self.xpcRequestCount++;
+    NSError *error = MSIDCreateError(MSIDErrorDomain, MSIDErrorBrokerXpcUnexpectedError,
+                                    @"Synthetic unavailable XPC transport.", nil, nil, nil, parameters.correlationId, nil, NO);
+    return [[MSIDTestSilentTokenRequest alloc] initWithTestResponse:nil testError:error];
+}
 
 @end
 
@@ -190,6 +266,8 @@ static BOOL s_dpopControllerAvailable;
 @property (nonatomic) MSIDDefaultTokenCacheAccessor *cache;
 @property (nonatomic) MSIDConfiguration *configuration;
 @property (nonatomic) MSIDAccountIdentifier *account;
+@property (nonatomic) id<MSIDFlightManagerInterface> previousFlightProvider;
+@property (nonatomic) MSIDFlightManagerMockProvider *flightProvider;
 
 @end
 
@@ -203,6 +281,18 @@ static BOOL s_dpopControllerAvailable;
     s_dpopXpcControllerRequested = NO;
     s_dpopFallbackWasNil = NO;
     s_dpopControllerAvailable = NO;
+    s_dpopLocalController = nil;
+    self.previousFlightProvider = MSIDFlightManager.sharedInstance.flightProvider;
+    self.flightProvider = [MSIDFlightManagerMockProvider new];
+    MSIDFlightManager.sharedInstance.flightProvider = self.flightProvider;
+    [MSIDDIContainer.sharedInstance registerClass:MSIDSSOExtensionSilentTokenRequestController.class
+                                         lifetime:MSIDDIContainerLifetimeSingleton
+                                          factory:^id { return MSIDDPoPTestSSOSilentController.class; }];
+#if TARGET_OS_OSX
+    [MSIDDIContainer.sharedInstance registerClass:MSIDXpcSilentTokenRequestController.class
+                                         lifetime:MSIDDIContainerLifetimeSingleton
+                                          factory:^id { return MSIDDPoPTestXpcSilentController.class; }];
+#endif
     self.dataSource = [MSIDTestCacheDataSource new];
     self.cache = [[MSIDDefaultTokenCacheAccessor alloc] initWithDataSource:self.dataSource otherCacheAccessors:nil];
     MSIDAADAuthority *authority = [[MSIDAADAuthority alloc] initWithURL:[NSURL URLWithString:@"https://login.microsoftonline.com/test-tenant"]
@@ -214,6 +304,28 @@ static BOOL s_dpopControllerAvailable;
                                                              clientId:@"test-client"
                                                                target:@"scope.one"];
     self.account = [[MSIDAccountIdentifier alloc] initWithDisplayableId:nil homeAccountId:@"test-account.test-tenant"];
+}
+
+- (void)tearDown
+{
+    [MSIDDIContainer.sharedInstance reset];
+    MSIDFlightManager.sharedInstance.flightProvider = self.previousFlightProvider;
+    s_dpopLocalController = nil;
+    [super tearDown];
+}
+
+- (MSIDDPoPTestInteractiveParameters *)routingParameters
+{
+    MSIDDPoPTestInteractiveParameters *parameters = [MSIDDPoPTestInteractiveParameters new];
+    parameters.authority = self.configuration.authority;
+    parameters.clientId = self.configuration.clientId;
+    parameters.redirectUri = self.configuration.redirectUri;
+    parameters.target = self.configuration.target;
+    parameters.oidcScope = @"openid profile offline_access";
+    parameters.correlationId = [NSUUID UUID];
+    parameters.telemetryRequestId = NSUUID.UUID.UUIDString;
+    parameters.authScheme = [self schemeForKey:@"Key-X"];
+    return parameters;
 }
 
 - (NSDictionary *)parametersForKey:(NSString *)key
@@ -551,18 +663,70 @@ static BOOL s_dpopControllerAvailable;
     XCTAssertNotNil([self.cache getAccessTokenForAccount:self.account configuration:self.configuration context:nil error:nil]);
 }
 
+- (void)testCacheRestoration_whenDPoPCategoryHasWrongTypeOrKey_shouldReject
+{
+    MSIDAccessToken *token = [self tokenForScheme:[self schemeForKey:@"Key-X"]];
+    MSIDCredentialCacheItem *item = token.tokenCacheItem;
+    XCTAssertNotNil([item tokenWithType:MSIDAccessTokenDPoPType]);
+    XCTAssertNil([item tokenWithType:MSIDAccessTokenWithAuthSchemeType]);
+
+    for (NSString *type in @[MSID_OAUTH2_POP, @"Bearer"])
+    {
+        item.tokenType = type;
+        XCTAssertNil([item tokenWithType:MSIDAccessTokenDPoPType]);
+    }
+
+    item.tokenType = MSID_OAUTH2_DPOP;
+    item.kid = @" \t";
+    XCTAssertNil([item tokenWithType:MSIDAccessTokenDPoPType]);
+}
+
+- (void)testCache_whenDPoPCallerKeyChanges_shouldReuseRefreshTokenWithoutRebindingIt
+{
+    MSIDRefreshToken *refreshToken = [MSIDRefreshToken new];
+    refreshToken.environment = self.configuration.authority.environment;
+    refreshToken.clientId = self.configuration.clientId;
+    refreshToken.accountIdentifier = self.account;
+    refreshToken.refreshToken = @"synthetic-refresh-token";
+    NSError *error = nil;
+    XCTAssertTrue([self.cache saveToken:refreshToken context:nil error:&error]);
+    XCTAssertNil(error);
+
+    for (NSString *key in @[@"Key-X", @"Key-Y"])
+    {
+        self.configuration.authScheme = [self schemeForKey:key];
+        MSIDRefreshToken *restored = [self.cache getRefreshTokenWithAccount:self.account
+                                                                  familyId:nil
+                                                             configuration:self.configuration
+                                                                   context:nil
+                                                                     error:&error];
+
+        XCTAssertNotNil(restored);
+        XCTAssertNil(error);
+        XCTAssertEqualObjects(restored.refreshToken, refreshToken.refreshToken);
+        XCTAssertEqualObjects(restored.tokenCacheItem.generateCacheKey, refreshToken.tokenCacheItem.generateCacheKey);
+        XCTAssertNil(restored.tokenCacheItem.kid);
+    }
+}
+
 - (void)testInteractiveController_whenNoSupportedBrokerAvailable_shouldNotFallBackToDirectAcquisition
 {
-    MSIDDPoPTestInteractiveParameters *parameters = [MSIDDPoPTestInteractiveParameters new];
-    parameters.authScheme = [self schemeForKey:@"Key-X"];
-    parameters.xpcMode = MSIDXpcModeDisabled;
-    NSError *error = nil;
-    id controller = [MSIDDPoPTestControllerFactory platformInteractiveController:parameters
-                                                            tokenRequestProvider:[MSIDDefaultTokenRequestProvider new]
-                                                                           error:&error];
-    XCTAssertNil(controller);
-    XCTAssertEqual(error.code, MSIDErrorUnsupportedFunctionality);
-    XCTAssertTrue(s_dpopFallbackWasNil);
+    for (NSDictionary *flights in @[@{}, @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @NO}])
+    {
+        self.flightProvider.boolForKeyContainer = flights;
+        MSIDDPoPTestInteractiveParameters *parameters = [self routingParameters];
+        parameters.xpcMode = MSIDXpcModeDisabled;
+        NSError *error = nil;
+
+        id<MSIDRequestControlling> controller = [MSIDDPoPTestControllerFactory platformInteractiveController:parameters
+                                                                                      tokenRequestProvider:[MSIDDefaultTokenRequestProvider new]
+                                                                                                     error:&error];
+
+        XCTAssertNil(controller);
+        XCTAssertEqual(error.code, MSIDErrorUnsupportedFunctionality);
+        XCTAssertTrue(s_dpopFallbackWasNil);
+        XCTAssertNil(s_dpopLocalController);
+    }
 #if TARGET_OS_IOS
     XCTAssertTrue(s_dpopBrokerControllerRequested);
     XCTAssertFalse(s_dpopSSOControllerRequested);
@@ -570,6 +734,204 @@ static BOOL s_dpopControllerAvailable;
     XCTAssertTrue(s_dpopSSOControllerRequested);
     XCTAssertFalse(s_dpopBrokerControllerRequested);
 #endif
+}
+
+- (void)testInteractiveController_whenParityIsEnabled_shouldUseLocalAcquisitionWithoutBroker
+{
+    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES};
+    MSIDDPoPTestInteractiveParameters *parameters = [self routingParameters];
+    parameters.brokerDisabled = YES;
+    MSIDTestTokenRequestProvider *provider = [[MSIDTestTokenRequestProvider alloc] initWithTestResponse:nil
+                                                                                          testError:nil
+                                                                              testWebMSAuthResponse:nil];
+    NSError *error = nil;
+
+    id<MSIDRequestControlling> controller = [MSIDDPoPTestControllerFactory platformInteractiveController:parameters
+                                                                                  tokenRequestProvider:provider
+                                                                                                 error:&error];
+
+    XCTAssertNotNil(s_dpopLocalController);
+    XCTAssertEqual(controller, s_dpopLocalController);
+    XCTAssertNil(error);
+    XCTAssertFalse(s_dpopSSOControllerRequested);
+    XCTAssertFalse(s_dpopBrokerControllerRequested);
+}
+
+- (void)testInteractiveController_whenParityIsEnabledAndBrokerIsUnavailable_shouldReturnLocalController
+{
+    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES};
+    MSIDDPoPTestInteractiveParameters *parameters = [self routingParameters];
+    NSError *error = nil;
+
+    id<MSIDRequestControlling> controller = [MSIDDPoPTestControllerFactory platformInteractiveController:parameters
+                                                                                  tokenRequestProvider:[MSIDDefaultTokenRequestProvider new]
+                                                                                                 error:&error];
+
+    XCTAssertNotNil(s_dpopLocalController);
+    XCTAssertEqual(controller, s_dpopLocalController);
+    XCTAssertNil(error);
+    XCTAssertFalse(s_dpopFallbackWasNil);
+}
+
+- (void)testInteractiveController_whenParityIsEnabled_shouldPreserveConfiguredBrokerFallback
+{
+    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES};
+    s_dpopControllerAvailable = YES;
+    MSIDDPoPTestInteractiveParameters *parameters = [self routingParameters];
+#if TARGET_OS_OSX
+    parameters.xpcMode = MSIDXpcModeSSOExtBackup;
+#endif
+    NSError *error = nil;
+
+    id<MSIDRequestControlling> controller = [MSIDDPoPTestControllerFactory platformInteractiveController:parameters
+                                                                                  tokenRequestProvider:[MSIDDefaultTokenRequestProvider new]
+                                                                                                 error:&error];
+
+    XCTAssertNotNil(controller);
+    XCTAssertNotEqual(controller, s_dpopLocalController);
+    XCTAssertNotNil(s_dpopLocalController);
+    XCTAssertFalse(s_dpopFallbackWasNil);
+    XCTAssertNil(error);
+#if TARGET_OS_OSX
+    XCTAssertTrue(s_dpopSSOControllerRequested);
+    XCTAssertTrue(s_dpopXpcControllerRequested);
+#else
+    XCTAssertTrue(s_dpopBrokerControllerRequested);
+#endif
+}
+
+- (void)testInteractiveAuto_whenParityIsEnabled_shouldUseLocalRefreshBeforeInteractiveFallback
+{
+    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES};
+    MSIDDPoPTestInteractiveParameters *parameters = [self routingParameters];
+    parameters.brokerDisabled = YES;
+    parameters.uiBehaviorType = MSIDUIBehaviorAutoType;
+    MSIDTokenResult *expected = [MSIDTokenResult new];
+    expected.accessToken = [self tokenForScheme:parameters.authScheme];
+    MSIDTestTokenRequestProvider *provider = [[MSIDTestTokenRequestProvider alloc] initWithTestResponse:expected
+                                                                                          testError:nil
+                                                                              testWebMSAuthResponse:nil];
+    NSError *error = nil;
+    id<MSIDRequestControlling> controller = [MSIDDPoPTestControllerFactory interactiveControllerForParameters:parameters
+                                                                                       tokenRequestProvider:provider
+                                                                                                      error:&error];
+    XCTAssertNotNil(controller);
+    XCTAssertNil(error);
+    XCTestExpectation *completion = [self expectationWithDescription:@"Local DPoP refresh completes"];
+    completion.expectedFulfillmentCount = 1;
+    completion.assertForOverFulfill = YES;
+    __block NSUInteger completionCount = 0;
+
+    [controller acquireToken:^(MSIDTokenResult *result, NSError *acquireError)
+    {
+        completionCount++;
+        XCTAssertEqual(result, expected);
+        XCTAssertNil(acquireError);
+        [completion fulfill];
+    }];
+
+    [self waitForExpectations:@[completion] timeout:1];
+    XCTAssertEqual(completionCount, 1U);
+    XCTAssertFalse(provider.silentRequest.skipLocalRt);
+}
+
+- (void)testSilentController_whenParityIsEnabled_shouldHonorFallbackPolicy
+{
+    for (NSNumber *allowLocalFallback in @[@NO, @YES])
+    {
+#if TARGET_OS_OSX
+        [self assertSilentFallbackWithXpcMode:MSIDXpcModeSSOExtCompanion allowLocalFallback:allowLocalFallback.boolValue];
+#else
+        [self assertSilentFallbackWithXpcMode:MSIDXpcModeDisabled allowLocalFallback:allowLocalFallback.boolValue];
+#endif
+    }
+}
+
+#if TARGET_OS_OSX
+- (void)testSilentController_whenParityIsEnabledAndXpcIsPrimary_shouldHonorLocalFallbackPolicy
+{
+    [self assertSilentFallbackWithXpcMode:MSIDXpcModePrimary allowLocalFallback:NO];
+    [self assertSilentFallbackWithXpcMode:MSIDXpcModePrimary allowLocalFallback:YES];
+}
+#endif
+
+- (void)assertSilentFallbackWithXpcMode:(MSIDXpcMode)xpcMode allowLocalFallback:(BOOL)allowLocalFallback
+{
+    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES};
+    s_dpopControllerAvailable = YES;
+    MSIDDPoPTestInteractiveParameters *parameters = [self routingParameters];
+    parameters.xpcMode = xpcMode;
+    parameters.allowUsingLocalCachedRtWhenSsoExtFailed = allowLocalFallback;
+    MSIDTokenResult *expected = [MSIDTokenResult new];
+    expected.accessToken = [self tokenForScheme:parameters.authScheme];
+    MSIDDPoPFallbackTestProvider *provider = [[MSIDDPoPFallbackTestProvider alloc] initWithTestResponse:expected
+                                                                                         testError:nil
+                                                                             testWebMSAuthResponse:nil];
+    NSError *error = nil;
+    id<MSIDRequestControlling> controller = [MSIDRequestControllerFactory silentControllerForParameters:parameters
+                                                                                         forceRefresh:NO
+                                                                                          skipLocalRt:MSIDSilentControllerUndefinedLocalRtUsage
+                                                                                 tokenRequestProvider:provider
+                                                                                                error:&error];
+    XCTAssertNotNil(controller);
+    XCTAssertNil(error);
+    XCTestExpectation *completion = [self expectationWithDescription:@"Configured fallback completes"];
+    completion.expectedFulfillmentCount = 1;
+    completion.assertForOverFulfill = YES;
+    __block NSUInteger completionCount = 0;
+
+    [controller acquireToken:^(MSIDTokenResult *result, NSError *acquireError)
+    {
+        completionCount++;
+        if (allowLocalFallback)
+        {
+            XCTAssertEqual(result, expected);
+            XCTAssertNil(acquireError);
+        }
+        else
+        {
+            XCTAssertNil(result);
+            XCTAssertEqual(acquireError.code, MSIDErrorInteractionRequired);
+        }
+        [completion fulfill];
+    }];
+
+    [self waitForExpectations:@[completion] timeout:1];
+    XCTAssertEqual(completionCount, 1U);
+    XCTAssertEqual(provider.localRequestCount, allowLocalFallback ? 2U : 1U);
+    XCTAssertEqual(provider.ssoRequestCount, xpcMode == MSIDXpcModePrimary ? 0U : 1U);
+#if TARGET_OS_OSX
+    XCTAssertEqual(provider.xpcRequestCount, 1U);
+#endif
+}
+
+- (void)testAuthorizationParameters_whenParityIsEnabled_shouldBindCodeToTheCallerConfirmation
+{
+    MSIDDPoPTestInteractiveParameters *parameters = [self routingParameters];
+    NSString *confirmation = parameters.authScheme.schemeParameters[MSID_OAUTH2_REQUEST_CONFIRMATION];
+    MSIDWebviewFactory *factory = [MSIDWebviewFactory new];
+    MSIDPkce *pkce = [MSIDPkce new];
+
+    for (NSDictionary *flights in @[@{},
+                                    @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @NO},
+                                    @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES}])
+    {
+        self.flightProvider.boolForKeyContainer = flights;
+        BOOL enabled = [flights[MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY] boolValue];
+
+        NSDictionary *authorize = [factory authorizationParametersFromRequestParameters:parameters pkce:pkce requestState:@"state"];
+
+        XCTAssertEqualObjects(authorize[MSID_OAUTH2_REQUEST_CONFIRMATION], enabled ? confirmation : nil);
+        XCTAssertEqualObjects(authorize[MSID_OAUTH2_CODE_CHALLENGE], pkce.codeChallenge);
+        XCTAssertEqualObjects(parameters.authScheme.tokenEndpointParameters[MSID_OAUTH2_REQUEST_CONFIRMATION], confirmation);
+    }
+
+    MSIDAuthenticationSchemePop *pop = [[MSIDAuthenticationSchemePop alloc] initWithSchemeParameters:@{
+        MSID_OAUTH2_TOKEN_TYPE: MSID_OAUTH2_POP,
+        MSID_OAUTH2_REQUEST_CONFIRMATION: confirmation
+    }];
+    XCTAssertFalse(pop.requiresBroker);
+    XCTAssertEqual(pop.authorizationEndpointParameters.count, 0U);
 }
 
 - (void)testInteractiveController_whenBrokerAvailable_shouldUseSupportedPlatformRouteWithoutDirectFallback
