@@ -102,6 +102,11 @@
     return @{MSID_OAUTH2_REQUEST_CONFIRMATION: self.schemeParameters[MSID_OAUTH2_REQUEST_CONFIRMATION]};
 }
 
+- (NSDictionary *)protectedTokenEndpointParameters
+{
+    return self.tokenEndpointParameters;
+}
+
 - (BOOL)matchAccessTokenKeyThumbprint:(MSIDAccessToken *)accessToken
 {
     BOOL matchesType = [accessToken.tokenType.lowercaseString isEqualToString:MSID_OAUTH2_DPOP.lowercaseString];

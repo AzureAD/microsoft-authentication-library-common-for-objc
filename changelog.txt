@@ -1,4 +1,5 @@
 ## [TBD]
+* Reject conflicting DPoP token parameters before acquisition and preserve the selected token type and caller confirmation after grant-parameter merging.
 * Behind the default-off enable_dpop_acquisition_parity flight, allow caller-key DPoP browser/code acquisition, caller-selected local refresh-token usage, and configured local or cross-transport fallback without generating proofs or changing token/key validation.
 * Preserve the first macOS credential-cache cleanup error while continuing best-effort cleanup of the remaining stores.
 * Allow caller-key DPoP over macOS XPC only after the dispatcher confirms support, retaining broker-only routing while the acquisition-parity flight is disabled.

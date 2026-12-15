@@ -62,6 +62,10 @@
 #import "MSIDPkce.h"
 #import "MSIDCredentialCacheItem+MSIDBaseToken.h"
 #import "MSIDRefreshToken.h"
+#import "MSIDAuthorizationCodeGrantRequest.h"
+#import "MSIDRefreshTokenGrantRequest.h"
+#import "MSIDRequestSerialization.h"
+#import "MSIDURLSessionManager.h"
 #if TARGET_OS_OSX
 #import "MSIDMacCredentialStorageItem.h"
 #import "MSIDXpcSilentTokenRequestController.h"
@@ -106,6 +110,17 @@
     completionBlock(nil, MSIDCreateError(MSIDErrorDomain, MSIDErrorUnsupportedFunctionality,
                                           @"Routing fixture does not execute acquisition.",
                                           nil, nil, nil, nil, nil, NO));
+}
+@end
+
+@interface MSIDDPoPTestURLSessionManager : MSIDURLSessionManager
+@end
+
+@implementation MSIDDPoPTestURLSessionManager
+- (NSURLSession *)session
+{
+    XCTFail(@"Grant serialization must not send a network request.");
+    return nil;
 }
 @end
 
@@ -285,6 +300,19 @@ static MSIDDPoPTestController *s_dpopLocalController;
     self.previousFlightProvider = MSIDFlightManager.sharedInstance.flightProvider;
     self.flightProvider = [MSIDFlightManagerMockProvider new];
     MSIDFlightManager.sharedInstance.flightProvider = self.flightProvider;
+    [MSIDDIContainer.sharedInstance registerClass:MSIDURLSessionManager.class
+                                         lifetime:MSIDDIContainerLifetimeSingleton
+                                          factory:^MSIDURLSessionManager *
+    {
+        NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+        configuration.URLCache = nil;
+        configuration.HTTPCookieStorage = nil;
+        configuration.URLCredentialStorage = nil;
+        return [[MSIDDPoPTestURLSessionManager alloc] initWithConfiguration:configuration delegate:nil delegateQueue:nil];
+    }];
+    [MSIDDIContainer.sharedInstance registerClass:NSURLCache.class
+                                         lifetime:MSIDDIContainerLifetimeSingleton
+                                          factory:^NSURLCache * { return [[NSURLCache alloc] initWithMemoryCapacity:0 diskCapacity:0 diskPath:nil]; }];
     [MSIDDIContainer.sharedInstance registerClass:MSIDSSOExtensionSilentTokenRequestController.class
                                          lifetime:MSIDDIContainerLifetimeSingleton
                                           factory:^id { return MSIDDPoPTestSSOSilentController.class; }];
@@ -932,6 +960,107 @@ static MSIDDPoPTestController *s_dpopLocalController;
     }];
     XCTAssertFalse(pop.requiresBroker);
     XCTAssertEqual(pop.authorizationEndpointParameters.count, 0U);
+}
+
+- (void)testValidateParameters_whenDPoPExtraTokenParametersConflict_shouldReject
+{
+    NSArray<NSDictionary *> *conflicts = @[
+        @{MSID_OAUTH2_TOKEN_TYPE: MSIDAuthSchemeParamFromType(MSIDAuthSchemeBearer)},
+        @{MSID_OAUTH2_REQUEST_CONFIRMATION: [self parametersForKey:@"Key-Y"][MSID_OAUTH2_REQUEST_CONFIRMATION]},
+        @{MSID_OAUTH2_REQUEST_CONFIRMATION: @1}
+    ];
+    for (NSDictionary *extraParameters in conflicts)
+    {
+        MSIDDPoPTestInteractiveParameters *parameters = [self routingParameters];
+        parameters.extraTokenRequestParameters = extraParameters;
+        NSError *error = nil;
+
+        BOOL valid = [parameters validateParametersWithError:&error];
+
+        XCTAssertFalse(valid);
+        XCTAssertEqual(error.code, MSIDErrorInvalidDeveloperParameter);
+
+        parameters.brokerDisabled = YES;
+        MSIDTestTokenRequestProvider *provider = [[MSIDTestTokenRequestProvider alloc] initWithTestResponse:nil
+                                                                                              testError:nil
+                                                                                  testWebMSAuthResponse:nil];
+        error = nil;
+        id<MSIDRequestControlling> controller = [MSIDRequestControllerFactory silentControllerForParameters:parameters
+                                                                                              forceRefresh:YES
+                                                                                               skipLocalRt:MSIDSilentControllerForceUsingLocalRt
+                                                                                      tokenRequestProvider:provider
+                                                                                                     error:&error];
+        XCTAssertNil(controller);
+        XCTAssertEqual(error.code, MSIDErrorInvalidDeveloperParameter);
+        XCTAssertNil(provider.silentRequest);
+    }
+
+    MSIDDPoPTestInteractiveParameters *parameters = [self routingParameters];
+    parameters.extraTokenRequestParameters = @{
+        MSID_OAUTH2_TOKEN_TYPE: @"dpop",
+        MSID_OAUTH2_REQUEST_CONFIRMATION: parameters.authScheme.schemeParameters[MSID_OAUTH2_REQUEST_CONFIRMATION]
+    };
+    NSError *error = nil;
+    XCTAssertTrue([parameters validateParametersWithError:&error]);
+    XCTAssertNil(error);
+}
+
+- (void)testTokenGrantSerialization_whenExtrasReplaceSchemeFields_shouldProtectDPoPWithoutChangingPoP
+{
+    MSIDAuthenticationScheme *dpop = [self schemeForKey:@"Key-X"];
+    MSIDAuthenticationSchemePop *pop = [[MSIDAuthenticationSchemePop alloc] initWithSchemeParameters:@{
+        MSID_OAUTH2_TOKEN_TYPE: MSID_OAUTH2_POP,
+        MSID_OAUTH2_REQUEST_CONFIRMATION: dpop.schemeParameters[MSID_OAUTH2_REQUEST_CONFIRMATION]
+    }];
+    NSDictionary *extraParameters = @{
+        MSID_OAUTH2_TOKEN_TYPE: MSIDAuthSchemeParamFromType(MSIDAuthSchemeBearer),
+        MSID_OAUTH2_REQUEST_CONFIRMATION: [self parametersForKey:@"Key-Y"][MSID_OAUTH2_REQUEST_CONFIRMATION],
+        MSID_OAUTH2_CLIENT_INFO: @"1"
+    };
+    NSURL *endpoint = [NSURL URLWithString:@"https://example.invalid/token"];
+    for (MSIDAuthenticationScheme *scheme in @[dpop, pop])
+    {
+        MSIDAuthorizationCodeGrantRequest *codeRequest = [[MSIDAuthorizationCodeGrantRequest alloc] initWithEndpoint:endpoint
+                                                                                                          authScheme:scheme
+                                                                                                            clientId:self.configuration.clientId
+                                                                                                               scope:self.configuration.target
+                                                                                                         redirectUri:self.configuration.redirectUri
+                                                                                                                code:@"synthetic-code"
+                                                                                                              claims:nil
+                                                                                                        codeVerifier:@"synthetic-verifier"
+                                                                                                     extraParameters:extraParameters
+                                                                                                          ssoContext:nil
+                                                                                                             context:nil];
+        MSIDRefreshTokenGrantRequest *refreshRequest = [[MSIDRefreshTokenGrantRequest alloc] initWithEndpoint:endpoint
+                                                                                                  authScheme:scheme
+                                                                                                    clientId:self.configuration.clientId
+                                                                                                       scope:self.configuration.target
+                                                                                                refreshToken:@"synthetic-refresh-token"
+                                                                                                 redirectUri:self.configuration.redirectUri
+                                                                                             extraParameters:extraParameters
+                                                                                                  ssoContext:nil
+                                                                                                     context:nil];
+        BOOL protectsBinding = scheme.authScheme == MSIDAuthSchemeDPoP;
+        NSString *expectedType = protectsBinding ? scheme.tokenType : extraParameters[MSID_OAUTH2_TOKEN_TYPE];
+        NSString *expectedConfirmation = protectsBinding ? scheme.schemeParameters[MSID_OAUTH2_REQUEST_CONFIRMATION] : extraParameters[MSID_OAUTH2_REQUEST_CONFIRMATION];
+
+        for (MSIDTokenRequest *request in @[codeRequest, refreshRequest])
+        {
+            NSURLRequest *serialized = [request.requestSerializer serializeWithRequest:request.urlRequest
+                                                                             parameters:request.parameters
+                                                                                headers:request.headers];
+            NSString *body = [[NSString alloc] initWithData:serialized.HTTPBody encoding:NSUTF8StringEncoding];
+            NSDictionary *parameters = [NSDictionary msidDictionaryFromWWWFormURLEncodedString:body];
+
+            XCTAssertEqualObjects(serialized.HTTPMethod, @"POST");
+            XCTAssertEqualObjects(parameters[MSID_OAUTH2_TOKEN_TYPE], expectedType);
+            XCTAssertEqualObjects(parameters[MSID_OAUTH2_REQUEST_CONFIRMATION], expectedConfirmation);
+            XCTAssertEqualObjects(parameters[MSID_OAUTH2_CLIENT_INFO], @"1");
+            XCTAssertNil([serialized valueForHTTPHeaderField:MSID_OAUTH2_DPOP]);
+        }
+        XCTAssertEqualObjects(codeRequest.parameters[MSID_OAUTH2_CODE_VERIFIER], @"synthetic-verifier");
+        XCTAssertEqualObjects(refreshRequest.parameters[MSID_OAUTH2_REFRESH_TOKEN], @"synthetic-refresh-token");
+    }
 }
 
 - (void)testInteractiveController_whenBrokerAvailable_shouldUseSupportedPlatformRouteWithoutDirectFallback
