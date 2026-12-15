@@ -775,6 +775,36 @@ static NSString * const MSIDDPoPURLTestBrokerKey = @"BU-bLN3zTfHmyhJ325A8dJJ1tzr
     [self assertRequestFinishedWithCompletionCount:1];
 }
 
+- (void)testCompleteAcquireToken_whenSavedDPoPStateIsMalformed_shouldRejectAndCompleteEachRequestOnce
+{
+    for (NSDictionary *overrides in @[@{MSID_OAUTH2_TOKEN_TYPE: @1},
+                                      @{MSID_OAUTH2_REQUEST_CONFIRMATION: @"W10"}])
+    {
+        [self startURLRequest];
+        NSURL *response = [self responseWithOverrides:@{}];
+        NSMutableDictionary *resumeState = [[NSUserDefaults.standardUserDefaults objectForKey:MSID_BROKER_RESUME_DICTIONARY_KEY] mutableCopy];
+        [resumeState addEntriesFromDictionary:overrides];
+        [NSUserDefaults.standardUserDefaults setObject:resumeState forKey:MSID_BROKER_RESUME_DICTIONARY_KEY];
+        [MSIDBrokerInteractiveController setCurrentBrokerRequest:nil];
+        NSUInteger expectedCompletions = self.completionCount + 1;
+
+        BOOL accepted = [MSIDBrokerInteractiveController completeAcquireToken:response
+                                                            sourceApplication:MSID_BROKER_APP_BUNDLE_ID
+                                                        brokerResponseHandler:[self responseHandler]];
+        BOOL duplicateAccepted = [MSIDBrokerInteractiveController completeAcquireToken:response
+                                                                     sourceApplication:MSID_BROKER_APP_BUNDLE_ID
+                                                                 brokerResponseHandler:[self responseHandler]];
+
+        XCTAssertTrue(accepted);
+        XCTAssertFalse(duplicateAccepted);
+        XCTAssertNil(self.result);
+        XCTAssertEqualObjects(self.error.domain, MSIDErrorDomain);
+        XCTAssertEqual(self.error.code, MSIDErrorInvalidInternalParameter);
+        [self assertTokenCacheEmpty];
+        [self assertRequestFinishedWithCompletionCount:expectedCompletions];
+    }
+}
+
 - (void)testCompleteAcquireToken_whenDPoPNonceMismatchesAndSourceIsUnavailable_shouldRejectResumeState
 {
     [self startURLRequest];

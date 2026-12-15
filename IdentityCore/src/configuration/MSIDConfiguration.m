@@ -29,6 +29,7 @@
 #import "MSIDJsonSerializableFactory.h"
 #import "MSIDProviderType.h"
 #import "MSIDAuthenticationScheme.h"
+#import "MSIDAuthScheme.h"
 
 NSString *const MSID_REDIRECT_URI_JSON_KEY = @"redirect_uri";
 NSString *const MSID_CLIENT_ID_JSON_KEY = @"client_id";
@@ -181,7 +182,7 @@ NSString *const MSID_NESTED_AUTH_BROKER_REDIRECT_URI_JSON_KEY = @"brk_redirect_u
                             nestedAuthBrokerRedirectUri:nestedAuthBrokerRedirectUri];
     
     NSString *requestedType = [json msidStringObjectForKey:MSID_TOKEN_TYPE_JSON_KEY];
-    BOOL isDPoP = [requestedType.lowercaseString isEqualToString:MSID_OAUTH2_DPOP.lowercaseString];
+    BOOL isDPoP = MSIDAuthSchemeTypeFromString(requestedType) == MSIDAuthSchemeDPoP;
     MSIDAuthenticationScheme *authScheme = nil;
     if (isDPoP)
     {

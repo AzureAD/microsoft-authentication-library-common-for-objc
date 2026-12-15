@@ -28,6 +28,10 @@
 #import "MSIDOAuth2Constants.h"
 #import "NSString+MSIDExtensions.h"
 #import "MSIDAccessTokenDPoP.h"
+#if !EXCLUDE_FROM_MSALCPP
+#import "MSIDTelemetryAPIEvent.h"
+#import "MSIDTelemetryEventStrings.h"
+#endif
 
 @implementation MSIDAuthenticationSchemeDPoP
 
@@ -90,6 +94,13 @@
 {
     return YES;
 }
+
+#if !EXCLUDE_FROM_MSALCPP
+- (void)configureTelemetryEvent:(MSIDTelemetryAPIEvent *)event
+{
+    [event setProperty:MSID_TELEMETRY_KEY_POP_KEY_SOURCE value:MSID_TELEMETRY_VALUE_EXTERNAL];
+}
+#endif
 
 - (BOOL)matchAccessTokenKeyThumbprint:(MSIDAccessToken *)accessToken
 {

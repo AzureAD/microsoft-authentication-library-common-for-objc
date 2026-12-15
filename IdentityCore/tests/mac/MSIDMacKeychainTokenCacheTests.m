@@ -55,6 +55,82 @@
 
 @end
 
+// Replace the inherited ACL and persistence boundaries before initialization.
+// The production saveToken: implementation remains under test.
+@interface MSIDDPoPStorageFreeMacTokenCache : MSIDMacKeychainTokenCache
+@property (nonatomic) NSUInteger persistenceAccessCount;
+@end
+
+@implementation MSIDDPoPStorageFreeMacTokenCache
+
+- (NSArray *)trustedAppListWithCurrentApp:(__unused NSError *__autoreleasing *)error
+{
+    return @[@"synthetic-trusted-application"];
+}
+
+- (id)accessCreateWithChangeACL:(__unused NSArray *)trustedApplications
+                    accessLabel:(__unused NSString *)accessLabel
+                          error:(__unused NSError *__autoreleasing *)error
+{
+    return [NSObject new];
+}
+
+- (MSIDMacCredentialStorageItem *)syncStorageItem:(__unused BOOL)isShared
+                                       serializer:(__unused id<MSIDCacheItemSerializing>)serializer
+                                          context:(__unused id<MSIDRequestContext>)context
+                                            error:(__unused NSError *__autoreleasing *)error
+{
+    self.persistenceAccessCount++;
+    return [MSIDMacCredentialStorageItem new];
+}
+
+- (BOOL)saveStorageItem:(__unused MSIDMacCredentialStorageItem *)storageItem
+               isShared:(__unused BOOL)isShared
+             serializer:(__unused id<MSIDCacheItemSerializing>)serializer
+                context:(__unused id<MSIDRequestContext>)context
+                  error:(__unused NSError *__autoreleasing *)error
+{
+    self.persistenceAccessCount++;
+    return NO;
+}
+
+@end
+
+@interface MSIDMacKeychainTokenCacheDPoPTests : XCTestCase
+@end
+
+@implementation MSIDMacKeychainTokenCacheDPoPTests
+
+- (void)testMacKeychainCache_whenDPoPNamespaceIsUnavailable_shouldRejectPersistence
+{
+    NSError *error = nil;
+    MSIDDPoPStorageFreeMacTokenCache *cache = [[MSIDDPoPStorageFreeMacTokenCache alloc]
+        initWithTrustedApplications:nil accessLabel:@"synthetic-dpop-cache" error:&error];
+    XCTAssertNotNil(cache);
+    XCTAssertNil(error);
+    MSIDCredentialCacheItem *token = [MSIDCredentialCacheItem new];
+    token.credentialType = MSIDAccessTokenDPoPType;
+    token.homeAccountId = DEFAULT_TEST_HOME_ACCOUNT_ID;
+    token.environment = @"login.microsoftonline.com";
+    token.realm = @"contoso.com";
+    token.clientId = @"client";
+    token.target = @"user.read user.write";
+    token.secret = @"at";
+    token.tokenType = @"DPoP";
+    token.kid = @"synthetic-caller-key";
+    MSIDCacheKey *key = [token generateCacheKey];
+    XCTAssertNotNil(key);
+
+    BOOL saved = [cache saveToken:token key:key serializer:[MSIDCacheItemJsonSerializer new] context:nil error:&error];
+
+    XCTAssertFalse(saved);
+    XCTAssertEqualObjects(error.domain, MSIDErrorDomain);
+    XCTAssertEqual(error.code, MSIDErrorUnsupportedFunctionality);
+    XCTAssertEqual(cache.persistenceAccessCount, 0u);
+}
+
+@end
+
 @interface MSIDMacKeychainTokenCacheTests : XCTestCase
 {
     MSIDMacKeychainTokenCache *_dataSource;
@@ -515,22 +591,6 @@
                                                         error:&error];
     XCTAssertNil(error);
     XCTAssertEqualObjects(token1, token2);
-}
-
-- (void)testMacKeychainCache_whenDPoPNamespaceIsUnavailable_shouldRejectPersistence
-{
-    MSIDCredentialCacheItem *token = [self createTestAccessTokenCacheItem];
-    token.credentialType = MSIDAccessTokenDPoPType;
-    token.tokenType = @"DPoP";
-    token.kid = @"synthetic-caller-key";
-    MSIDCacheKey *key = [token generateCacheKey];
-    NSError *error = nil;
-
-    BOOL saved = [_dataSource saveToken:token key:key serializer:_serializer context:nil error:&error];
-
-    XCTAssertFalse(saved);
-    XCTAssertEqualObjects(error.domain, MSIDErrorDomain);
-    XCTAssertEqual(error.code, MSIDErrorUnsupportedFunctionality);
 }
 
 - (void)testMacKeychainCache_whenIdTokenWritten_writesIdTokenToKeychain
