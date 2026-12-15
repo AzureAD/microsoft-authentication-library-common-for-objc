@@ -72,6 +72,8 @@
 #import "MSIDMacCredentialStorageItem.h"
 #import "MSIDXpcSilentTokenRequestController.h"
 #endif
+#import "MSIDTelemetryAPIEvent.h"
+#import "MSIDTelemetryEventStrings.h"
 
 @interface MSIDTokenResponseValidator (DPoPTests)
 - (MSIDTokenResult *)createTokenResultFromResponse:(MSIDTokenResponse *)response
@@ -425,6 +427,21 @@ static MSIDDPoPTestController *s_dpopLocalController;
     XCTAssertEqualObjects([[scheme copy] jsonDictionary][MSID_OAUTH2_REQUEST_CONFIRMATION], confirmation);
 }
 
+- (void)testConfigureTelemetryEvent_whenCallerOwnsDPoPKey_shouldReportExternalWithoutChangingWireParameters
+{
+    NSDictionary *parameters = [self parametersForKey:@"Key-X"];
+    MSIDAuthenticationScheme *scheme = [self schemeWithParameters:parameters];
+    MSIDTelemetryAPIEvent *event = [[MSIDTelemetryAPIEvent alloc] initWithName:MSID_TELEMETRY_EVENT_API_EVENT context:nil];
+
+    [scheme configureTelemetryEvent:event];
+
+    XCTAssertEqualObjects([event propertyWithName:MSID_TELEMETRY_KEY_POP_KEY_SOURCE], MSID_TELEMETRY_VALUE_EXTERNAL);
+    XCTAssertEqualObjects(scheme.schemeParameters, parameters);
+    XCTAssertEqualObjects(scheme.tokenEndpointParameters, parameters);
+    XCTAssertEqualObjects(scheme.jsonDictionary, parameters);
+    XCTAssertNil(scheme.schemeParameters[MSID_OAUTH2_EXTERNAL_KEY_POP]);
+}
+
 - (void)testRequestLogging_whenDPoPRequested_shouldOmitCallerConfirmation
 {
     NSMutableDictionary *parameters = [[self parametersForKey:@"Key-X"] mutableCopy];
@@ -483,9 +500,15 @@ static MSIDDPoPTestController *s_dpopLocalController;
     }
 
     json[MSID_OAUTH2_REQUEST_CONFIRMATION] = @"W10";
-    restored = [[MSIDConfiguration alloc] initWithJSONDictionary:json error:&error];
-    XCTAssertNil(restored);
-    XCTAssertNotNil(error);
+    for (NSString *type in @[@"DPoP", @"dpop", @"DPOP"])
+    {
+        json[MSID_OAUTH2_TOKEN_TYPE] = type;
+        error = nil;
+        restored = [[MSIDConfiguration alloc] initWithJSONDictionary:json error:&error];
+        XCTAssertNil(restored);
+        XCTAssertEqualObjects(error.domain, MSIDErrorDomain);
+        XCTAssertEqual(error.code, MSIDErrorInvalidInternalParameter);
+    }
 }
 
 - (void)testResumeState_whenDPoPRequested_shouldPreserveConfirmationAndRejectMalformedState
@@ -498,6 +521,13 @@ static MSIDDPoPTestController *s_dpopLocalController;
     NSMutableDictionary *invalidState = [parameters mutableCopy];
     invalidState[MSID_OAUTH2_REQUEST_CONFIRMATION] = @"W10";
     XCTAssertNil([handler authSchemeFromResumeState:invalidState]);
+    for (id tokenType in @[@1, NSNull.null, @[], @{}])
+    {
+        invalidState = [parameters mutableCopy];
+        invalidState[MSID_OAUTH2_TOKEN_TYPE] = tokenType;
+        XCTAssertNil([handler authSchemeFromResumeState:invalidState]);
+    }
+    XCTAssertEqual([handler authSchemeFromResumeState:@{}].authScheme, MSIDAuthSchemeBearer);
 }
 
 - (void)testResponseValidation_whenCallerKeyProofRequired_shouldReturnUnsupportedAndPreserveDiagnostics
