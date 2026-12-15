@@ -180,10 +180,27 @@ NSString *const MSID_NESTED_AUTH_BROKER_REDIRECT_URI_JSON_KEY = @"brk_redirect_u
                                nestedAuthBrokerClientId:nestedAuthBrokerClientId
                             nestedAuthBrokerRedirectUri:nestedAuthBrokerRedirectUri];
     
-    /*
-     We pass error as nil in auth scheme creation as token_type key will only be added for MSIDAuthenticationSchemePop.
-     */
-    MSIDAuthenticationScheme *authScheme = (MSIDAuthenticationScheme *)[MSIDJsonSerializableFactory createFromJSONDictionary:json classTypeJSONKey:MSID_TOKEN_TYPE_JSON_KEY assertKindOfClass:MSIDAuthenticationScheme.class error:nil];
+    NSString *requestedType = [json msidStringObjectForKey:MSID_TOKEN_TYPE_JSON_KEY];
+    BOOL isDPoP = [requestedType.lowercaseString isEqualToString:MSID_OAUTH2_DPOP.lowercaseString];
+    MSIDAuthenticationScheme *authScheme = nil;
+    if (isDPoP)
+    {
+        authScheme = (MSIDAuthenticationScheme *)[MSIDJsonSerializableFactory createFromJSONDictionary:json
+                                                                                         classType:MSID_OAUTH2_DPOP
+                                                                                 assertKindOfClass:MSIDAuthenticationScheme.class
+                                                                                             error:error];
+    }
+    else
+    {
+        authScheme = (MSIDAuthenticationScheme *)[MSIDJsonSerializableFactory createFromJSONDictionary:json
+                                                                                   classTypeJSONKey:MSID_TOKEN_TYPE_JSON_KEY
+                                                                                 assertKindOfClass:MSIDAuthenticationScheme.class
+                                                                                             error:nil];
+    }
+    if (isDPoP && !authScheme)
+    {
+        return nil;
+    }
     if (authScheme) config.authScheme = authScheme;
     
     return config;

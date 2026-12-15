@@ -11,9 +11,9 @@ pr:
 
 parameters:
   - name: useAcesPool
-    displayName: 'Run on the ACES shared pool (Sequoia). Disable to use the hosted macOS-14 image.'
+    displayName: 'Run on the ACES shared pool (Sequoia)'
     type: boolean
-    default: false
+    default: true
 
 variables:
 - group: msal-ci-migration-vars
@@ -64,13 +64,20 @@ jobs:
     inputs:
      scriptPath: msal/scripts/update_msalobjc_subtree.py
      arguments: '--skip-checkout --msal-common-repo $(Agent.BuildDirectory)/CommonCore --remote-ref $(commit_number)'
+    env:
+      GIT_AUTHOR_NAME: 'Azure Pipelines'
+      GIT_AUTHOR_EMAIL: 'azure-pipelines@local.invalid'
+      GIT_COMMITTER_NAME: 'Azure Pipelines'
+      GIT_COMMITTER_EMAIL: 'azure-pipelines@local.invalid'
 
   - task: UsePythonVersion@0
     displayName: 'Switch to use Xcode $(xcodeVersion)'
   - script: |
      /bin/bash -c "sudo xcode-select -s /Applications/Xcode_$(xcodeVersion).app"
 
-  - template: msal/azure_pipelines/templates/ios-setup.yml@OneAuth
+  - template: msalcpp-consumer-setup.yml
+    parameters:
+      platform: ios
 
   - task: PythonScript@0
     name: Build

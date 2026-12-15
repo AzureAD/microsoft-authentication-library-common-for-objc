@@ -46,6 +46,9 @@ NS_ASSUME_NONNULL_BEGIN
 // Subset of schemeParameters that may be sent to the OAuth 2.0 '/token' endpoint. Defaults to
 // schemeParameters. Subclasses override to drop client-internal markers that are not wire parameters.
 @property (nonatomic, readonly) NSDictionary *tokenEndpointParameters;
+@property (nonatomic, readonly) NSDictionary *authorizationEndpointParameters;
+@property (nonatomic, readonly) NSDictionary *protectedTokenEndpointParameters;
+@property (nonatomic, readonly) BOOL requiresBroker;
 @property (nonatomic, readonly) MSIDCredentialType credentialType;
 @property (nonatomic, nullable, readonly) NSString *tokenType;
 @property (nonatomic, readonly) MSIDAccessToken *accessToken;
@@ -53,6 +56,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)initWithSchemeParameters:(NSDictionary *)schemeParameters;
 
 - (BOOL)matchAccessTokenKeyThumbprint:(MSIDAccessToken *)accessToken;
+
+- (BOOL)validateExtraTokenRequestParameters:(nullable NSDictionary *)parameters
+                                     error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 
 #if !EXCLUDE_FROM_MSALCPP
 // Default no-op. Scheme subclasses may override to attach scheme-specific telemetry fields.

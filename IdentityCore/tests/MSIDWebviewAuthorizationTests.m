@@ -200,64 +200,43 @@
 - (void)testHandleURLResponseForSystemWebviewController_whenCurrentSessionIsSafari_shouldHandleURL
 {
     MSIDTestWebviewInteractingViewController *testWebviewController = [MSIDTestWebviewInteractingViewController new];
-    testWebviewController.successAfterInterval = 0.1;
     testWebviewController.actAsSafariViewController = YES;
     
     MSIDWebviewSession *session = [[MSIDWebviewSession alloc] initWithWebviewController:testWebviewController
                                                                                 factory:[MSIDWebviewFactory new]
                                                                           configuration:[MSIDAuthorizeWebRequestConfiguration new]];
 
-    XCTestExpectation *expectation = [self expectationWithDescription:@"wait for response"];
-    [MSIDWebviewAuthorization startSession:session
-                                   context:nil
-                         completionHandler:^(__unused MSIDWebviewResponse *response, __unused NSError *error) {
-                             [expectation fulfill];
-                         }];
+    XCTAssertTrue([MSIDWebviewAuthorization setCurrentSession:session]);
 
     XCTAssertTrue([MSIDWebviewAuthorization handleURLResponseForSystemWebviewController:[NSURL URLWithString:@"some://urlhere"]]);
-    [self waitForExpectationsWithTimeout:0.5 handler:nil];
 }
 
 - (void)testHandleURLResponseForSystemWebviewController_whenCurrentSessionIsAuthenticationSession_shouldHandleURL
 {
     MSIDTestWebviewInteractingViewController *testWebviewController = [MSIDTestWebviewInteractingViewController new];
-    testWebviewController.successAfterInterval = 0.1;
     testWebviewController.actAsAuthenticationSession = YES;
     
     MSIDWebviewSession *session = [[MSIDWebviewSession alloc] initWithWebviewController:testWebviewController
                                                                                 factory:[MSIDWebviewFactory new]
                                                                           configuration:[MSIDAuthorizeWebRequestConfiguration new]];
     
-    XCTestExpectation *expectation = [self expectationWithDescription:@"wait for response"];
-    [MSIDWebviewAuthorization startSession:session
-                                   context:nil
-                         completionHandler:^(__unused MSIDWebviewResponse *response, __unused NSError *error) {
-                             [expectation fulfill];
-                         }];
+    XCTAssertTrue([MSIDWebviewAuthorization setCurrentSession:session]);
     
     XCTAssertTrue([MSIDWebviewAuthorization handleURLResponseForSystemWebviewController:[NSURL URLWithString:@"some://urlhere"]]);
-    [self waitForExpectationsWithTimeout:0.5 handler:nil];
 }
 
 - (void)testHandleURLResponseForSystemWebviewController_whenCurrentSessionIsNotSafari_shouldHandleURL
 {
     MSIDTestWebviewInteractingViewController *testWebviewController = [MSIDTestWebviewInteractingViewController new];
-    testWebviewController.successAfterInterval = 0.1;
     testWebviewController.actAsSafariViewController = NO;
 
     MSIDWebviewSession *session = [[MSIDWebviewSession alloc] initWithWebviewController:testWebviewController
                                                                                 factory:[MSIDWebviewFactory new]
                                                                           configuration:[MSIDAuthorizeWebRequestConfiguration new]];
 
-    XCTestExpectation *expectation = [self expectationWithDescription:@"wait for response"];
-    [MSIDWebviewAuthorization startSession:session
-                                   context:nil
-                         completionHandler:^(__unused MSIDWebviewResponse *response, __unused NSError *error) {
-                             [expectation fulfill];
-                         }];
+    XCTAssertTrue([MSIDWebviewAuthorization setCurrentSession:session]);
 
     XCTAssertFalse([MSIDWebviewAuthorization handleURLResponseForSystemWebviewController:nil]);
-    [self waitForExpectationsWithTimeout:0.5 handler:nil];
 }
 
 #endif

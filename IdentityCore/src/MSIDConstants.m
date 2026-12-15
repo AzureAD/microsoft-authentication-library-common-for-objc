@@ -128,6 +128,8 @@ NSString *const MSID_FLIGHT_ENABLE_THREAD_STARVATION = @"ts_en";
 // This is SsoExt flow only flight
 NSString *const MSID_FLIGHT_ENABLE_SKIP_BROKER_CACHE = @"skip_brk_cache";
 
+NSString *const MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY = @"enable_dpop_acquisition_parity";
+
 // Enables caching and reuse of the Broker XPC instance endpoint (macOS only).
 NSString *const MSID_FLIGHT_BROKER_XPC_INSTANCE_CACHE_ENABLED = @"broker_xpc_instance_cache_enabled";
 

@@ -57,6 +57,8 @@ static NSInteger kCredentialTypePrefix = 2000;
         
         case MSIDAccessTokenWithAuthSchemeType:
             return MSID_ACCESS_TOKEN_WITH_AUTH_SCHEME_CACHE_TYPE;
+        case MSIDAccessTokenDPoPType:
+            return MSID_DPOP_ACCESS_TOKEN_CACHE_TYPE;
             
         default:
             return MSID_GENERAL_TOKEN_CACHE_TYPE;
@@ -81,6 +83,7 @@ static NSDictionary *sCredentialTypes = nil;
                              [MSID_LEGACY_ID_TOKEN_CACHE_TYPE lowercaseString]: @(MSIDLegacyIDTokenType),
                              [MSID_GENERAL_TOKEN_CACHE_TYPE lowercaseString]: @(MSIDCredentialTypeOther),
                              [MSID_ACCESS_TOKEN_WITH_AUTH_SCHEME_CACHE_TYPE lowercaseString]: @(MSIDAccessTokenWithAuthSchemeType),
+                             [MSID_DPOP_ACCESS_TOKEN_CACHE_TYPE lowercaseString]: @(MSIDAccessTokenDPoPType),
                              };
     });
     

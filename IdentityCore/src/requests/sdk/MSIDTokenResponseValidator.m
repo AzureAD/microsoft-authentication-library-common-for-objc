@@ -40,6 +40,35 @@
 
 @implementation MSIDTokenResponseValidator
 
+- (BOOL)handleUnsupportedDPoPChallengeInResponse:(MSIDTokenResponse *)tokenResponse
+                              verificationError:(NSError *)verificationError
+                                  configuration:(MSIDConfiguration *)configuration
+                                  correlationID:(NSUUID *)correlationID
+                                          error:(NSError *__autoreleasing *)error
+{
+    NSString *protocolError = verificationError.userInfo[MSIDOAuthErrorKey];
+    BOOL requiresCallerProof = [protocolError isEqualToString:MSID_OAUTH2_ERROR_USE_DPOP_NONCE] ||
+        [protocolError isEqualToString:MSID_OAUTH2_ERROR_INVALID_DPOP_PROOF];
+    if (configuration.authScheme.authScheme != MSIDAuthSchemeDPoP || !requiresCallerProof)
+    {
+        return NO;
+    }
+
+    if (error)
+    {
+        NSMutableDictionary *userInfo = [verificationError.userInfo mutableCopy];
+        if (tokenResponse.clientData)
+        {
+            userInfo[MSID_CLIENT_DATA_RESPONSE] = tokenResponse.clientData;
+        }
+        *error = MSIDCreateError(MSIDErrorDomain, MSIDErrorUnsupportedFunctionality,
+                                 @"Caller-key DPoP token-endpoint proofs are not supported.",
+                                 protocolError, nil, verificationError,
+                                 correlationID, userInfo, YES);
+    }
+    return YES;
+}
+
 - (MSIDTokenResult *)validateTokenResponse:(MSIDTokenResponse *)tokenResponse
                               oauthFactory:(MSIDOauth2Factory *)factory
                              configuration:(MSIDConfiguration *)configuration
@@ -58,6 +87,15 @@
     NSError *verificationError = nil;
     if (![factory verifyResponse:tokenResponse context:context error:&verificationError])
     {
+        if ([self handleUnsupportedDPoPChallengeInResponse:tokenResponse
+                                       verificationError:verificationError
+                                           configuration:configuration
+                                           correlationID:correlationID
+                                                   error:error])
+        {
+            return nil;
+        }
+
         if (error)
         {
             // Propagate clientData from /token response header into the error userInfo
@@ -97,6 +135,18 @@
                                              error:(NSError *__autoreleasing*)error
 
 {
+    if (configuration.authScheme.authScheme == MSIDAuthSchemeDPoP)
+    {
+        BOOL matchesType = [tokenResponse.tokenType.lowercaseString isEqualToString:MSID_OAUTH2_DPOP.lowercaseString];
+        NSString *expectedKey = configuration.authScheme.accessToken.kid;
+        BOOL matchesKey = !tokenResponse.requestConf || [tokenResponse.requestConf isEqualToString:expectedKey];
+        if (!matchesType || [NSString msidIsStringNilOrBlank:expectedKey] || !matchesKey)
+        {
+            MSIDFillAndLogError(error, MSIDErrorServerInvalidResponse, @"DPoP response type or key association is invalid.", correlationID);
+            return nil;
+        }
+    }
+
     MSIDAccessToken *accessToken = [factory accessTokenFromResponse:tokenResponse configuration:configuration];
     MSIDRefreshToken *refreshToken = [factory refreshTokenFromResponse:tokenResponse configuration:configuration];
     

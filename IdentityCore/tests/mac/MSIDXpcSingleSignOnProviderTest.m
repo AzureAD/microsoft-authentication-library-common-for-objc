@@ -31,6 +31,8 @@
 #import "MSIDTestSwizzle.h"
 #import "MSIDSSOExtensionGetDeviceInfoRequest.h"
 #import "MSIDConstants.h"
+#import "MSIDBrokerConstants.h"
+#import "MSIDOAuth2Constants.h"
 #import "MSIDFlightManager.h"
 #import "MSIDFlightManagerMockProvider.h"
 #import "MSIDTestContext.h"
@@ -80,9 +82,14 @@ typedef void (^MSIDXpcTestBrokerReplyBlock)(NSDictionary *response, NSDate *star
 
 - (void)replyWithEndpoint:(NSXPCListenerEndpoint *)endpoint error:(NSError *)error
 {
+    [self replyWithEndpoint:endpoint parameters:nil error:error];
+}
+
+- (void)replyWithEndpoint:(NSXPCListenerEndpoint *)endpoint parameters:(NSDictionary *)parameters error:(NSError *)error
+{
     if (self.endpointReplyBlock)
     {
-        self.endpointReplyBlock(endpoint, nil, error);
+        self.endpointReplyBlock(endpoint, parameters, error);
     }
 }
 
@@ -91,15 +98,17 @@ typedef void (^MSIDXpcTestBrokerReplyBlock)(NSDictionary *response, NSDate *star
 @interface MSIDXpcTestBrokerProxy : NSObject
 
 @property (nonatomic, copy) MSIDXpcTestBrokerReplyBlock brokerReplyBlock;
+@property (nonatomic, copy) NSDictionary *requestParameters;
 
 @end
 
 @implementation MSIDXpcTestBrokerProxy
 
-- (void)handleXpcWithRequestParams:(NSDictionary *)__unused requestParameters
+- (void)handleXpcWithRequestParams:(NSDictionary *)requestParameters
                    parentViewFrame:(NSRect)__unused frame
                    completionBlock:(MSIDXpcTestBrokerReplyBlock)completionBlock
 {
+    self.requestParameters = requestParameters;
     self.brokerReplyBlock = completionBlock;
 }
 
@@ -194,6 +203,7 @@ typedef void (^MSIDXpcTestBrokerReplyBlock)(NSDictionary *response, NSDate *star
 @property (nonatomic) NSMutableArray<dispatch_block_t> *scheduledBlocks;
 @property (nonatomic) NSMutableArray<NSNumber *> *scheduledTimeouts;
 @property (nonatomic) BOOL platformSupported;
+@property (nonatomic) BOOL instanceCacheEnabled;
 @property (nonatomic) NSUInteger directConnectionRequestCount;
 
 @end
@@ -243,7 +253,7 @@ typedef void (^MSIDXpcTestBrokerReplyBlock)(NSDictionary *response, NSDate *star
 
 - (BOOL)isXpcInstanceCacheEnabled
 {
-    return NO;
+    return self.instanceCacheEnabled;
 }
 
 @end
@@ -384,6 +394,68 @@ typedef void (^MSIDXpcTestBrokerReplyBlock)(NSDictionary *response, NSDate *star
                    continueBlock:completion];
 }
 
+- (void)testHandleRequest_whenDispatcherDoesNotAdvertiseDPoPXpc_shouldRejectBeforeSending
+{
+    MSIDXpcProviderCacheMock *cache = [self configuredXpcProviderCache];
+    [self prewarmMockCache:cache forProviderType:MSIDMacBrokerSsoProvider];
+    MSIDXpcTestDispatcherProxy *dispatcher = [MSIDXpcTestDispatcherProxy new];
+    MSIDXpcTestSingleSignOnProvider *provider = [MSIDXpcTestSingleSignOnProvider new];
+    provider.instanceCacheEnabled = YES;
+    provider.dispatcherConnection = [MSIDXpcTestConnection new];
+    provider.dispatcherConnection.remoteProxy = dispatcher;
+
+    __block NSUInteger completions = 0;
+    NSDictionary *request = @{@"sso_request_param": @{MSID_OAUTH2_TOKEN_TYPE: @"DPoP"}};
+    [provider handleRequestParam:request
+       assertKindOfResponseClass:MSIDBrokerNativeAppOperationResponse.class
+                xpcProviderCache:cache
+                         context:[MSIDTestContext new]
+                   continueBlock:^(id response, NSError *error)
+    {
+        completions++;
+        XCTAssertNil(response);
+        XCTAssertEqualObjects(error.domain, MSIDErrorDomain);
+        XCTAssertEqual(error.code, MSIDErrorUnsupportedFunctionality);
+    }];
+
+    XCTAssertNotNil(dispatcher.endpointReplyBlock);
+    [dispatcher replyWithEndpoint:[NSXPCListenerEndpoint new] error:nil];
+    XCTAssertEqual(provider.directConnectionRequestCount, 0u);
+    XCTAssertEqual(completions, 1u);
+}
+
+- (void)testHandleRequest_whenDispatcherAdvertisesDPoPXpc_shouldForwardTheCallerBinding
+{
+    MSIDXpcTestDispatcherProxy *dispatcher = [MSIDXpcTestDispatcherProxy new];
+    MSIDXpcTestBrokerProxy *broker = [MSIDXpcTestBrokerProxy new];
+    MSIDXpcTestSingleSignOnProvider *provider = [MSIDXpcTestSingleSignOnProvider new];
+    provider.dispatcherConnection = [MSIDXpcTestConnection new];
+    provider.directConnection = [MSIDXpcTestConnection new];
+    provider.dispatcherConnection.remoteProxy = dispatcher;
+    provider.directConnection.remoteProxy = broker;
+
+    NSDictionary *request = @{@"sso_request_param": @{MSID_OAUTH2_TOKEN_TYPE: @"DPoP",
+                                                       MSID_OAUTH2_REQUEST_CONFIRMATION: @"eyJraWQiOiJ0ZXN0LWtleSJ9"}};
+    __block NSUInteger completions = 0;
+    [provider handleRequestParam:request
+       assertKindOfResponseClass:MSIDBrokerNativeAppOperationResponse.class
+                xpcProviderCache:[self configuredXpcProviderCache]
+                         context:[MSIDTestContext new]
+                   continueBlock:^(id response, NSError *error)
+    {
+        completions++;
+        XCTAssertNotNil(response);
+        XCTAssertNil(error);
+    }];
+    [dispatcher replyWithEndpoint:[NSXPCListenerEndpoint new]
+                       parameters:@{MSID_BROKER_CALLER_KEY_DPOP_CAPABILITY: @"xpc"}
+                            error:nil];
+
+    XCTAssertEqualObjects(broker.requestParameters, request);
+    [broker replyWithResponse:[self successfulBrokerResponse] error:nil];
+    XCTAssertEqual(completions, 1u);
+}
+
 - (void)testNoXpcComponentInstalledOnDevice_canPerformRequest_returnsFalse
 {
     MSIDXpcProviderCacheMock *xpcProviderCacheMock = [[MSIDXpcProviderCacheMock alloc] initWithXpcInstallationStatus:NO
@@ -444,11 +516,12 @@ typedef void (^MSIDXpcTestBrokerReplyBlock)(NSDictionary *response, NSDate *star
     }];
     
     __block BOOL xpcServiceCalled = NO;
-    SEL selectorForMSIDXpcSingleSignOnProvider = NSSelectorFromString(@"getXpcService:requestCompleted:withContinueBlock:");
+    SEL selectorForMSIDXpcSingleSignOnProvider = NSSelectorFromString(@"getXpcService:requiresCallerKeyDPoP:requestCompleted:withContinueBlock:");
     [MSIDTestSwizzle instanceMethod:selectorForMSIDXpcSingleSignOnProvider
                               class:[MSIDXpcSingleSignOnProvider class]
                               block:(id)^(__unused id selfRef,
                                           __unused id<MSIDXpcProviderCaching> cache,
+                                          __unused BOOL requiresCallerKeyDPoP,
                                           __unused BOOL (^requestCompleted)(void),
                                           __unused void (^continueBlock)(id, NSXPCConnection *, NSError *))
      {
@@ -623,9 +696,9 @@ typedef void (^MSIDXpcTestBrokerReplyBlock)(NSDictionary *response, NSDate *star
     __block NSUInteger dispatcherCallCount = 0;
     __block NSUInteger cacheHitCallCount = 0;
 
-    [MSIDTestSwizzle instanceMethod:NSSelectorFromString(@"getXpcService:requestCompleted:withContinueBlock:")
+    [MSIDTestSwizzle instanceMethod:NSSelectorFromString(@"getXpcService:requiresCallerKeyDPoP:requestCompleted:withContinueBlock:")
                               class:[MSIDXpcSingleSignOnProvider class]
-                              block:^(__unused id selfRef, __unused id<MSIDXpcProviderCaching> cache, __unused BOOL (^requestCompleted)(void), void (^continueBlock)(id, NSXPCConnection *, NSError *))
+                              block:^(__unused id selfRef, __unused id<MSIDXpcProviderCaching> cache, __unused BOOL requiresCallerKeyDPoP, __unused BOOL (^requestCompleted)(void), void (^continueBlock)(id, NSXPCConnection *, NSError *))
     {
         dispatcherCallCount += 1;
         NSError *err = [NSError errorWithDomain:@"test" code:1 userInfo:nil];
@@ -672,9 +745,9 @@ typedef void (^MSIDXpcTestBrokerReplyBlock)(NSDictionary *response, NSDate *star
     __block NSUInteger dispatcherCallCount = 0;
     __block NSUInteger cacheHitCallCount = 0;
 
-    [MSIDTestSwizzle instanceMethod:NSSelectorFromString(@"getXpcService:requestCompleted:withContinueBlock:")
+    [MSIDTestSwizzle instanceMethod:NSSelectorFromString(@"getXpcService:requiresCallerKeyDPoP:requestCompleted:withContinueBlock:")
                               class:[MSIDXpcSingleSignOnProvider class]
-                              block:^(__unused id selfRef, __unused id<MSIDXpcProviderCaching> cache, __unused BOOL (^requestCompleted)(void), void (^continueBlock)(id, NSXPCConnection *, NSError *))
+                              block:^(__unused id selfRef, __unused id<MSIDXpcProviderCaching> cache, __unused BOOL requiresCallerKeyDPoP, __unused BOOL (^requestCompleted)(void), void (^continueBlock)(id, NSXPCConnection *, NSError *))
     {
         dispatcherCallCount += 1;
         continueBlock(nil, nil, [NSError errorWithDomain:@"test" code:1 userInfo:nil]);
@@ -727,9 +800,9 @@ typedef void (^MSIDXpcTestBrokerReplyBlock)(NSDictionary *response, NSDate *star
         continueBlock(nil, nil, [NSError errorWithDomain:@"stale" code:42 userInfo:nil]);
     }];
 
-    [MSIDTestSwizzle instanceMethod:NSSelectorFromString(@"getXpcService:requestCompleted:withContinueBlock:")
+    [MSIDTestSwizzle instanceMethod:NSSelectorFromString(@"getXpcService:requiresCallerKeyDPoP:requestCompleted:withContinueBlock:")
                               class:[MSIDXpcSingleSignOnProvider class]
-                              block:^(__unused id selfRef, __unused id<MSIDXpcProviderCaching> cache, __unused BOOL (^requestCompleted)(void), void (^continueBlock)(id, NSXPCConnection *, NSError *))
+                              block:^(__unused id selfRef, __unused id<MSIDXpcProviderCaching> cache, __unused BOOL requiresCallerKeyDPoP, __unused BOOL (^requestCompleted)(void), void (^continueBlock)(id, NSXPCConnection *, NSError *))
     {
         dispatcherCallCount += 1;
         // Retry also fails; outer block must surface the error exactly once.
