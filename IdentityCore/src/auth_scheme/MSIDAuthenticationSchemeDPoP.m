@@ -27,6 +27,7 @@
 #import "MSIDJsonSerializableFactory.h"
 #import "MSIDOAuth2Constants.h"
 #import "NSString+MSIDExtensions.h"
+#import "MSIDFlightManager.h"
 #import "MSIDAccessTokenDPoP.h"
 
 @implementation MSIDAuthenticationSchemeDPoP
@@ -88,7 +89,22 @@
 
 - (BOOL)requiresBroker
 {
-    return YES;
+    return ![MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY];
+}
+
+- (NSDictionary *)authorizationEndpointParameters
+{
+    if (self.requiresBroker)
+    {
+        return @{};
+    }
+
+    return @{MSID_OAUTH2_REQUEST_CONFIRMATION: self.schemeParameters[MSID_OAUTH2_REQUEST_CONFIRMATION]};
+}
+
+- (NSDictionary *)protectedTokenEndpointParameters
+{
+    return self.tokenEndpointParameters;
 }
 
 - (BOOL)matchAccessTokenKeyThumbprint:(MSIDAccessToken *)accessToken
