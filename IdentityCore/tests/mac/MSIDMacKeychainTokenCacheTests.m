@@ -517,6 +517,22 @@
     XCTAssertEqualObjects(token1, token2);
 }
 
+- (void)testMacKeychainCache_whenDPoPNamespaceIsUnavailable_shouldRejectPersistence
+{
+    MSIDCredentialCacheItem *token = [self createTestAccessTokenCacheItem];
+    token.credentialType = MSIDAccessTokenDPoPType;
+    token.tokenType = @"DPoP";
+    token.kid = @"synthetic-caller-key";
+    MSIDCacheKey *key = [token generateCacheKey];
+    NSError *error = nil;
+
+    BOOL saved = [_dataSource saveToken:token key:key serializer:_serializer context:nil error:&error];
+
+    XCTAssertFalse(saved);
+    XCTAssertEqualObjects(error.domain, MSIDErrorDomain);
+    XCTAssertEqual(error.code, MSIDErrorUnsupportedFunctionality);
+}
+
 - (void)testMacKeychainCache_whenIdTokenWritten_writesIdTokenToKeychain
 {
     NSError *error;

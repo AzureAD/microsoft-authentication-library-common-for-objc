@@ -66,6 +66,33 @@
     XCTAssertEqualObjects(key.generic, genericData);
 }
 
+- (void)testService_whenDPoPUsesBrokerNamespace_shouldKeepAppKeyLastAndBindingsDistinct
+{
+    MSIDDefaultCredentialCacheKey *key = [[MSIDDefaultCredentialCacheKey alloc] initWithHomeAccountId:@"uid.utid"
+                                                                                          environment:@"login.microsoftonline.com"
+                                                                                             clientId:@"client"
+                                                                                       credentialType:MSIDAccessTokenDPoPType];
+    key.realm = @"contoso.com";
+    key.target = @"user.read";
+    key.tokenType = @"DPoP";
+    key.appKey = @"synthetic-broker-app-key";
+
+    NSMutableSet<NSString *> *services = [NSMutableSet new];
+    for (NSString *claims in @[@"", @"synthetic-claims"])
+    {
+        key.requestedClaims = claims;
+        for (NSString *kid in @[@"Key-X", @"key-x"])
+        {
+            key.kid = kid;
+            NSString *service = key.service;
+            XCTAssertEqualObjects([service componentsSeparatedByString:@"|"].lastObject, key.appKey);
+            [services addObject:service];
+        }
+    }
+
+    XCTAssertEqual(services.count, 4U);
+}
+
 - (void)testDefaultKeyForAccessToken_withRealmAndEnrollmentId_shouldReturnKey
 {
     MSIDDefaultCredentialCacheKey *key = [[MSIDDefaultCredentialCacheKey alloc] initWithHomeAccountId:@"uid.utid"

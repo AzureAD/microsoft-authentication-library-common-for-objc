@@ -212,6 +212,15 @@ NSString *const MSID_BROWSER_NATIVE_MESSAGE_CLAIMS_KEY = @"claims";
     // It is optional param, if nil -- set it to 'true' by default.
     _canShowUI = canShowUIValue ? [requestJson msidBoolObjectForKey:MSID_BROWSER_NATIVE_MESSAGE_CAN_SHOW_UI_KEY] : YES;
     
+    NSString *requestedTokenType = [requestJson msidStringObjectForKey:MSID_BROWSER_NATIVE_MESSAGE_TOKEN_TYPE_KEY];
+    NSString *extraTokenType = [_extraParameters msidStringObjectForKey:MSID_BROWSER_NATIVE_MESSAGE_TOKEN_TYPE_KEY];
+    if (MSIDAuthSchemeTypeFromString(requestedTokenType) == MSIDAuthSchemeDPoP ||
+        MSIDAuthSchemeTypeFromString(extraTokenType) == MSIDAuthSchemeDPoP)
+    {
+        MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP is not supported by browser native messaging.", self.correlationId);
+        return nil;
+    }
+
     BOOL disablePop = [MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_BROWSER_CORE_DISABLE_POP];
     
     if (!disablePop)

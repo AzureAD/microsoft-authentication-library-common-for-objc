@@ -579,6 +579,13 @@ static NSString *kLoginKeychainEmptyKey = @"LoginKeychainEmpty";
           context:(id<MSIDRequestContext>)context
             error:(NSError *__autoreleasing*)error
 {
+    // Mac DPoP support must land together with its isolated persistence namespace.
+    if (credential.credentialType == MSIDAccessTokenDPoPType)
+    {
+        MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP macOS persistence requires an isolated cache namespace.", context.correlationId);
+        return NO;
+    }
+
     assert(credential);
     assert(serializer);
     

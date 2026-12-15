@@ -29,6 +29,7 @@
 #import "MSIDTelemetryEventStrings.h"
 #import "MSIDOAuth2Constants.h"
 #import "MSIDTokenRequest.h"
+#import "NSString+MSIDExtensions.h"
 
 @interface MSIDAuthenticationSchemePopTest : XCTestCase
 
@@ -52,6 +53,20 @@
 {
     MSIDAuthenticationSchemePop *scheme = [[MSIDAuthenticationSchemePop alloc] initWithSchemeParameters:[self preparePopSchemeParameter_incorrectReqCnf]];
     XCTAssertNil(scheme);
+}
+
+- (void)testInitWithSchemeParameters_whenConfirmationHasInvalidRootOrKeyType_shouldReject
+{
+    for (NSString *json in @[@"[]", @"null", @"{\"kid\":1}"])
+    {
+        NSString *confirmation = [NSString msidBase64UrlEncodedStringFromData:[json dataUsingEncoding:NSUTF8StringEncoding]];
+        NSDictionary *parameters = @{MSID_OAUTH2_TOKEN_TYPE: MSID_OAUTH2_POP,
+                                     MSID_OAUTH2_REQUEST_CONFIRMATION: confirmation};
+
+        MSIDAuthenticationSchemePop *scheme = [[MSIDAuthenticationSchemePop alloc] initWithSchemeParameters:parameters];
+
+        XCTAssertNil(scheme);
+    }
 }
 
 - (void) test_MatchAccessTokenKeyThumbprint
