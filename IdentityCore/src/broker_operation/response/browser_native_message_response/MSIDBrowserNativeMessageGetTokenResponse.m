@@ -36,6 +36,7 @@
 #import "NSOrderedSet+MSIDExtensions.h"
 #import "MSIDConstants.h"
 #import "MSIDFlightManager.h"
+#import "MSIDAuthScheme.h"
 
 @interface MSIDBrowserNativeMessageGetTokenResponse()
 
@@ -121,10 +122,51 @@
             sanitizedResponse[key] = value;
         }
     }
+
+    if (MSIDAuthSchemeTypeFromString([tokenResponseJson msidStringObjectForKey:MSID_OAUTH2_TOKEN_TYPE]) == MSIDAuthSchemeDPoP)
+    {
+        sanitizedResponse[MSID_OAUTH2_TOKEN_TYPE] = tokenResponseJson[MSID_OAUTH2_TOKEN_TYPE];
+    }
     
     MSID_LOG_WITH_CTX(MSIDLogLevelInfo, nil, @"'GetToken' response was sanitized.");
 
     return sanitizedResponse;
+}
+
+- (BOOL)validateDPoPResponse
+{
+    MSIDTokenResponse *response = self.operationTokenResponse.tokenResponse ?: self.tokenResult.tokenResponse;
+    MSIDAccessToken *token = self.tokenResult.accessToken;
+    BOOL isDPoP = MSIDAuthSchemeTypeFromString(response.tokenType) == MSIDAuthSchemeDPoP ||
+        MSIDAuthSchemeTypeFromString(token.tokenType) == MSIDAuthSchemeDPoP ||
+        token.credentialType == MSIDAccessTokenDPoPType;
+    if (!isDPoP)
+    {
+        return YES;
+    }
+
+    BOOL valid = ![NSString msidIsStringNilOrBlank:response ? response.accessToken : token.accessToken];
+    if (response)
+    {
+        valid &= MSIDAuthSchemeTypeFromString(response.tokenType) == MSIDAuthSchemeDPoP;
+        valid &= !response.requestConf || ![NSString msidIsStringNilOrBlank:response.requestConf];
+    }
+    if (token)
+    {
+        valid &= token.credentialType == MSIDAccessTokenDPoPType &&
+            MSIDAuthSchemeTypeFromString(token.tokenType) == MSIDAuthSchemeDPoP &&
+            ![NSString msidIsStringNilOrBlank:token.kid];
+        if (response)
+        {
+            valid &= [response.accessToken isEqualToString:token.accessToken] &&
+                (!response.requestConf || [response.requestConf isEqualToString:token.kid]);
+        }
+    }
+    if (!valid)
+    {
+        MSID_LOG_WITH_CTX(MSIDLogLevelError, nil, @"Invalid browser DPoP token result.");
+    }
+    return valid;
 }
 
 // Shapes the GetToken payload from a single canonical token result. Base OAuth fields come from the
@@ -134,6 +176,11 @@
 // state, and properties blocks are shared across both sources.
 - (NSDictionary *)jsonDictionary
 {
+    if (![self validateDPoPResponse])
+    {
+        return nil;
+    }
+
     BOOL sanitizeResponse = [MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_ENABLE_BROWSER_GETTOKEN_RESPONSE_SANITIZATION];
 
     if (self.operationTokenResponse)
@@ -149,6 +196,10 @@
         if (sanitizeResponse)
         {
             response = [self sanitizedTokenResponseDictionary:response];
+        }
+        if (MSIDAuthSchemeTypeFromString(tokenResponse.tokenType) == MSIDAuthSchemeDPoP)
+        {
+            [response removeObjectForKey:MSID_OAUTH2_REFRESH_TOKEN];
         }
 
         NSMutableDictionary *accountJson = [NSMutableDictionary new];
@@ -183,6 +234,10 @@
         response = sanitizeResponse
         ? [self sanitizedTokenResponseDictionary:tokenResponseJson]
         : [tokenResponseJson mutableCopy];
+        if (MSIDAuthSchemeTypeFromString(tokenResponse.tokenType) == MSIDAuthSchemeDPoP)
+        {
+            [response removeObjectForKey:MSID_OAUTH2_REFRESH_TOKEN];
+        }
     }
     else
     {

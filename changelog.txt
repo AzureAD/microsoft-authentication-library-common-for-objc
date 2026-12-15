@@ -1,4 +1,5 @@
 ## [TBD]
+* Behind the default-off enable_browser_dpop flight, support caller-key DPoP browser GetToken requests and raw typed responses through the existing native contract without generating keys or signing proofs.
 * Add dispatcher-verified caller-key DPoP XPC routing and isolated macOS persistence with synchronized legacy-store mutations and first-error-preserving best-effort cleanup.
 * Behind the default-off enable_dpop_acquisition_parity flight, support local DPoP code/PKCE, refresh-token and configured fallback flows while protecting the selected token type and caller confirmation after grant-parameter merging.
 * Add typed caller-key DPoP validation and key-isolated access-token caching with broker-only acquisition by default, retaining fail-closed browser messaging.

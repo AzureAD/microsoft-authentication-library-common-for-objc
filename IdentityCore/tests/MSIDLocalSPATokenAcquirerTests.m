@@ -32,6 +32,9 @@
 #import "MSIDTokenResult.h"
 #import "MSIDAccount.h"
 #import "MSIDError.h"
+#import "MSIDAuthenticationSchemeDPoP.h"
+#import "MSIDFlightManager.h"
+#import "MSIDFlightManagerMockProvider.h"
 
 @interface MSIDLocalSPASilentRequestMock : MSIDDefaultSilentTokenRequest
 
@@ -52,10 +55,23 @@
 @interface MSIDLocalSPATokenAcquirerTests : XCTestCase
 
 @property (nonatomic, nullable) MSIDLocalSPASilentRequestMock *silentRequest;
+@property (nonatomic) id<MSIDFlightManagerInterface> previousFlightProvider;
 
 @end
 
 @implementation MSIDLocalSPATokenAcquirerTests
+
+- (void)setUp
+{
+    [super setUp];
+    self.previousFlightProvider = MSIDFlightManager.sharedInstance.flightProvider;
+}
+
+- (void)tearDown
+{
+    MSIDFlightManager.sharedInstance.flightProvider = self.previousFlightProvider;
+    [super tearDown];
+}
 
 - (MSIDBrowserNativeMessageGetTokenRequest *)request
 {
@@ -189,6 +205,82 @@
         acquisitionError = error;
     }];
     XCTAssertEqual(acquisitionError.code, MSIDErrorInteractionRequired);
+}
+
+- (void)testDPoPParameters_whenAcquisitionParityIsAbsentOffOrOn_shouldPreserveLocalAdmissionPolicy
+{
+    MSIDBrowserNativeMessageGetTokenRequest *request = self.request;
+    request.authScheme = [[MSIDAuthenticationSchemeDPoP alloc]
+        initWithSchemeParameters:@{@"token_type": @"DPoP", @"req_cnf": @"eyJraWQiOiJLZXktWCJ9"}];
+    MSIDLocalSPATokenAcquirer *acquirer = [MSIDLocalSPATokenAcquirer new];
+    for (NSDictionary *flights in @[@{}, @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @NO},
+                                    @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES}])
+    {
+        MSIDFlightManagerMockProvider *provider = [MSIDFlightManagerMockProvider new];
+        provider.boolForKeyContainer = flights;
+        MSIDFlightManager.sharedInstance.flightProvider = provider;
+        NSError *error = nil;
+        MSIDInteractiveTokenRequestParameters *parameters = [acquirer requestParametersForRequest:request context:nil error:&error];
+        if ([flights[MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY] boolValue])
+        {
+            XCTAssertNotNil(parameters);
+            XCTAssertNil(error);
+            XCTAssertEqual(parameters.authScheme, request.authScheme);
+        }
+        else
+        {
+            XCTAssertNil(parameters);
+            XCTAssertEqual(error.code, MSIDErrorUnsupportedFunctionality);
+        }
+    }
+}
+
+- (void)testDPoPServiceError_whenWrappedByBARTRedemption_shouldRemainTerminalAndPreserveUnderlyingError
+{
+    MSIDBrowserNativeMessageGetTokenRequest *request = self.request;
+    request.authScheme = [[MSIDAuthenticationSchemeDPoP alloc]
+        initWithSchemeParameters:@{@"token_type": @"DPoP", @"req_cnf": @"eyJraWQiOiJLZXktWCJ9"}];
+    for (NSString *protocolError in @[@"invalid_dpop_proof", @"use_dpop_nonce", @"binding_mismatch"])
+    {
+        NSError *original = MSIDCreateError(MSIDErrorDomain, MSIDErrorServerInvalidResponse,
+                                             @"Issuer rejected the request.", protocolError, nil, nil, nil,
+                                             @{MSIDHTTPHeadersKey: @{@"DPoP-Nonce": @"issuer-nonce"}}, NO);
+        NSError *wrapped = MSIDCreateError(MSIDErrorDomain, MSIDErrorBoundAppRefreshTokenRedemptionError,
+                                            @"BART redemption failed.", protocolError, nil, original, nil, nil, NO);
+        MSIDLocalSPATokenAcquirer *acquirer = [self acquirerWithResult:nil error:wrapped];
+        MSIDInteractiveTokenRequestParameters *parameters = [MSIDInteractiveTokenRequestParameters new];
+        parameters.authScheme = request.authScheme;
+        __block NSUInteger completions = 0;
+        [acquirer acquireSilentWithParameters:parameters request:request context:nil
+                              completionBlock:^(MSIDSPATokenAcquisitionResult *result, NSError *error)
+        {
+            completions++;
+            XCTAssertNil(result);
+            XCTAssertEqual(error, original);
+        }];
+        XCTAssertEqual(completions, 1U);
+    }
+}
+
+- (void)testDPoPServiceError_whenAnAdditionalResultExists_shouldNotReturnSuccess
+{
+    MSIDBrowserNativeMessageGetTokenRequest *request = self.request;
+    request.authScheme = [[MSIDAuthenticationSchemeDPoP alloc]
+        initWithSchemeParameters:@{@"token_type": @"DPoP", @"req_cnf": @"eyJraWQiOiJLZXktWCJ9"}];
+    MSIDInteractiveTokenRequestParameters *parameters = [MSIDInteractiveTokenRequestParameters new];
+    parameters.authScheme = request.authScheme;
+    NSError *original = MSIDCreateError(MSIDErrorDomain, MSIDErrorServerInvalidResponse,
+                                          @"Invalid binding.", nil, nil, nil, nil, nil, NO);
+    MSIDLocalSPATokenAcquirer *acquirer = [self acquirerWithResult:[MSIDTokenResult new] error:original];
+    __block NSUInteger completions = 0;
+    [acquirer acquireSilentWithParameters:parameters request:request context:nil
+                          completionBlock:^(MSIDSPATokenAcquisitionResult *result, NSError *error)
+    {
+        completions++;
+        XCTAssertNil(result);
+        XCTAssertEqual(error, original);
+    }];
+    XCTAssertEqual(completions, 1U);
 }
 
 @end

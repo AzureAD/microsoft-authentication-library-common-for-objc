@@ -36,6 +36,8 @@
 #import "MSIDAccount.h"
 #import "NSError+MSIDExtensions.h"
 #import "NSString+MSIDExtensions.h"
+#import "MSIDAuthenticationScheme.h"
+#import "MSIDOAuth2Constants.h"
 
 #if TARGET_OS_IPHONE
 #import "MSIDKeychainTokenCache.h"
@@ -71,6 +73,12 @@ static NSString *const MSID_LOCAL_SPA_ACQUIRER_LOG_PREFIX = @"[MSIDLocalSPAToken
                                                                         context:(nullable id<MSIDRequestContext>)context
                                                                           error:(NSError *_Nullable __autoreleasing *_Nullable)error
 {
+    if (request.authScheme.authScheme == MSIDAuthSchemeDPoP && request.authScheme.requiresBroker)
+    {
+        MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP requires native Broker acquisition while acquisition parity is disabled.", context.correlationId);
+        return nil;
+    }
+
     return [MSIDInteractiveTokenRequestParameters msidParametersWithGetTokenRequest:request
                                                                        requestType:MSIDRequestBrokeredType
                                                      boundAppRefreshTokenRequested:YES
@@ -96,10 +104,17 @@ static NSString *const MSID_LOCAL_SPA_ACQUIRER_LOG_PREFIX = @"[MSIDLocalSPAToken
         return;
     }
     silentRequest.requiresBoundRefreshToken = YES;
+    MSIDAuthenticationScheme *authScheme = [parameters.authScheme copy];
 
     [silentRequest executeRequestWithCompletion:^(MSIDTokenResult *result, NSError *error) {
         // Keep the request alive until its completion finishes.
         (void)silentRequest;
+
+        if (result && error && authScheme.authScheme == MSIDAuthSchemeDPoP)
+        {
+            completionBlock(nil, error);
+            return;
+        }
 
         if (result)
         {
@@ -114,6 +129,18 @@ static NSString *const MSID_LOCAL_SPA_ACQUIRER_LOG_PREFIX = @"[MSIDLocalSPAToken
         if ([error.domain isEqualToString:MSIDErrorDomain]
             && error.code == MSIDErrorBoundAppRefreshTokenRedemptionError)
         {
+            NSError *underlyingError = error.userInfo[NSUnderlyingErrorKey];
+            BOOL terminalDPoPError = authScheme.authScheme == MSIDAuthSchemeDPoP &&
+                ([underlyingError.msidOauthError isEqualToString:MSID_OAUTH2_ERROR_INVALID_DPOP_PROOF] ||
+                 [underlyingError.msidOauthError isEqualToString:MSID_OAUTH2_ERROR_USE_DPOP_NONCE] ||
+                 ([underlyingError.domain isEqualToString:MSIDErrorDomain] &&
+                  (underlyingError.code == MSIDErrorServerInvalidResponse || underlyingError.code == MSIDErrorInvalidInternalParameter)));
+            if (terminalDPoPError)
+            {
+                completionBlock(nil, underlyingError);
+                return;
+            }
+
             MSID_LOG_WITH_CTX(MSIDLogLevelInfo, context, @"%@ App-specific BART redemption failed; user interaction is required.", MSID_LOCAL_SPA_ACQUIRER_LOG_PREFIX);
             NSError *interactionRequiredError =
             MSIDCreateError(MSIDErrorDomain, MSIDErrorInteractionRequired,

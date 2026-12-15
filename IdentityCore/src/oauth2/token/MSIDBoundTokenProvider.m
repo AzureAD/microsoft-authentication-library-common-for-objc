@@ -33,6 +33,10 @@
 #import "MSIDError.h"
 #import "MSIDLogger+Internal.h"
 #import "NSString+MSIDExtensions.h"
+#import "MSIDAuthenticationScheme.h"
+#import "MSIDTokenResult.h"
+#import "MSIDAccessToken.h"
+#import "MSIDFlightManager.h"
 
 static NSString *const MSID_BOUND_TOKEN_PROVIDER_LOG_PREFIX = @"[MSIDBoundTokenProvider]";
 
@@ -78,6 +82,11 @@ static NSString *const MSID_BOUND_TOKEN_PROVIDER_LOG_PREFIX = @"[MSIDBoundTokenP
     if (!parameters)
     {
         MSID_LOG_WITH_CTX(MSIDLogLevelError, context, @"%@ Failed to build request parameters: %@", MSID_BOUND_TOKEN_PROVIDER_LOG_PREFIX, MSID_PII_LOG_MASKABLE(parametersError));
+        if (request.authScheme.authScheme == MSIDAuthSchemeDPoP && parametersError)
+        {
+            completionBlock(nil, parametersError);
+            return;
+        }
         NSError *error = MSIDCreateError(MSIDErrorDomain, MSIDErrorInvalidDeveloperParameter,
                                          @"Failed to build bound token request parameters.",
                                          nil, nil, parametersError, context.correlationId, nil, NO);
@@ -138,6 +147,15 @@ static NSString *const MSID_BOUND_TOKEN_PROVIDER_LOG_PREFIX = @"[MSIDBoundTokenP
         completionBlock(nil, error);
         return NO;
     }
+    if (request.authScheme.authScheme == MSIDAuthSchemeDPoP &&
+        (![MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_ENABLE_BROWSER_DPOP] ||
+         [MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_BROWSER_CORE_DISABLE_POP]))
+    {
+        NSError *error = nil;
+        MSIDFillAndLogError(&error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP browser native messaging is disabled.", context.correlationId);
+        completionBlock(nil, error);
+        return NO;
+    }
     return YES;
 }
 
@@ -146,6 +164,7 @@ static NSString *const MSID_BOUND_TOKEN_PROVIDER_LOG_PREFIX = @"[MSIDBoundTokenP
                               context:(nullable id<MSIDRequestContext>)context
                       completionBlock:(MSIDBoundTokenProviderCompletionBlock)completionBlock
 {
+    MSIDAuthenticationScheme *authScheme = [parameters.authScheme copy];
     [self.acquirer acquireSilentWithParameters:parameters
                                        request:request
                                        context:context
@@ -153,7 +172,8 @@ static NSString *const MSID_BOUND_TOKEN_PROVIDER_LOG_PREFIX = @"[MSIDBoundTokenP
         if (outcome)
         {
             [self completeWithOutcome:outcome
-                                error:nil
+                                error:error
+                           authScheme:authScheme
                               request:request
                               context:context
                       completionBlock:completionBlock];
@@ -179,6 +199,7 @@ static NSString *const MSID_BOUND_TOKEN_PROVIDER_LOG_PREFIX = @"[MSIDBoundTokenP
         }
         [self completeWithOutcome:nil
                             error:error
+                       authScheme:authScheme
                           request:request
                           context:context
                   completionBlock:completionBlock];
@@ -206,12 +227,14 @@ static NSString *const MSID_BOUND_TOKEN_PROVIDER_LOG_PREFIX = @"[MSIDBoundTokenP
         completionBlock(nil, error);
         return;
     }
+    MSIDAuthenticationScheme *authScheme = [parameters.authScheme copy];
     [self.acquirer acquireInteractiveWithParameters:parameters
                                             request:request
                                             context:context
                                     completionBlock:^(MSIDSPATokenAcquisitionResult *outcome, NSError *error) {
         [self completeWithOutcome:outcome
                             error:error
+                       authScheme:authScheme
                           request:request
                           context:context
                   completionBlock:completionBlock];
@@ -220,10 +243,17 @@ static NSString *const MSID_BOUND_TOKEN_PROVIDER_LOG_PREFIX = @"[MSIDBoundTokenP
 
 - (void)completeWithOutcome:(MSIDSPATokenAcquisitionResult *)outcome
                       error:(nullable NSError *)error
+                 authScheme:(MSIDAuthenticationScheme *)authScheme
                     request:(MSIDBrowserNativeMessageGetTokenRequest *)request
                     context:(nullable id<MSIDRequestContext>)context
             completionBlock:(MSIDBoundTokenProviderCompletionBlock)completionBlock
 {
+    if (error && authScheme.authScheme == MSIDAuthSchemeDPoP)
+    {
+        completionBlock(nil, error);
+        return;
+    }
+
     if (!outcome)
     {
         NSError *completionError = error
@@ -233,6 +263,16 @@ static NSString *const MSID_BOUND_TOKEN_PROVIDER_LOG_PREFIX = @"[MSIDBoundTokenP
         completionBlock(nil, completionError);
         return;
     }
+    if (authScheme.authScheme == MSIDAuthSchemeDPoP &&
+        (![authScheme matchAccessTokenKeyThumbprint:outcome.tokenResult.accessToken] ||
+         [NSString msidIsStringNilOrBlank:outcome.tokenResult.accessToken.accessToken]))
+    {
+        NSError *bindingError = nil;
+        MSIDFillAndLogError(&bindingError, MSIDErrorServerInvalidResponse, @"Browser DPoP result does not match the caller request.", context.correlationId);
+        completionBlock(nil, bindingError);
+        return;
+    }
+
     NSString *fallbackUpn = outcome.fallbackRequestAccountUpn;
     if ([NSString msidIsStringNilOrBlank:fallbackUpn])
     {

@@ -30,6 +30,7 @@
 #import "MSIDConstants.h"
 #import "MSIDPromptType_Internal.h"
 #import "MSIDAuthenticationSchemePop.h"
+#import "MSIDAuthenticationSchemeDPoP.h"
 #import "MSIDAuthScheme.h"
 #import "MSIDClaimsRequest.h"
 #import "MSIDFlightManager.h"
@@ -214,16 +215,29 @@ NSString *const MSID_BROWSER_NATIVE_MESSAGE_CLAIMS_KEY = @"claims";
     
     NSString *requestedTokenType = [requestJson msidStringObjectForKey:MSID_BROWSER_NATIVE_MESSAGE_TOKEN_TYPE_KEY];
     NSString *extraTokenType = [_extraParameters msidStringObjectForKey:MSID_BROWSER_NATIVE_MESSAGE_TOKEN_TYPE_KEY];
+    BOOL disablePop = [MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_BROWSER_CORE_DISABLE_POP];
     if (MSIDAuthSchemeTypeFromString(requestedTokenType) == MSIDAuthSchemeDPoP ||
-        MSIDAuthSchemeTypeFromString(extraTokenType) == MSIDAuthSchemeDPoP)
+        MSIDAuthSchemeTypeFromString(extraTokenType) == MSIDAuthSchemeDPoP ||
+        MSIDAuthSchemeTypeFromString([_extraParameters msidStringObjectForKey:MSID_OAUTH2_TOKEN_TYPE]) == MSIDAuthSchemeDPoP)
     {
-        MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP is not supported by browser native messaging.", self.correlationId);
-        return nil;
+        if (disablePop || ![MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_ENABLE_BROWSER_DPOP])
+        {
+            MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP browser native messaging is disabled.", self.correlationId);
+            return nil;
+        }
+        if (![requestJson msidAssertType:NSDictionary.class ofKey:MSID_BROWSER_NATIVE_MESSAGE_EXTRA_PARAMETERS_KEY required:NO error:error])
+        {
+            return nil;
+        }
+
+        _authScheme = [self dpopSchemeFromRequest:requestJson error:error];
+        if (!_authScheme)
+        {
+            return nil;
+        }
     }
 
-    BOOL disablePop = [MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_BROWSER_CORE_DISABLE_POP];
-    
-    if (!disablePop)
+    if (!_authScheme && !disablePop)
     {
         NSString *reqCnf = [requestJson msidStringObjectForKey:MSID_BROWSER_NATIVE_MESSAGE_REQUEST_CONFIRMATION_KEY] ?: [_extraParameters msidStringObjectForKey:MSID_BROWSER_NATIVE_MESSAGE_REQUEST_CONFIRMATION_KEY];
         // Read tokenType from the extra query parameters, falling back to the top-level request.
@@ -276,6 +290,53 @@ NSString *const MSID_BROWSER_NATIVE_MESSAGE_CLAIMS_KEY = @"claims";
     }
     
     return self;
+}
+
+- (MSIDAuthenticationScheme *)dpopSchemeFromRequest:(NSDictionary *)requestJson
+                                             error:(NSError *__autoreleasing *)error
+{
+    NSString *confirmation = nil;
+    BOOL hasTokenType = NO;
+    for (NSDictionary *location in @[requestJson, self.extraParameters ?: @{}])
+    {
+        if (location[MSID_BROWSER_NATIVE_MESSAGE_TOKEN_TYPE_KEY])
+        {
+            NSString *type = [location msidStringObjectForKey:MSID_BROWSER_NATIVE_MESSAGE_TOKEN_TYPE_KEY];
+            if (MSIDAuthSchemeTypeFromString(type) != MSIDAuthSchemeDPoP)
+            {
+                MSIDFillAndLogError(error, MSIDErrorInvalidInternalParameter, @"Conflicting browser DPoP token types.", self.correlationId);
+                return nil;
+            }
+            hasTokenType = YES;
+        }
+
+        if (location[MSID_BROWSER_NATIVE_MESSAGE_REQUEST_CONFIRMATION_KEY])
+        {
+            NSString *value = [location msidStringObjectForKey:MSID_BROWSER_NATIVE_MESSAGE_REQUEST_CONFIRMATION_KEY];
+            if ([NSString msidIsStringNilOrBlank:value] || (confirmation && ![confirmation isEqualToString:value]))
+            {
+                MSIDFillAndLogError(error, MSIDErrorInvalidInternalParameter, @"Invalid or conflicting browser DPoP confirmations.", self.correlationId);
+                return nil;
+            }
+            confirmation = value;
+        }
+    }
+
+    if (!hasTokenType)
+    {
+        MSIDFillAndLogError(error, MSIDErrorInvalidInternalParameter, @"Browser DPoP requires an explicit tokenType.", self.correlationId);
+        return nil;
+    }
+
+    NSDictionary *schemeParameters = @{MSID_OAUTH2_TOKEN_TYPE: MSID_OAUTH2_DPOP,
+                                        MSID_OAUTH2_REQUEST_CONFIRMATION: confirmation ?: @""};
+    MSIDAuthenticationSchemeDPoP *scheme = [[MSIDAuthenticationSchemeDPoP alloc] initWithJSONDictionary:schemeParameters error:error];
+    if (!scheme || ![scheme validateExtraTokenRequestParameters:self.extraParameters error:error])
+    {
+        return nil;
+    }
+
+    return scheme;
 }
 
 - (NSDictionary *)jsonDictionary

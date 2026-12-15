@@ -274,6 +274,9 @@ extern NSString * _Nonnull const MSID_FLIGHT_USE_AUTOLAYOUT_FOR_LOADING_INDICATO
 /// Owner: sedemche
 extern NSString * _Nonnull const MSID_FLIGHT_BROWSER_CORE_DISABLE_POP;
 
+/// Enables caller-key DPoP browser GetToken requests. Default: OFF; the browser PoP kill switch still applies.
+extern NSString * _Nonnull const MSID_FLIGHT_ENABLE_BROWSER_DPOP;
+
 /// Owner: sedemche
 extern NSString * _Nonnull const MSID_FLIGHT_BROWSER_CORE_DISABLE_CLAIMS;
 
