@@ -68,6 +68,12 @@ NSString *const MSID_BROWSER_NATIVE_MESSAGE_CLAIMS_KEY = @"claims";
 - (NSString *)description
 {
     __auto_type parentDescription = [super description];
+    NSMutableDictionary *extraParametersForLogging = [self.extraParameters mutableCopy];
+    if (self.authScheme.authScheme == MSIDAuthSchemeDPoP)
+    {
+        [extraParametersForLogging removeObjectsForKeys:@[MSID_BROWSER_NATIVE_MESSAGE_REQUEST_CONFIRMATION_KEY,
+                                                        MSID_OAUTH2_REQUEST_CONFIRMATION]];
+    }
     
     NSString *logMessage = @"%@ accountId: (homeAccountId: %@ displayableId: %@), clientId: %@, authority: %@, scopes: %@, redirectUri: %@, prompt: %@, isSts: %@, nonce: %@, state: %@ loginHint: %@, instanceAware: %@, extraParameters: %@, platformSequence: %@, canShowUI: %@";
     
@@ -84,7 +90,7 @@ NSString *const MSID_BROWSER_NATIVE_MESSAGE_CLAIMS_KEY = @"claims";
             _PII_NULLIFY(self.state),
             MSID_PII_LOG_EMAIL(self.loginHint),
             @(self.instanceAware),
-            [self.extraParameters msidJSONSerializeWithContext:nil],
+            [extraParametersForLogging msidJSONSerializeWithContext:nil],
             self.platformSequence,
             @(self.canShowUI)
     ];

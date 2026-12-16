@@ -1423,6 +1423,42 @@
     }
 }
 
+- (void)testDPoPRequestDescription_whenExtraParametersContainConfirmation_shouldRedactBothAliasesWithoutMutation
+{
+    [self enableBrowserDPoP];
+    NSString *confirmation = self.dpopConfirmation;
+    NSString *diagnosticValue = @"visible-browser-diagnostic";
+    NSArray<NSDictionary *> *placements = @[
+        @{@"extraParameters": @{@"tokenType": @"DPoP", @"reqCnf": confirmation, @"custom": diagnosticValue}},
+        @{@"tokenType": @"DPoP", @"reqCnf": confirmation,
+          @"extraParameters": @{@"token_type": @"dpop", @"req_cnf": confirmation, @"custom": diagnosticValue}},
+        @{@"extraParameters": @{@"tokenType": @"DPoP", @"reqCnf": confirmation,
+                                @"req_cnf": confirmation, @"custom": diagnosticValue}}
+    ];
+    for (NSDictionary *placement in placements)
+    {
+        NSError *error = nil;
+        MSIDBrowserNativeMessageGetTokenRequest *request = [self dpopRequestWithFields:placement error:&error];
+        XCTAssertNotNil(request);
+        XCTAssertNil(error);
+        if (!request)
+        {
+            return;
+        }
+        NSDictionary *acquisitionParameters = [request.authScheme.tokenEndpointParameters copy];
+
+        NSString *logMessage = [NSString stringWithFormat:@"Request: %@", request];
+
+        XCTAssertFalse([logMessage containsString:confirmation]);
+        XCTAssertFalse([logMessage containsString:@"reqCnf"]);
+        XCTAssertFalse([logMessage containsString:@"req_cnf"]);
+        XCTAssertTrue([logMessage containsString:diagnosticValue]);
+        XCTAssertEqualObjects(request.extraParameters, placement[@"extraParameters"]);
+        XCTAssertEqualObjects(request.authScheme.tokenEndpointParameters, acquisitionParameters);
+        XCTAssertEqualObjects(request.authScheme.tokenEndpointParameters[@"req_cnf"], confirmation);
+    }
+}
+
 - (void)testDPoPRequest_whenGateIsAbsentOrOffOrPoPIsDisabled_shouldFailClosed
 {
     for (NSDictionary *flights in @[@{},
