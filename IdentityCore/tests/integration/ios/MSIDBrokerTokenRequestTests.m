@@ -30,6 +30,7 @@
 #import "NSString+MSIDTestUtil.h"
 #import "MSIDCache.h"
 #import "MSIDIntuneInMemoryCacheDataSource.h"
+#import "MSIDIntuneUserDefaultsCacheDataSource.h"
 #import "MSIDIntuneEnrollmentIdsCache.h"
 #import "MSIDIntuneMAMResourcesCache.h"
 #import "MSIDClaimsRequest.h"
@@ -64,12 +65,20 @@
 
 - (void)setUp
 {
+    [super setUp];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    id previousEnrollment = [defaults objectForKey:MSID_INTUNE_ENROLLMENT_ID_KEY];
+    MSIDIntuneEnrollmentIdsCache *previousCache = MSIDIntuneEnrollmentIdsCache.sharedCache;
+    [self addTeardownBlock:^{
+        [defaults setObject:previousEnrollment forKey:MSID_INTUNE_ENROLLMENT_ID_KEY];
+        MSIDIntuneEnrollmentIdsCache.sharedCache = previousCache;
+    }];
+    [defaults removeObjectForKey:MSID_INTUNE_ENROLLMENT_ID_KEY];
     [self setBoundAppRefreshTokenFlight];
 }
 
 - (void)tearDown
 {
-    [MSIDIntuneEnrollmentIdsCache setSharedCache:[[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:[[MSIDIntuneInMemoryCacheDataSource alloc] initWithCache:[MSIDCache new]]]];
     [MSIDIntuneMAMResourcesCache setSharedCache:[[MSIDIntuneMAMResourcesCache alloc] initWithDataSource:[[MSIDIntuneInMemoryCacheDataSource alloc] initWithCache:[MSIDCache new]]]];
     [[MSIDBartFeatureUtil sharedInstance] setBartSupportInAppCache:NO];
     [super tearDown];
@@ -484,9 +493,26 @@
     XCTAssertEqualObjects(expectedResumeDictionary, request.resumeDictionary);
 }
 
+- (void)testBrokerRequest_whenOnlyBrokerHasEnrollment_omitsEnrollmentWithoutChangingBrokerCache
+{
+    NSDictionary *brokerMap = @{@"enrollment_ids": @[@{@"home_account_id": @"test-account", @"enrollment_id": @"broker-only"}]};
+    MSIDIntuneEnrollmentIdsCache *brokerCache = [[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:[MSIDIntuneInMemoryCacheDataSource new]];
+    XCTAssertTrue([brokerCache setEnrollmentIdsJsonDictionary:brokerMap context:nil error:nil]);
+    MSIDIntuneEnrollmentIdsCache.sharedCache = brokerCache;
+
+    MSIDBrokerTokenRequest *request = [[MSIDBrokerTokenRequest alloc] initWithRequestParameters:[self defaultTestParameters]
+                                                                                     brokerKey:@"brokerKey"
+                                                                        brokerApplicationToken:@"brokerApplicationToken"
+                                                                               sdkCapabilities:nil
+                                                                                         error:nil];
+    XCTAssertNotNil(request.brokerRequestURL);
+    XCTAssertNil(request.brokerRequestURL.msidQueryParameters[@"intune_enrollment_ids"]);
+    XCTAssertEqual(MSIDIntuneEnrollmentIdsCache.sharedCache, brokerCache);
+    XCTAssertEqualObjects([brokerCache enrollmentIdsJsonDictionaryWithContext:nil error:nil], brokerMap);
+}
+
 - (void)testInitBrokerRequest_whenParametersWithIntuneItems_shouldReturnValidPayload
 {
-    MSIDCache *inMemoryStorage = [MSIDCache new];
     __auto_type dictionary = @{
                                @"enrollment_ids": @[
                                        @{
@@ -505,10 +531,7 @@
                                            },
                                        ]
                                };
-    [inMemoryStorage setObject:dictionary forKey:@"intune_app_protection_enrollment_id_V1"];
-
-    __auto_type dataSource = [[MSIDIntuneInMemoryCacheDataSource alloc] initWithCache:inMemoryStorage];
-    [MSIDIntuneEnrollmentIdsCache setSharedCache:[[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:dataSource]];
+    [[MSIDIntuneUserDefaultsCacheDataSource new] setJsonDictionary:dictionary forKey:MSID_INTUNE_ENROLLMENT_ID_KEY];
 
     MSIDCache *resourceInMemoryStorage = [MSIDCache new];
     __auto_type resourceDict = @{
@@ -570,7 +593,6 @@
 
 - (void)testInitBrokerRequest_whenParametersWithNestedAuthItems_shouldReturnValidPayload
 {
-    MSIDCache *inMemoryStorage = [MSIDCache new];
     __auto_type dictionary = @{
             @"enrollment_ids": @[
                     @{
@@ -589,10 +611,7 @@
                     },
             ]
     };
-    [inMemoryStorage setObject:dictionary forKey:@"intune_app_protection_enrollment_id_V1"];
-
-    __auto_type dataSource = [[MSIDIntuneInMemoryCacheDataSource alloc] initWithCache:inMemoryStorage];
-    [MSIDIntuneEnrollmentIdsCache setSharedCache:[[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:dataSource]];
+    [[MSIDIntuneUserDefaultsCacheDataSource new] setJsonDictionary:dictionary forKey:MSID_INTUNE_ENROLLMENT_ID_KEY];
 
     MSIDCache *resourceInMemoryStorage = [MSIDCache new];
     __auto_type resourceDict = @{

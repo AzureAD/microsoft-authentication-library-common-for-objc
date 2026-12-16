@@ -50,7 +50,6 @@ NSString *const MSID_TOKEN_RESULT_BROKER_REQUEST_STARVATION_DURATION = @"broker_
 @property (nonatomic) id<MSIDCacheAccessor> tokenCache;
 @property (nonatomic, copy) MSIDRequestCompletionBlock requestCompletionBlock;
 @property (nonatomic) MSIDAccountMetadataCacheAccessor *accountMetadataCache;
-@property (nonatomic, readonly) MSIDIntuneEnrollmentIdsCache *enrollmentIdsCache;
 @property (nonatomic, readonly) MSIDIntuneMAMResourcesCache *mamResourcesCache;
 @property (nonatomic, readonly) MSIDSSOTokenResponseHandler *ssoTokenResponseHandler;
 @property (nonatomic) MSIDBrokerOperationSilentTokenRequest *operationRequest;
@@ -80,7 +79,6 @@ NSString *const MSID_TOKEN_RESULT_BROKER_REQUEST_STARVATION_DURATION = @"broker_
         _tokenCache = tokenCache;
         _ssoTokenResponseHandler = [MSIDSSOTokenResponseHandler new];
         _providerType = [[oauthFactory class] providerType];
-        _enrollmentIdsCache = [MSIDIntuneEnrollmentIdsCache sharedCache];
         _mamResourcesCache = [MSIDIntuneMAMResourcesCache sharedCache];
         _accountMetadataCache = accountMetadataCache;
 
@@ -170,8 +168,8 @@ NSString *const MSID_TOKEN_RESULT_BROKER_REQUEST_STARVATION_DURATION = @"broker_
             return;
         }
 
-        NSDictionary *enrollmentIds = [self.enrollmentIdsCache enrollmentIdsJsonDictionaryWithContext:self.requestParameters
-                                                                                                error:nil];
+        NSDictionary *enrollmentIds = [MSIDIntuneEnrollmentIdsCache clientEnrollmentIdsJsonDictionaryWithContext:self.requestParameters
+                                                                                                          error:nil];
 
         NSDictionary *mamResources = [self.mamResourcesCache resourcesJsonDictionaryWithContext:self.requestParameters
                                                                                           error:nil];

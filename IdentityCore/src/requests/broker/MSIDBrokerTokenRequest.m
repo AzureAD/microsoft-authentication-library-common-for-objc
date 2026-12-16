@@ -295,8 +295,8 @@
 - (NSString *)intuneEnrollmentIdsParameter
 {
     NSError *cacheError = nil;
-    NSDictionary *enrollmentIds = [[MSIDIntuneEnrollmentIdsCache sharedCache] enrollmentIdsJsonDictionaryWithContext:self.requestParameters
-                                                                                                               error:&cacheError];
+    NSDictionary *enrollmentIds = [MSIDIntuneEnrollmentIdsCache clientEnrollmentIdsJsonDictionaryWithContext:self.requestParameters
+                                                                                                       error:&cacheError];
 
     if (cacheError)
     {

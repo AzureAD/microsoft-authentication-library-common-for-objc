@@ -23,6 +23,7 @@
 
 #import "MSIDIntuneEnrollmentIdsCache.h"
 #import "MSIDIntuneInMemoryCacheDataSource.h"
+#import "MSIDIntuneUserDefaultsCacheDataSource.h"
 
 NSString *const MSID_INTUNE_ENROLLMENT_ID_ARRAY = @"enrollment_ids";
 NSString *const MSID_INTUNE_USER_ID = @"user_id";
@@ -40,6 +41,13 @@ static MSIDIntuneEnrollmentIdsCache *s_sharedCache;
 @end
 
 @implementation MSIDIntuneEnrollmentIdsCache
+
++ (NSDictionary *)clientEnrollmentIdsJsonDictionaryWithContext:(id<MSIDRequestContext>)context
+                                                        error:(NSError *__autoreleasing *)error
+{
+    MSIDIntuneEnrollmentIdsCache *clientCache = [[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:[MSIDIntuneUserDefaultsCacheDataSource new]];
+    return [clientCache enrollmentIdsJsonDictionaryWithContext:context error:error];
+}
 
 - (instancetype)initWithDataSource:(id<MSIDIntuneCacheDataSource>)dataSource
 {

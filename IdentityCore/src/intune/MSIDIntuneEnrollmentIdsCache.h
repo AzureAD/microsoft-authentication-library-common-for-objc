@@ -36,6 +36,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (class, strong) MSIDIntuneEnrollmentIdsCache *sharedCache;
 
+/// Reads the calling app's MAM enrollment map, independent of any cache installed for broker service.
++ (nullable NSDictionary *)clientEnrollmentIdsJsonDictionaryWithContext:(nullable id<MSIDRequestContext>)context
+                                                                  error:(NSError *__autoreleasing *)error;
+
 - (instancetype)initWithDataSource:(id<MSIDIntuneCacheDataSource>)dataSource;
 - (instancetype _Nullable)init NS_UNAVAILABLE;
 + (instancetype _Nullable)new NS_UNAVAILABLE;

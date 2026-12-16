@@ -47,7 +47,6 @@
 
 @property (nonatomic, copy) MSIDInteractiveRequestCompletionBlock requestCompletionBlock;
 @property (nonatomic, readonly) MSIDProviderType providerType;
-@property (nonatomic, readonly) MSIDIntuneEnrollmentIdsCache *enrollmentIdsCache;
 @property (nonatomic, readonly) MSIDIntuneMAMResourcesCache *mamResourcesCache;
 @property (nonatomic, readonly) MSIDSSOTokenResponseHandler *ssoTokenResponseHandler;
 @property (nonatomic) MSIDBrokerOperationInteractiveTokenRequest *operationRequest;
@@ -75,7 +74,6 @@
     {
         _ssoTokenResponseHandler = [MSIDSSOTokenResponseHandler new];
         _providerType = [oauthFactory.class providerType];
-        _enrollmentIdsCache = [MSIDIntuneEnrollmentIdsCache sharedCache];
         _mamResourcesCache = [MSIDIntuneMAMResourcesCache sharedCache];
     }
 
@@ -110,8 +108,8 @@
              return;
          }
         
-        NSDictionary *enrollmentIds = [self.enrollmentIdsCache enrollmentIdsJsonDictionaryWithContext:self.requestParameters
-                                                                                                error:nil];
+        NSDictionary *enrollmentIds = [MSIDIntuneEnrollmentIdsCache clientEnrollmentIdsJsonDictionaryWithContext:self.requestParameters
+                                                                                                          error:nil];
         NSDictionary *mamResources = [self.mamResourcesCache resourcesJsonDictionaryWithContext:self.requestParameters
                                                                                           error:nil];
         
