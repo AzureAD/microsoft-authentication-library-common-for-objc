@@ -787,6 +787,50 @@
     XCTAssertNil([webVC.capturedStartRequest valueForHTTPHeaderField:MSID_OAUTH2_SEC_MS_APP_ID_HEADER]);
 }
 
+- (void)testStartWithCompletionHandler_doesNotAttachSecMSAppIdToCustomHeadersOrIntermediateAuthorizeRequest
+{
+    MSIDFlightManagerMockProvider *flightProvider = [MSIDFlightManagerMockProvider new];
+    flightProvider.boolForKeyContainer = @{
+        MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA: @NO
+    };
+    MSIDFlightManager.sharedInstance.flightProvider = flightProvider;
+
+    NSURL *startURL = [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=12345678-1234-1234-1234-1234567890ab&scope=openid"];
+    MSIDCustomHeaderCapturingWebviewController *webVC = [[MSIDCustomHeaderCapturingWebviewController alloc]
+        initWithStartURL:startURL
+                  endURL:[NSURL URLWithString:@"msauth://redirect"]
+                 webview:nil
+           customHeaders:nil
+          platfromParams:nil
+                 context:nil];
+
+    MSIDTestCustomHeaderProvider *provider = [MSIDTestCustomHeaderProvider new];
+    provider.headersToReturn = @{ MSID_REFRESH_TOKEN_CREDENTIAL : @"FakeHeaderValue" };
+    webVC.customHeaderProvider = provider;
+
+    [webVC startWithCompletionHandler:^(__unused NSURL *callbackURL, __unused NSError *error) {}];
+
+    XCTAssertEqualObjects([webVC.capturedStartRequest valueForHTTPHeaderField:MSID_OAUTH2_SEC_MS_APP_ID_HEADER],
+                          @"12345678-1234-1234-1234-1234567890ab");
+    XCTAssertNil(webVC.customHeaders[MSID_OAUTH2_SEC_MS_APP_ID_HEADER]);
+
+    NSURLRequest *intermediateAuthorizeRequest = [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=intune-client-id&scope=openid"]];
+    MSIDWKNavigationActionMock *intermediateAction = [[MSIDWKNavigationActionMock alloc] initWithRequest:intermediateAuthorizeRequest];
+
+    XCTestExpectation *expectation = [self expectationWithDescription:@"intermediate authorize decision handler"];
+    __block WKNavigationActionPolicy capturedDecision = WKNavigationActionPolicyAllow;
+    [webVC decidePolicyForNavigationAction:intermediateAction webview:nil decisionHandler:^(WKNavigationActionPolicy decision) {
+        capturedDecision = decision;
+        [expectation fulfill];
+    }];
+    [self waitForExpectationsWithTimeout:1.0 handler:nil];
+
+    XCTAssertEqual(capturedDecision, WKNavigationActionPolicyCancel);
+    XCTAssertNotNil(webVC.capturedLoadRequest);
+    XCTAssertEqualObjects([webVC.capturedLoadRequest valueForHTTPHeaderField:MSID_REFRESH_TOKEN_CREDENTIAL], @"FakeHeaderValue");
+    XCTAssertNil([webVC.capturedLoadRequest valueForHTTPHeaderField:MSID_OAUTH2_SEC_MS_APP_ID_HEADER]);
+}
+
 @end
 
 #endif

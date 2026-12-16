@@ -488,11 +488,6 @@
     if (interactiveRequestParameters.isNewMobileOnboardingFlow || allowComplianceInAppAlways)
     {
         allQueryParams[MSID_IN_APP_KEY] = @"true";
-        if (![MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA])
-        {
-            [self appendBrowserCapabilitiesToParameters:allQueryParams
-                              embeddedWebviewController:embeddedWebviewController];
-        }
     }
 
     // Build the final request with all query params.
