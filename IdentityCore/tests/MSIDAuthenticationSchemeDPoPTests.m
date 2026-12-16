@@ -706,13 +706,9 @@ static MSIDDPoPTestController *s_dpopLocalController;
                                               raw:(NSString *)raw
                                         expiresIn:(NSTimeInterval)expiresIn
 {
-    NSString *idToken = [MSIDTestIdTokenUtil idTokenWithPreferredUsername:@"cache@example.invalid"
-                                                               subject:account.uid givenName:@"Cache" familyName:@"Test"
-                                                                  name:@"Cache Test" version:@"2.0" tid:account.utid];
     return [[MSIDAADV2TokenResponse alloc] initWithJSONDictionary:@{
         @"access_token": raw, @"token_type": @"DPoP", @"scope": scope,
         @"expires_on": [NSString stringWithFormat:@"%.0f", NSDate.date.timeIntervalSince1970 + expiresIn],
-        @"id_token": idToken,
         @"client_info": [@{@"uid": account.uid, @"utid": account.utid} msidBase64UrlJson]
     } error:nil];
 }
@@ -720,9 +716,12 @@ static MSIDDPoPTestController *s_dpopLocalController;
 - (void)saveValidatedCacheResponse:(MSIDAADV2TokenResponse *)response configuration:(MSIDConfiguration *)configuration
 {
     MSIDAADV2Oauth2Factory *factory = [MSIDAADV2Oauth2Factory new];
+    response.idToken = [MSIDTestIdTokenUtil idTokenWithPreferredUsername:@"cache@example.invalid"
+                                                              subject:@"cache-user" givenName:@"Cache" familyName:@"Test"
+                                                                 name:@"Cache Test" version:@"2.0" tid:configuration.authority.realm];
     NSError *error = nil;
     XCTAssertNotNil([[MSIDTokenResponseValidator new] validateTokenResponse:response oauthFactory:factory
-                                                              configuration:configuration requestAccount:nil correlationID:nil error:&error]);
+                                                              configuration:configuration requestAccount:self.account correlationID:NSUUID.UUID error:&error]);
     XCTAssertNil(error);
     XCTAssertTrue([self.cache saveTokensWithConfiguration:configuration response:response factory:factory context:nil error:&error]);
     XCTAssertNil(error);
@@ -737,9 +736,9 @@ static MSIDDPoPTestController *s_dpopLocalController;
         [self.dataSource reset];
         MSIDConfiguration *one = [self.configuration copy];
         one.authScheme = [self schemeForKey:@"Key-X"];
-        one.target = @"scope.one";
-        MSIDConfiguration *two = [one copy];
-        two.target = @"scope.two";
+        MSIDConfiguration *two = [[MSIDConfiguration alloc] initWithAuthority:one.authority redirectUri:one.redirectUri
+                                                                    clientId:one.clientId target:@"scope.two"];
+        two.authScheme = one.authScheme;
         MSIDConfiguration *sibling = [one copy];
         sibling.authScheme = [self schemeForKey:@"Key-Y"];
         [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:one.target raw:@"one" expiresIn:3600] configuration:one];
@@ -759,20 +758,22 @@ static MSIDDPoPTestController *s_dpopLocalController;
     MSIDConfiguration *second = [first copy];
     second.authority = [[MSIDAADAuthority alloc] initWithURL:[NSURL URLWithString:@"https://login.microsoftonline.com/other-tenant"]
                                                  rawTenant:nil context:nil error:nil];
-    MSIDAccountIdentifier *otherAccount = [[MSIDAccountIdentifier alloc] initWithDisplayableId:nil homeAccountId:@"test-account.other-tenant"];
     MSIDConfiguration *sibling = [first copy];
     sibling.authScheme = [self schemeForKey:@"Key-Y"];
     [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:first.target raw:@"tenant-one" expiresIn:3600] configuration:first];
-    [self saveValidatedCacheResponse:[self cacheResponseForAccount:otherAccount scope:second.target raw:@"tenant-two" expiresIn:3600] configuration:second];
+    [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:second.target raw:@"tenant-two" expiresIn:3600] configuration:second];
     [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:sibling.target raw:@"sibling" expiresIn:3600] configuration:sibling];
     [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:first.target raw:@"replacement" expiresIn:3600] configuration:first];
     MSIDAccessToken *replacement = [self.cache getAccessTokenForAccount:self.account configuration:first context:nil error:nil];
     XCTAssertEqualObjects(replacement.accessToken, @"replacement");
-    XCTAssertNil([self.cache getAccessTokenForAccount:self.account configuration:second context:nil error:nil]);
-    XCTAssertNil([self.cache getAccessTokenForAccount:otherAccount configuration:first context:nil error:nil]);
+    MSIDAccessToken *otherRealm = [self.cache getAccessTokenForAccount:self.account configuration:second context:nil error:nil];
+    XCTAssertEqualObjects(otherRealm.accessToken, @"tenant-two");
+    XCTAssertEqualObjects(otherRealm.realm, @"other-tenant");
+    XCTAssertEqualObjects(replacement.realm, @"test-tenant");
+    XCTAssertEqualObjects(otherRealm.accountIdentifier.homeAccountId, replacement.accountIdentifier.homeAccountId);
     XCTAssertTrue([self.cache removeToken:replacement context:nil error:nil]);
     XCTAssertNil([self.cache getAccessTokenForAccount:self.account configuration:first context:nil error:nil]);
-    XCTAssertEqualObjects([self.cache getAccessTokenForAccount:otherAccount configuration:second context:nil error:nil].accessToken, @"tenant-two");
+    XCTAssertEqualObjects([self.cache getAccessTokenForAccount:self.account configuration:second context:nil error:nil].accessToken, @"tenant-two");
     XCTAssertEqualObjects([self.cache getAccessTokenForAccount:self.account configuration:sibling context:nil error:nil].accessToken, @"sibling");
 }
 
@@ -790,10 +791,9 @@ static MSIDDPoPTestController *s_dpopLocalController;
         MSIDConfiguration *otherTenant = [expired copy];
         otherTenant.authority = [[MSIDAADAuthority alloc] initWithURL:[NSURL URLWithString:@"https://login.microsoftonline.com/other-tenant"]
                                                           rawTenant:nil context:nil error:nil];
-        MSIDAccountIdentifier *otherAccount = [[MSIDAccountIdentifier alloc] initWithDisplayableId:nil homeAccountId:@"test-account.other-tenant"];
         [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:expired.target raw:@"expired" expiresIn:-3600] configuration:expired];
         [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:sibling.target raw:@"unexpired-sibling" expiresIn:3600] configuration:sibling];
-        [self saveValidatedCacheResponse:[self cacheResponseForAccount:otherAccount scope:otherTenant.target raw:@"other-tenant" expiresIn:3600] configuration:otherTenant];
+        [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:otherTenant.target raw:@"other-tenant" expiresIn:3600] configuration:otherTenant];
         MSIDRefreshToken *refreshToken = [MSIDRefreshToken new];
         refreshToken.environment = expired.authority.environment;
         refreshToken.clientId = expired.clientId;
@@ -841,7 +841,7 @@ static MSIDDPoPTestController *s_dpopLocalController;
         XCTAssertTrue([self.cache.accountCredentialCache removeExpiredAccessTokensCredentialsWithQuery:query context:nil error:nil]);
         XCTAssertNil([self.cache getAccessTokenForAccount:self.account configuration:expired context:nil error:nil]);
         XCTAssertEqualObjects([self.cache getAccessTokenForAccount:self.account configuration:sibling context:nil error:nil].accessToken, @"unexpired-sibling");
-        XCTAssertEqualObjects([self.cache getAccessTokenForAccount:otherAccount configuration:otherTenant context:nil error:nil].accessToken, @"other-tenant");
+        XCTAssertEqualObjects([self.cache getAccessTokenForAccount:self.account configuration:otherTenant context:nil error:nil].accessToken, @"other-tenant");
         XCTAssertEqualObjects([self.cache getRefreshTokenWithAccount:self.account familyId:nil configuration:expired context:nil error:nil].refreshToken, @"surviving-refresh-token");
     }
 }

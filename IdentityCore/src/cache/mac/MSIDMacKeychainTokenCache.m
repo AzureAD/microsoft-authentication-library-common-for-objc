@@ -1353,11 +1353,25 @@ static NSString *kLoginKeychainEmptyKey = @"LoginKeychainEmpty";
     self.sharedStorageItem = [MSIDMacCredentialStorageItem new];
 
     // Clear disk cache
-    BOOL result = [self clearWithAttributes:self.defaultCacheQuery context:context error:error];
+    NSError *legacyError = nil;
+    BOOL result = [self clearWithAttributes:self.defaultCacheQuery context:context error:&legacyError];
+    NSError *firstError = result ? nil : legacyError;
     if (!self.usesDPoPNamespace)
     {
-        MSIDMacKeychainTokenCache *cache = [self dpopCacheWithError:error];
-        result &= cache && [cache clearWithContext:context error:error];
+        NSError *namespaceError = nil;
+        MSIDMacKeychainTokenCache *cache = [self dpopCacheWithError:&namespaceError];
+        if (!cache || ![cache clearWithContext:context error:&namespaceError])
+        {
+            result = NO;
+            if (!firstError)
+            {
+                firstError = namespaceError;
+            }
+        }
+    }
+    if (!result && error)
+    {
+        *error = firstError;
     }
     if (result)
     {

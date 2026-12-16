@@ -174,8 +174,13 @@ clientBrokerKeyCapabilityNotSupported:(__unused BOOL)clientBrokerKeyCapabilityNo
 
 - (MSIDAADV2TokenResponse *)responseForType:(NSString *)type key:(NSString *)key rawToken:(NSString *)rawToken
 {
+    return [self responseForType:type key:key rawToken:rawToken scope:@"user.read openid profile"];
+}
+
+- (MSIDAADV2TokenResponse *)responseForType:(NSString *)type key:(NSString *)key rawToken:(NSString *)rawToken scope:(NSString *)scope
+{
     NSMutableDictionary *json = [@{@"access_token": rawToken,
-                                   @"scope": @"user.read openid profile",
+                                   @"scope": scope,
                                    @"expires_in": @"3600",
                                    @"client_info": [@"{\"uid\":\"uid\",\"utid\":\"utid\"}" msidBase64UrlEncode]} mutableCopy];
     json[@"token_type"] = type;
@@ -319,8 +324,8 @@ clientBrokerKeyCapabilityNotSupported:(__unused BOOL)clientBrokerKeyCapabilityNo
             MSIDBrokerOperationTokenResponse *operation = [[MSIDBrokerOperationTokenResponse alloc] initWithDeviceInfo:nil];
             operation.tokenResponse = [self responseForType:type key:@"Key-X" rawToken:@"valid-primary"];
             operation.additionalTokenResponse = [self responseForType:wrongKey.boolValue ? type : wrongType
-                                                                  key:wrongKey.boolValue ? @"key-x" : @"Key-X" rawToken:@"invalid-additional"];
-            operation.additionalTokenResponse.scope = @"scope.additional";
+                                                                  key:wrongKey.boolValue ? @"key-x" : @"Key-X"
+                                                             rawToken:@"invalid-additional" scope:@"scope.additional"];
             __block NSUInteger completions = 0;
             [[MSIDSSOTokenResponseHandler new] handleOperationResponse:operation requestParameters:parameters
                 tokenResponseValidator:[MSIDTokenResponseValidator new] oauthFactory:[MSIDAADV2Oauth2Factory new]
@@ -333,9 +338,11 @@ clientBrokerKeyCapabilityNotSupported:(__unused BOOL)clientBrokerKeyCapabilityNo
             }];
             XCTAssertEqual(completions, 1U);
             XCTAssertEqualObjects([self.cache getAccessTokenForAccount:request.accountId configuration:parameters.msidConfiguration context:nil error:nil].accessToken, @"valid-primary");
-            MSIDConfiguration *additional = [parameters.msidConfiguration copy];
-            additional.target = @"scope.additional";
+            MSIDConfiguration *additional = [[MSIDConfiguration alloc] initWithAuthority:parameters.authority
+                redirectUri:parameters.redirectUri clientId:parameters.clientId target:@"scope.additional"];
+            additional.authScheme = [parameters.authScheme copy];
             XCTAssertNil([self.cache getAccessTokenForAccount:request.accountId configuration:additional context:nil error:nil]);
+            XCTAssertEqual([self.cache allTokensWithContext:nil error:nil].count, 1U, @"primary=%@ wrongKey=%@", type, wrongKey);
         }
     }
 }
@@ -349,8 +356,7 @@ clientBrokerKeyCapabilityNotSupported:(__unused BOOL)clientBrokerKeyCapabilityNo
         self.cache = [[MSIDDefaultTokenCacheAccessor alloc] initWithDataSource:[MSIDTestCacheDataSource new] otherCacheAccessors:nil];
         MSIDBrokerOperationTokenResponse *operation = [[MSIDBrokerOperationTokenResponse alloc] initWithDeviceInfo:nil];
         operation.tokenResponse = [self responseForType:primaryType key:@"key-x" rawToken:@"invalid-primary"];
-        operation.additionalTokenResponse = [self responseForType:@"DPoP" key:@"Key-X" rawToken:@"valid-additional"];
-        operation.additionalTokenResponse.scope = @"scope.additional";
+        operation.additionalTokenResponse = [self responseForType:@"DPoP" key:@"Key-X" rawToken:@"valid-additional" scope:@"scope.additional"];
         __block NSUInteger completions = 0;
         [[MSIDSSOTokenResponseHandler new] handleOperationResponse:operation requestParameters:parameters
             tokenResponseValidator:[MSIDTokenResponseValidator new] oauthFactory:[MSIDAADV2Oauth2Factory new]
@@ -363,8 +369,9 @@ clientBrokerKeyCapabilityNotSupported:(__unused BOOL)clientBrokerKeyCapabilityNo
         }];
         XCTAssertEqual(completions, 1U);
         XCTAssertNil([self.cache getAccessTokenForAccount:request.accountId configuration:parameters.msidConfiguration context:nil error:nil]);
-        MSIDConfiguration *additional = [parameters.msidConfiguration copy];
-        additional.target = @"scope.additional";
+        MSIDConfiguration *additional = [[MSIDConfiguration alloc] initWithAuthority:parameters.authority
+            redirectUri:parameters.redirectUri clientId:parameters.clientId target:@"scope.additional"];
+        additional.authScheme = [parameters.authScheme copy];
         XCTAssertEqualObjects([self.cache getAccessTokenForAccount:request.accountId configuration:additional context:nil error:nil].accessToken, @"valid-additional");
     }
 }
