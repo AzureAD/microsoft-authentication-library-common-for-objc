@@ -77,6 +77,28 @@
 #import "MSIDAccount.h"
 #import "MSIDTestIdTokenUtil.h"
 #import "NSDictionary+MSIDTestUtil.h"
+#import "MSIDBrokerOperationInteractiveTokenRequest.h"
+
+#if MSID_ENABLE_SSO_EXTENSION
+@interface MSIDDPoPLoggingTestInteractiveRequest : MSIDBrokerOperationInteractiveTokenRequest
+@end
+
+@implementation MSIDDPoPLoggingTestInteractiveRequest
+
++ (BOOL)fillRequest:(MSIDBrokerOperationRequest *)request
+ keychainAccessGroup:(__unused NSString *)keychainAccessGroup
+     clientMetadata:(__unused NSDictionary *)clientMetadata
+clientBrokerKeyCapabilityNotSupported:(__unused BOOL)clientBrokerKeyCapabilityNotSupported
+            context:(id<MSIDRequestContext>)context
+{
+    request.brokerKey = @"existing-in-memory-native-transport-key";
+    request.protocolVersion = 4;
+    request.correlationId = context.correlationId;
+    return YES;
+}
+
+@end
+#endif
 
 @interface MSIDTokenResponseValidator (DPoPTests)
 - (MSIDTokenResult *)createTokenResultFromResponse:(MSIDTokenResponse *)response
@@ -459,10 +481,104 @@ static MSIDDPoPTestController *s_dpopLocalController;
         XCTAssertEqualObjects(masked[MSID_OAUTH2_TOKEN_TYPE], type);
     }
     parameters[MSID_OAUTH2_TOKEN_TYPE] = @"Pop";
+    NSDictionary *masked = [parameters msidMaskedRequestDictionary];
+    XCTAssertNil(masked[MSID_OAUTH2_REQUEST_CONFIRMATION]);
+    XCTAssertNil(masked[MSID_BROKER_EXTRA_QUERY_PARAM_KEY]);
+    XCTAssertEqualObjects(parameters[MSID_OAUTH2_REQUEST_CONFIRMATION], confirmation);
+    XCTAssertNotNil(parameters[MSID_BROKER_EXTRA_QUERY_PARAM_KEY]);
+
+    parameters[MSID_BROKER_EXTRA_QUERY_PARAM_KEY] = [@{
+        MSID_OAUTH2_TOKEN_TYPE: MSID_OAUTH2_POP,
+        MSID_OAUTH2_REQUEST_CONFIRMATION: confirmation
+    } msidWWWFormURLEncode];
     XCTAssertNotNil([parameters msidMaskedRequestDictionary][MSID_OAUTH2_REQUEST_CONFIRMATION]);
     XCTAssertEqualObjects([parameters msidMaskedRequestDictionary][MSID_BROKER_EXTRA_QUERY_PARAM_KEY],
                           parameters[MSID_BROKER_EXTRA_QUERY_PARAM_KEY]);
 }
+
+#if MSID_ENABLE_SSO_EXTENSION
+- (void)testRequestLogging_whenOnlyEncodedExtrasSelectDPoP_shouldMaskConfirmationWithoutPromotingScheme
+{
+    NSString *confirmation = [self parametersForKey:@"synthetic-logging-key"][MSID_OAUTH2_REQUEST_CONFIRMATION];
+    MSIDAuthenticationSchemePop *popScheme = [[MSIDAuthenticationSchemePop alloc] initWithSchemeParameters:@{
+        MSID_OAUTH2_TOKEN_TYPE: MSID_OAUTH2_POP,
+        MSID_OAUTH2_REQUEST_CONFIRMATION: confirmation
+    }];
+    XCTAssertNotNil(popScheme);
+    if (!popScheme)
+    {
+        return;
+    }
+
+    NSArray<NSDictionary *> *cases = @[
+        @{@"scheme": [MSIDAuthenticationScheme new], @"extraType": MSID_OAUTH2_DPOP, @"mask": @YES},
+        @{@"scheme": popScheme, @"extraType": MSID_OAUTH2_DPOP, @"mask": @YES},
+        @{@"scheme": popScheme, @"extraType": MSID_OAUTH2_POP, @"mask": @NO}
+    ];
+    for (NSDictionary *testCase in cases)
+    {
+        MSIDAuthenticationScheme *scheme = testCase[@"scheme"];
+        NSDictionary *extras = @{MSID_OAUTH2_TOKEN_TYPE: testCase[@"extraType"],
+                                 MSID_OAUTH2_REQUEST_CONFIRMATION: confirmation};
+        MSIDDPoPTestInteractiveParameters *parameters = [self routingParameters];
+        parameters.authScheme = scheme;
+        parameters.accountIdentifier = self.account;
+        parameters.extraURLQueryParameters = extras;
+        NSError *error = nil;
+        XCTAssertTrue([parameters validateParametersWithError:&error]);
+        XCTAssertNil(error);
+
+        MSIDBrokerOperationInteractiveTokenRequest *request =
+            [MSIDDPoPLoggingTestInteractiveRequest tokenRequestWithParameters:parameters
+                                                               providerType:MSIDProviderTypeAADV2
+                                                              enrollmentIds:nil
+                                                               mamResources:nil
+                                                            requestSentDate:[NSDate date]];
+        NSDictionary *serialized = request.jsonDictionary;
+        XCTAssertNotNil(serialized);
+        if (!serialized)
+        {
+            return;
+        }
+        NSDictionary *serializedExtras = [NSDictionary msidDictionaryFromWWWFormURLEncodedString:serialized[MSID_BROKER_EXTRA_QUERY_PARAM_KEY]];
+        XCTAssertEqualObjects(serializedExtras[MSID_OAUTH2_TOKEN_TYPE], extras[MSID_OAUTH2_TOKEN_TYPE]);
+        XCTAssertEqualObjects(serializedExtras[MSID_OAUTH2_REQUEST_CONFIRMATION], confirmation);
+
+        MSIDBrokerOperationInteractiveTokenRequest *restored =
+            [[MSIDBrokerOperationInteractiveTokenRequest alloc] initWithJSONDictionary:serialized error:&error];
+
+        XCTAssertNotNil(restored);
+        XCTAssertNil(error);
+        if (!restored)
+        {
+            return;
+        }
+        XCTAssertEqual(restored.configuration.authScheme.authScheme, scheme.authScheme);
+        XCTAssertNotEqual(restored.configuration.authScheme.authScheme, MSIDAuthSchemeDPoP);
+        XCTAssertFalse(restored.allowAnyExtraURLQueryParameters);
+        XCTAssertEqualObjects(restored.extraQueryParameters, request.extraQueryParameters);
+        if (scheme.authScheme == MSIDAuthSchemeBearer)
+        {
+            XCTAssertNil(serialized[MSID_OAUTH2_TOKEN_TYPE]);
+        }
+        else
+        {
+            XCTAssertEqualObjects(serialized[MSID_OAUTH2_TOKEN_TYPE], MSID_OAUTH2_POP);
+        }
+
+        for (MSIDBrokerOperationInteractiveTokenRequest *candidate in @[request, restored])
+        {
+            NSString *protectedLog = candidate.logInfo;
+            XCTAssertNotNil(protectedLog);
+            BOOL retainsConfirmation = [protectedLog containsString:confirmation];
+            XCTAssertEqual(retainsConfirmation, ![testCase[@"mask"] boolValue]);
+            XCTAssertEqualObjects(candidate.jsonDictionary[MSID_BROKER_EXTRA_QUERY_PARAM_KEY],
+                                  serialized[MSID_BROKER_EXTRA_QUERY_PARAM_KEY]);
+        }
+        XCTAssertEqualObjects(parameters.extraURLQueryParameters, extras);
+    }
+}
+#endif
 
 - (void)testFactory_whenConfirmationMalformed_shouldFailWithError
 {
