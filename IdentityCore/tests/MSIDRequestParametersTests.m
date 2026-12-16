@@ -68,7 +68,7 @@
         parameters.target = @"primary.scope";
         MSIDRequestParameters *copied = [parameters copy];
         XCTAssertEqual(copied.authScheme.authScheme, scheme.authScheme);
-        XCTAssertTrue([copied.authScheme isKindOfClass:scheme.class]);
+        XCTAssertEqual(copied.authScheme.class, scheme.class);
         XCTAssertEqualObjects(copied.authScheme.schemeParameters, scheme.schemeParameters);
 
         copied.target = @"additional.scope";
