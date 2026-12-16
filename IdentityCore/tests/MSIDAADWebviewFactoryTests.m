@@ -980,4 +980,48 @@
     XCTAssertFalse([response isKindOfClass:MSIDSwitchBrowserResponse.class]);
 }
 
+#if !MSID_EXCLUDE_WEBKIT
+- (void)testEmbeddedWebviewFromConfiguration_snapshotsDisableMobileOnboardingDunaPerFlow
+{
+    MSIDAADWebviewFactory *factory = [MSIDAADWebviewFactory new];
+    MSIDBaseWebRequestConfiguration *config = [[MSIDBaseWebRequestConfiguration alloc]
+        initWithStartURL:[NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=test-client"]
+          endRedirectUri:@"msauth://redirect"
+                   state:@"state"
+      ignoreInvalidState:NO];
+
+    MSIDFlightManagerMockProvider *flightProvider = [MSIDFlightManagerMockProvider new];
+    flightProvider.boolForKeyContainer = @{
+        MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA: @NO
+    };
+    MSIDFlightManager.sharedInstance.flightProvider = flightProvider;
+
+    MSIDOAuth2EmbeddedWebviewController *firstFlowController = (MSIDOAuth2EmbeddedWebviewController *)[factory embeddedWebviewFromConfiguration:config
+                                                                                                                                  customWebview:nil
+                                                                                                           externalDecidePolicyForBrowserAction:nil
+                                                                                                                                        context:nil];
+    XCTAssertTrue([firstFlowController isKindOfClass:MSIDOAuth2EmbeddedWebviewController.class]);
+    XCTAssertFalse(firstFlowController.disableMobileOnboardingDuna);
+
+    flightProvider.boolForKeyContainer = @{
+        MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA: @YES
+    };
+
+    // Mid-flow ECS change must not affect the first controller, while the next flow resolves the new value.
+    XCTAssertFalse(firstFlowController.disableMobileOnboardingDuna);
+
+    MSIDOAuth2EmbeddedWebviewController *secondFlowController = (MSIDOAuth2EmbeddedWebviewController *)[factory embeddedWebviewFromConfiguration:config
+                                                                                                                                   customWebview:nil
+                                                                                                            externalDecidePolicyForBrowserAction:nil
+                                                                                                                                         context:nil];
+    XCTAssertTrue(secondFlowController.disableMobileOnboardingDuna);
+
+    flightProvider.boolForKeyContainer = @{
+        MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA: @NO
+    };
+
+    XCTAssertTrue(secondFlowController.disableMobileOnboardingDuna);
+}
+#endif
+
 @end

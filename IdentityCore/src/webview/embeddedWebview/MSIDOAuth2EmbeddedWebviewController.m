@@ -177,7 +177,7 @@ NSString *const SDM_CAMERA_CONSENT_PROMPT_SUPPRESS_KEY = @"Microsoft.Broker.Feat
             [request addValue:self.customHeaders[headerKey] forHTTPHeaderField:headerKey];
 
         // Attach Sec-MS-AppId once on the initial authorize request to identify the native owner app.
-        if (![MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA])
+        if (!self.disableMobileOnboardingDuna)
         {
             NSString *clientId = [self.startURL msidQueryParameters][MSID_OAUTH2_CLIENT_ID];
             if (clientId.length > 0)

@@ -742,30 +742,7 @@
 
 - (void)testStartWithCompletionHandler_whenDunaKillSwitchDisabled_attachesSecMSAppIdHeader
 {
-    MSIDFlightManagerMockProvider *flightProvider = [MSIDFlightManagerMockProvider new];
-    flightProvider.boolForKeyContainer = @{
-        MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA: @NO
-    };
-    MSIDFlightManager.sharedInstance.flightProvider = flightProvider;
-
-    NSURL *startURL = [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=12345678-1234-1234-1234-1234567890ab&scope=openid"];
-    MSIDCustomHeaderCapturingWebviewController *webVC = [[MSIDCustomHeaderCapturingWebviewController alloc]
-        initWithStartURL:startURL
-                  endURL:[NSURL URLWithString:@"msauth://redirect"]
-                 webview:nil
-           customHeaders:nil
-          platfromParams:nil
-                 context:nil];
-
-    [webVC startWithCompletionHandler:^(__unused NSURL *callbackURL, __unused NSError *error) {}];
-
-    XCTAssertNotNil(webVC.capturedStartRequest);
-    XCTAssertEqualObjects([webVC.capturedStartRequest valueForHTTPHeaderField:MSID_OAUTH2_SEC_MS_APP_ID_HEADER],
-                          @"12345678-1234-1234-1234-1234567890ab");
-}
-
-- (void)testStartWithCompletionHandler_whenDunaKillSwitchEnabled_doesNotAttachSecMSAppIdHeader
-{
+    // Verify the controller uses its snapshotted property even if MSIDFlightManager changes mid-flow.
     MSIDFlightManagerMockProvider *flightProvider = [MSIDFlightManagerMockProvider new];
     flightProvider.boolForKeyContainer = @{
         MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA: @YES
@@ -780,14 +757,16 @@
            customHeaders:nil
           platfromParams:nil
                  context:nil];
+    webVC.disableMobileOnboardingDuna = NO;
 
     [webVC startWithCompletionHandler:^(__unused NSURL *callbackURL, __unused NSError *error) {}];
 
     XCTAssertNotNil(webVC.capturedStartRequest);
-    XCTAssertNil([webVC.capturedStartRequest valueForHTTPHeaderField:MSID_OAUTH2_SEC_MS_APP_ID_HEADER]);
+    XCTAssertEqualObjects([webVC.capturedStartRequest valueForHTTPHeaderField:MSID_OAUTH2_SEC_MS_APP_ID_HEADER],
+                          @"12345678-1234-1234-1234-1234567890ab");
 }
 
-- (void)testStartWithCompletionHandler_doesNotAttachSecMSAppIdToCustomHeadersOrIntermediateAuthorizeRequest
+- (void)testStartWithCompletionHandler_whenDunaKillSwitchEnabled_doesNotAttachSecMSAppIdHeader
 {
     MSIDFlightManagerMockProvider *flightProvider = [MSIDFlightManagerMockProvider new];
     flightProvider.boolForKeyContainer = @{
@@ -803,6 +782,25 @@
            customHeaders:nil
           platfromParams:nil
                  context:nil];
+    webVC.disableMobileOnboardingDuna = YES;
+
+    [webVC startWithCompletionHandler:^(__unused NSURL *callbackURL, __unused NSError *error) {}];
+
+    XCTAssertNotNil(webVC.capturedStartRequest);
+    XCTAssertNil([webVC.capturedStartRequest valueForHTTPHeaderField:MSID_OAUTH2_SEC_MS_APP_ID_HEADER]);
+}
+
+- (void)testStartWithCompletionHandler_doesNotAttachSecMSAppIdToCustomHeadersOrIntermediateAuthorizeRequest
+{
+    NSURL *startURL = [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=12345678-1234-1234-1234-1234567890ab&scope=openid"];
+    MSIDCustomHeaderCapturingWebviewController *webVC = [[MSIDCustomHeaderCapturingWebviewController alloc]
+        initWithStartURL:startURL
+                  endURL:[NSURL URLWithString:@"msauth://redirect"]
+                 webview:nil
+           customHeaders:nil
+          platfromParams:nil
+                 context:nil];
+    webVC.disableMobileOnboardingDuna = NO;
 
     MSIDTestCustomHeaderProvider *provider = [MSIDTestCustomHeaderProvider new];
     provider.headersToReturn = @{ MSID_REFRESH_TOKEN_CREDENTIAL : @"FakeHeaderValue" };

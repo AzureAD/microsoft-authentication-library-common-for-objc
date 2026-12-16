@@ -208,7 +208,7 @@
 
     // Add enrollment-specific parameters.
     allQueryParams[MSID_IN_APP_KEY] = @"true";
-    if ([MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA])
+    if (!embeddedWebviewController || embeddedWebviewController.disableMobileOnboardingDuna)
     {
         allQueryParams[MSID_OAUTH2_WEBAUTHN_QUERY_PARAM] = @"1";
     }

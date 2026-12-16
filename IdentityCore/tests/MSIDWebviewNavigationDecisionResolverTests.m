@@ -1558,8 +1558,9 @@
 
 - (void)testEnrollURL_whenDunaKillSwitchDisabled_forwardsBrowserCapabilitiesFromStartURL
 {
+    // Even if ECS flips mid-flow, the resolver must reuse the controller's snapshotted property.
     self.flightProvider.boolForKeyContainer = @{
-        MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA: @NO
+        MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA: @YES
     };
 
     MSIDInteractiveRequestParameters *context = [MSIDInteractiveRequestParameters new];
@@ -1572,6 +1573,7 @@
                                                         customHeaders:nil
                                                        platfromParams:nil
                                                               context:context];
+    controller.disableMobileOnboardingDuna = NO;
 
     NSURLComponents *outerComponents = [NSURLComponents new];
     outerComponents.scheme = MSID_SCHEME_MSAUTH;
@@ -1592,7 +1594,7 @@
 - (void)testEnrollURL_whenDunaKillSwitchEnabled_revertsToHardcodedWebAuthnWithoutSwitchBrowser
 {
     self.flightProvider.boolForKeyContainer = @{
-        MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA: @YES
+        MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA: @NO
     };
 
     MSIDInteractiveRequestParameters *context = [MSIDInteractiveRequestParameters new];
@@ -1605,6 +1607,7 @@
                                                         customHeaders:nil
                                                        platfromParams:nil
                                                               context:context];
+    controller.disableMobileOnboardingDuna = YES;
 
     NSURLComponents *outerComponents = [NSURLComponents new];
     outerComponents.scheme = MSID_SCHEME_MSAUTH;
@@ -1622,12 +1625,26 @@
     XCTAssertEqual([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:decision.request.URL].count, 0);
 }
 
+- (void)testEnrollURL_whenEmbeddedWebviewControllerIsNil_revertsToHardcodedWebAuthn
+{
+    NSURLComponents *outerComponents = [NSURLComponents new];
+    outerComponents.scheme = MSID_SCHEME_MSAUTH;
+    outerComponents.host = MSID_MDM_ENROLL_HOST;
+    outerComponents.queryItems = @[
+        [NSURLQueryItem queryItemWithName:MSID_INTUNE_URL_KEY value:@"https://portal.manage.microsoft.com/enroll"]
+    ];
+
+    MSIDWebviewNavigationDecision *decision = [self.resolver resolveDecisionForURL:outerComponents.URL
+                                                         embeddedWebviewController:nil
+                                                                 additionalHeaders:nil];
+
+    XCTAssertEqual(decision.type, MSIDWebviewNavigationDecisionLoadRequest);
+    XCTAssertEqualObjects([self queryItemsNamed:MSID_OAUTH2_WEBAUTHN_QUERY_PARAM inURL:decision.request.URL].firstObject.value, @"1");
+    XCTAssertEqual([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:decision.request.URL].count, 0);
+}
+
 - (void)testEnrollURL_whenPrimaryAppDoesNotAdvertiseWebAuthn_doesNotAddWebAuthn
 {
-    self.flightProvider.boolForKeyContainer = @{
-        MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA: @NO
-    };
-
     MSIDInteractiveRequestParameters *context = [MSIDInteractiveRequestParameters new];
     context.isNewMobileOnboardingFlow = YES;
     NSURL *startURL = [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?switch_browser=1"];
@@ -1638,6 +1655,7 @@
                                                         customHeaders:nil
                                                        platfromParams:nil
                                                               context:context];
+    controller.disableMobileOnboardingDuna = NO;
 
     NSURLComponents *outerComponents = [NSURLComponents new];
     outerComponents.scheme = MSID_SCHEME_MSAUTH;
@@ -1657,10 +1675,6 @@
 
 - (void)testEnrollURL_whenPrimaryAppAdvertisesNoCapabilities_doesNotAddBrowserCapabilities
 {
-    self.flightProvider.boolForKeyContainer = @{
-        MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA: @NO
-    };
-
     MSIDInteractiveRequestParameters *context = [MSIDInteractiveRequestParameters new];
     context.isNewMobileOnboardingFlow = YES;
     NSURL *startURL = [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=third-party-app&scope=openid"];
@@ -1671,6 +1685,7 @@
                                                         customHeaders:nil
                                                        platfromParams:nil
                                                               context:context];
+    controller.disableMobileOnboardingDuna = NO;
 
     NSURLComponents *outerComponents = [NSURLComponents new];
     outerComponents.scheme = MSID_SCHEME_MSAUTH;
@@ -1690,10 +1705,6 @@
 
 - (void)testComplianceURL_whenDunaKillSwitchDisabled_doesNotForwardBrowserCapabilitiesFromStartURL
 {
-    self.flightProvider.boolForKeyContainer = @{
-        MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA: @NO
-    };
-
     MSIDInteractiveRequestParameters *context = [MSIDInteractiveRequestParameters new];
     context.isNewMobileOnboardingFlow = YES;
     NSURL *startURL = [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?webauthn=1&switch_browser=1"];
@@ -1704,6 +1715,7 @@
                                                         customHeaders:nil
                                                        platfromParams:nil
                                                               context:context];
+    controller.disableMobileOnboardingDuna = NO;
 
     NSURLComponents *outerComponents = [NSURLComponents new];
     outerComponents.scheme = MSID_SCHEME_MSAUTH;

@@ -95,6 +95,12 @@ typedef NSURLRequest *(^MSIDExternalDecidePolicyForBrowserActionBlock)(MSIDOAuth
 @property (nonatomic, readonly) BOOL onboardingDeviceRegistrationStarted;
 @property (nonatomic, readonly) BOOL onboardingRemediationStarted;
 
+// Host-supplied per-flow kill switch for mobile onboarding DUNA behavior
+// (automatic Sec-MS-AppId header injection and Intune enrollment capability forwarding).
+// Hosts should resolve and set this once before starting the controller and avoid
+// mutating it mid-flow so both steps observe a consistent snapshot. Defaults to NO.
+@property (nonatomic) BOOL disableMobileOnboardingDuna;
+
 #if MSAL_JS_AUTOMATION
 @property (nonatomic) NSString *clientAutomationScript;
 #endif
