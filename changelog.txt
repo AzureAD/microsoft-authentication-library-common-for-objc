@@ -1,4 +1,5 @@
 ## [TBD]
+* Preserve terminal caller-key DPoP proof, nonce and binding errors through local refresh-token recovery without alternate-token retries, interaction-required wrapping or automatic browser fallback.
 * Add dispatcher-verified caller-key DPoP XPC routing and isolated macOS persistence with synchronized legacy-store mutations and first-error-preserving best-effort cleanup.
 * Behind the default-off enable_dpop_acquisition_parity flight, support local DPoP code/PKCE, refresh-token and configured fallback flows while protecting the selected token type and caller confirmation after grant-parameter merging.
 * Add typed caller-key DPoP validation and key-isolated access-token caching with broker-only acquisition by default, retaining fail-closed browser messaging.

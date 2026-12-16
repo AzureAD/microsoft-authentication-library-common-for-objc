@@ -29,6 +29,7 @@
 #import "NSString+MSIDExtensions.h"
 #import "MSIDFlightManager.h"
 #import "MSIDAccessTokenDPoP.h"
+#import "NSDictionary+MSIDExtensions.h"
 #if !EXCLUDE_FROM_MSALCPP
 #import "MSIDTelemetryAPIEvent.h"
 #import "MSIDTelemetryEventStrings.h"
@@ -122,6 +123,37 @@
 {
     BOOL matchesType = [accessToken.tokenType.lowercaseString isEqualToString:MSID_OAUTH2_DPOP.lowercaseString];
     return matchesType && [super matchAccessTokenKeyThumbprint:accessToken];
+}
+
+- (BOOL)isTerminalError:(NSError *)error
+{
+    if (![error.domain isEqualToString:MSIDErrorDomain])
+    {
+        return NO;
+    }
+
+    switch (error.code)
+    {
+        case MSIDErrorServerInvalidResponse:
+        case MSIDErrorInvalidInternalParameter:
+            return YES;
+
+        case MSIDErrorUnsupportedFunctionality:
+        {
+            if (self.requiresBroker)
+            {
+                return YES;
+            }
+
+            NSString *protocolError = [error.userInfo msidStringObjectForKey:MSIDOAuthErrorKey];
+            BOOL nonceRequired = [protocolError isEqualToString:MSID_OAUTH2_ERROR_USE_DPOP_NONCE];
+            BOOL invalidProof = [protocolError isEqualToString:MSID_OAUTH2_ERROR_INVALID_DPOP_PROOF];
+            return nonceRequired || invalidProof;
+        }
+
+        default:
+            return NO;
+    }
 }
 
 @end
