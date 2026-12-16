@@ -62,6 +62,16 @@
 #import "MSIDAADRefreshTokenGrantRequest.h"
 #import "MSIDAADTokenResponseSerializer.h"
 #import "MSIDOAuth2Constants.h"
+#import "MSIDTestIdTokenUtil.h"
+#import "NSDictionary+MSIDTestUtil.h"
+#import "MSIDCredentialCacheItem.h"
+#import "MSIDBoundRefreshToken+Redemption.h"
+#import "MSIDBoundRefreshTokenRedemptionParameters.h"
+#import "MSIDWorkPlaceJoinUtil.h"
+#import "MSIDWPJKeyPairWithCert.h"
+#import "NSString+MSIDExtensions.h"
+#import "MSIDIntuneEnrollmentIdsCache.h"
+#import "MSIDIntuneInMemoryCacheDataSource.h"
 
 @interface MSIDDefaultSilentTokenRequest (BoundRefreshTokenTests)
 
@@ -281,6 +291,83 @@
 
 @end
 
+@interface MSIDDPoPRefreshWPJMetadata : MSIDWPJKeyPairWithCert
+@end
+
+@implementation MSIDDPoPRefreshWPJMetadata
+
+- (NSString *)certificateSubject
+{
+    return @"fixture-device";
+}
+
+@end
+
+@interface MSIDDPoPRefreshWPJUtil : MSIDWorkPlaceJoinUtil
+@property (class, nonatomic, readonly) NSUInteger lookupCount;
++ (void)reset;
+@end
+
+@implementation MSIDDPoPRefreshWPJUtil
+
+static NSUInteger MSIDDPoPRefreshWPJLookupCount = 0;
+
++ (NSUInteger)lookupCount
+{
+    return MSIDDPoPRefreshWPJLookupCount;
+}
+
++ (void)reset
+{
+    MSIDDPoPRefreshWPJLookupCount = 0;
+}
+
++ (MSIDWPJKeyPairWithCert *)getWPJKeysWithTenantId:(__unused NSString *)tenantId
+                                            context:(__unused id<MSIDRequestContext>)context
+{
+    MSIDDPoPRefreshWPJLookupCount++;
+    return [MSIDDPoPRefreshWPJMetadata new];
+}
+
+@end
+
+@interface MSIDDPoPRefreshSerializedBoundToken : MSIDBoundRefreshToken
+@property (nonatomic) MSIDBoundRefreshTokenRedemptionParameters *redemptionParameters;
+@property (nonatomic) NSDictionary *serializedPayload;
+@property (nonatomic) NSUInteger serializationCount;
+@property (nonatomic, copy) void (^requestPrepared)(NSString *jwt);
+@end
+
+@implementation MSIDDPoPRefreshSerializedBoundToken
+
+- (NSString *)getTokenRedemptionJwtForTenantId:(__unused NSString *)tenantId
+                     tokenRedemptionParameters:(MSIDBoundRefreshTokenRedemptionParameters *)parameters
+                                       context:(__unused id<MSIDRequestContext>)context
+                                     jweCrypto:(MSIDJWECrypto *__autoreleasing *)jweCrypto
+                                         error:(__unused NSError *__autoreleasing *)error
+{
+    self.serializationCount++;
+    self.redemptionParameters = parameters;
+    NSMutableDictionary *payload = parameters.jsonDictionary;
+    payload[MSID_OAUTH2_REFRESH_TOKEN] = self.refreshToken;
+    self.serializedPayload = payload;
+    // Stub session signing/encryption only; the builder and payload serialization remain real.
+    NSString *jwt = [NSString stringWithFormat:@"%@.%@.session-signing-stub",
+                     [@{@"alg": @"test-session-stub", @"typ": @"JWT"} msidBase64UrlJson],
+                     [payload msidBase64UrlJson]];
+    if (jweCrypto)
+    {
+        *jweCrypto = nil;
+    }
+    if (self.requestPrepared)
+    {
+        self.requestPrepared(jwt);
+    }
+    return jwt;
+}
+
+@end
+
 @interface MSIDDPoPRefreshValidator : MSIDDefaultTokenResponseValidator
 @property (nonatomic) NSError *validationError;
 @end
@@ -390,6 +477,7 @@
 @property (nonatomic) MSIDDPoPRefreshCacheAccessor *cache;
 @property (nonatomic) MSIDDPoPRefreshValidator *validator;
 @property (nonatomic) MSIDDPoPRefreshProvider *provider;
+@property (nonatomic) MSIDIntuneEnrollmentIdsCache *previousEnrollmentCache;
 @end
 
 @implementation MSIDDPoPRefreshRecoveryTests
@@ -403,6 +491,9 @@
     MSIDFlightManager.sharedInstance.flightProvider = self.flights;
     self.previousApiVersion = MSIDAADNetworkConfiguration.defaultConfiguration.aadApiVersion;
     [MSIDAADNetworkConfiguration.defaultConfiguration setValue:@"v2.0" forKey:@"aadApiVersion"];
+    self.previousEnrollmentCache = MSIDIntuneEnrollmentIdsCache.sharedCache;
+    MSIDIntuneEnrollmentIdsCache.sharedCache = [[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:[MSIDIntuneInMemoryCacheDataSource new]];
+    [MSIDDPoPRefreshWPJUtil reset];
 
     MSIDDIContainer *container = MSIDDIContainer.sharedInstance;
     [container reset];
@@ -432,6 +523,8 @@
     [MSIDAuthority.openIdConfigurationCache removeAllObjects];
     [MSIDLRUCache.sharedInstance removeAllObjects:nil];
     [MSIDDIContainer.sharedInstance reset];
+    [MSIDDPoPRefreshWPJUtil reset];
+    MSIDIntuneEnrollmentIdsCache.sharedCache = self.previousEnrollmentCache;
     MSIDFlightManager.sharedInstance.flightProvider = self.previousFlights;
     [MSIDAADNetworkConfiguration.defaultConfiguration setValue:self.previousApiVersion forKey:@"aadApiVersion"];
     [super tearDown];
@@ -485,8 +578,16 @@
 
 - (MSIDRefreshToken *)saveRefreshToken:(NSString *)secret familyId:(NSString *)familyId
 {
+    return [self saveRefreshToken:secret familyId:familyId storageEnvironment:nil];
+}
+
+- (MSIDRefreshToken *)saveRefreshToken:(NSString *)secret
+                              familyId:(NSString *)familyId
+                    storageEnvironment:(NSString *)storageEnvironment
+{
     MSIDRefreshToken *token = [MSIDRefreshToken new];
     token.environment = self.parameters.authority.environment;
+    token.storageEnvironment = storageEnvironment;
     token.clientId = self.parameters.clientId;
     token.accountIdentifier = self.parameters.accountIdentifier;
     token.refreshToken = secret;
@@ -515,6 +616,80 @@
     return response;
 }
 
+- (NSMutableDictionary *)cacheableResponse
+{
+    NSMutableDictionary *response = [self.successResponse mutableCopy];
+    response[MSID_OAUTH2_ID_TOKEN] = [MSIDTestIdTokenUtil idTokenWithPreferredUsername:DEFAULT_TEST_ID_TOKEN_USERNAME
+                                                                            subject:@"sub"
+                                                                          givenName:@"Test"
+                                                                         familyName:@"User"
+                                                                               name:@"Test Name"
+                                                                            version:@"2.0"
+                                                                                tid:DEFAULT_TEST_UTID];
+    response[MSID_OAUTH2_CLIENT_INFO] = [@{@"uid": DEFAULT_TEST_UID, @"utid": DEFAULT_TEST_UTID} msidBase64UrlJson];
+    return response;
+}
+
+- (MSIDAccessToken *)saveResponseInCache:(NSDictionary *)json
+{
+    NSError *error = nil;
+    MSIDTokenResponse *response = [self.provider.oauthFactory tokenResponseFromJSON:json context:self.parameters error:&error];
+    XCTAssertNotNil(response);
+    XCTAssertNil(error);
+    XCTAssertTrue([self.cache saveTokensWithConfiguration:self.parameters.msidConfiguration
+                                                response:response
+                                                 factory:self.provider.oauthFactory
+                                                 context:self.parameters
+                                                   error:&error]);
+    XCTAssertNil(error);
+    MSIDAccessToken *token = [self.cache getAccessTokenForAccount:self.parameters.accountIdentifier
+                                                  configuration:self.parameters.msidConfiguration
+                                                        context:self.parameters
+                                                          error:&error];
+    XCTAssertNotNil(token);
+    XCTAssertNil(error);
+    return token;
+}
+
+- (MSIDConfiguration *)siblingConfiguration
+{
+    MSIDConfiguration *configuration = [self.parameters.msidConfiguration copy];
+    configuration.authScheme = [[MSIDAuthenticationSchemeDPoP alloc] initWithSchemeParameters:@{
+        MSID_OAUTH2_TOKEN_TYPE: MSID_OAUTH2_DPOP,
+        MSID_OAUTH2_REQUEST_CONFIRMATION: [@{@"kid": @"key-x"} msidBase64UrlJson]
+    }];
+    return configuration;
+}
+
+- (void)saveSiblingAccessToken
+{
+    MSIDConfiguration *configuration = self.siblingConfiguration;
+    MSIDAccessToken *token = configuration.authScheme.accessToken;
+    token.environment = configuration.authority.environment;
+    token.realm = configuration.authority.realm;
+    token.clientId = configuration.clientId;
+    token.accountIdentifier = self.parameters.accountIdentifier;
+    token.scopes = [NSOrderedSet orderedSetWithArray:[self.parameters.target componentsSeparatedByString:@" "]];
+    token.accessToken = @"sibling-key-access-token";
+    token.expiresOn = [NSDate dateWithTimeIntervalSinceNow:3600];
+    NSError *error = nil;
+    XCTAssertTrue([self.cache saveToken:token context:self.parameters error:&error]);
+    XCTAssertNil(error);
+}
+
+- (void)assertSiblingPreservedInCache:(MSIDDefaultTokenCacheAccessor *)cache
+{
+    NSError *error = nil;
+    MSIDAccessToken *token = [cache getAccessTokenForAccount:self.parameters.accountIdentifier
+                                             configuration:self.siblingConfiguration
+                                                   context:self.parameters
+                                                     error:&error];
+    XCTAssertNotNil(token);
+    XCTAssertNil(error);
+    XCTAssertEqualObjects(token.accessToken, @"sibling-key-access-token");
+    XCTAssertEqualObjects(token.kid, @"key-x");
+}
+
 - (void)useBoundRefreshToken
 {
     MSIDRefreshToken *regular = [self saveRefreshToken:@"bound-refresh" familyId:nil];
@@ -524,6 +699,11 @@
 
 - (void)addResponse:(NSDictionary *)json forRefreshToken:(NSString *)refreshToken
 {
+    [self addResponse:json forRefreshToken:refreshToken responseCode:json[@"error"] ? 400 : 200];
+}
+
+- (void)addResponse:(NSDictionary *)json forRefreshToken:(NSString *)refreshToken responseCode:(NSInteger)responseCode
+{
     NSMutableDictionary *body = [@{
         @"client_id": self.parameters.clientId,
         @"scope": self.parameters.allTokenRequestScopes,
@@ -532,6 +712,10 @@
         @"redirect_uri": self.parameters.redirectUri,
         @"client_info": @"1"
     } mutableCopy];
+    if (self.parameters.extraTokenRequestParameters)
+    {
+        [body addEntriesFromDictionary:self.parameters.extraTokenRequestParameters];
+    }
     [body addEntriesFromDictionary:self.parameters.authScheme.tokenEndpointParameters];
     NSMutableDictionary *headers = [[MSIDTestURLResponse msidDefaultRequestHeaders] mutableCopy];
     headers[@"Content-Type"] = @"application/x-www-form-urlencoded";
@@ -539,7 +723,7 @@
                                                          requestHeaders:headers
                                                       requestParamsBody:body
                                                       responseURLString:DEFAULT_TEST_TOKEN_ENDPOINT_GUID
-                                                           responseCode:json[@"error"] ? 400 : 200
+                                                           responseCode:responseCode
                                                        httpHeaderFields:@{MSID_CLIENT_DATA_HEADER_KEY: @"refresh-diagnostics"}
                                                        dictionaryAsJSON:json];
     [response->_requestHeaders removeObjectForKey:@"Content-Length"];
@@ -550,6 +734,23 @@
 {
     [MSIDTestURLSession addResponse:[MSIDTestURLResponse oidcResponseForAuthority:DEFAULT_TEST_AUTHORITY_GUID]];
     [self addResponse:json forRefreshToken:refreshToken];
+}
+
+- (void)addBoundResponse:(NSDictionary *)json requestJwt:(NSString *)jwt
+{
+    NSMutableDictionary *headers = [[MSIDTestURLResponse msidDefaultRequestHeaders] mutableCopy];
+    headers[@"Content-Type"] = @"application/x-www-form-urlencoded";
+    MSIDTestURLResponse *response = [MSIDTestURLResponse requestURLString:DEFAULT_TEST_TOKEN_ENDPOINT_GUID
+                                                         requestHeaders:headers
+                                                      requestParamsBody:@{@"client_info": @"1",
+                                                                          @"grant_type": @"urn:ietf:params:oauth:grant-type:jwt-bearer",
+                                                                          @"request": jwt}
+                                                      responseURLString:DEFAULT_TEST_TOKEN_ENDPOINT_GUID
+                                                           responseCode:200
+                                                       httpHeaderFields:nil
+                                                       dictionaryAsJSON:json];
+    [response->_requestHeaders removeObjectForKey:@"Content-Length"];
+    [MSIDTestURLSession addResponse:response];
 }
 
 - (NSError *)executeController:(id<MSIDRequestControlling>)controller
@@ -582,6 +783,250 @@
     XCTAssertNotNil(controller);
     XCTAssertNil(error);
     return controller;
+}
+
+- (MSIDTokenResult *)acquireSuccessfulTokenWithController:(MSIDSilentController *)controller
+                                     expectedAccessToken:(NSString *)accessToken
+                                        extendedLifetime:(BOOL)extendedLifetime
+{
+    XCTestExpectation *completion = [self expectationWithDescription:@"successful bound-key acquisition"];
+    completion.assertForOverFulfill = YES;
+    __block NSUInteger completions = 0;
+    __block MSIDTokenResult *tokenResult = nil;
+    [controller acquireToken:^(MSIDTokenResult *result, NSError *error)
+    {
+        completions++;
+        tokenResult = result;
+        XCTAssertNotNil(result);
+        XCTAssertNil(error);
+        XCTAssertEqualObjects(result.accessToken.accessToken, accessToken);
+        XCTAssertEqualObjects(result.accessToken.tokenType, MSID_OAUTH2_DPOP);
+        XCTAssertEqualObjects(result.accessToken.kid, @"Key-X");
+        XCTAssertEqual(result.extendedLifeTimeToken, extendedLifetime);
+        [completion fulfill];
+    }];
+    [self waitForExpectations:@[completion] timeout:5];
+    XCTAssertEqual(completions, 1U);
+    XCTAssertTrue([MSIDTestURLSession noResponsesLeft]);
+    XCTAssertNil(controller.currentRequest);
+    return tokenResult;
+}
+
+- (void)testFamilyRefresh_whenDPoPIsAccepted_shouldPreserveBindingAcrossCacheReopen
+{
+    [self prepareWithScheme:self.dpopScheme appToken:NO familyToken:NO];
+    [self saveRefreshToken:@"family-refresh" familyId:MSID_DEFAULT_FAMILY_ID storageEnvironment:@"login.windows.net"];
+    self.parameters.extraTokenRequestParameters = @{
+        MSID_OAUTH2_TOKEN_TYPE: MSID_OAUTH2_DPOP,
+        MSID_OAUTH2_REQUEST_CONFIRMATION: @"eyJraWQiOiJLZXktWCJ9",
+        @"custom": @"family-parity"
+    };
+    [self saveSiblingAccessToken];
+    NSMutableDictionary *response = self.cacheableResponse;
+    response[MSID_OAUTH2_ACCESS_TOKEN] = @"family-issued-raw-access-token";
+    response[MSID_OAUTH2_REFRESH_TOKEN] = @"rotated-family-refresh";
+    response[@"foci"] = MSID_DEFAULT_FAMILY_ID;
+    [self addOidcAndResponse:response forRefreshToken:@"family-refresh"];
+    MSIDSilentController *controller = [self silentControllerWithForceRefresh:YES fallback:nil];
+    MSIDTokenResult *result = [self acquireSuccessfulTokenWithController:controller
+                                                   expectedAccessToken:@"family-issued-raw-access-token"
+                                                      extendedLifetime:NO];
+
+    XCTAssertEqualObjects(result.refreshToken.refreshToken, @"rotated-family-refresh");
+    XCTAssertEqualObjects(self.provider.lastRequest.redemptions, (@[@"family-refresh"]));
+    XCTAssertEqual(self.provider.lastRequest.familyLookupCount, 1U);
+    XCTAssertEqual(self.provider.interactiveRequestCount, 0U);
+    MSIDDefaultTokenCacheAccessor *reopened = [[MSIDDefaultTokenCacheAccessor alloc] initWithDataSource:self.cache.accountCredentialCache.dataSource
+                                                                                otherCacheAccessors:nil];
+    NSError *error = nil;
+    MSIDAccessToken *cached = [reopened getAccessTokenForAccount:self.parameters.accountIdentifier
+                                                 configuration:self.parameters.msidConfiguration
+                                                       context:self.parameters
+                                                         error:&error];
+    XCTAssertNotNil(cached);
+    XCTAssertNil(error);
+    XCTAssertEqualObjects(cached.accessToken, result.accessToken.accessToken);
+    XCTAssertEqualObjects(cached.tokenType, MSID_OAUTH2_DPOP);
+    XCTAssertEqualObjects(cached.kid, @"Key-X");
+    MSIDRefreshToken *familyToken = [reopened getRefreshTokenWithAccount:self.parameters.accountIdentifier
+                                                               familyId:MSID_DEFAULT_FAMILY_ID
+                                                          configuration:self.parameters.msidConfiguration
+                                                                context:self.parameters
+                                                                  error:&error];
+    XCTAssertNotNil(familyToken);
+    XCTAssertNil(error);
+    XCTAssertEqualObjects(familyToken.refreshToken, @"rotated-family-refresh");
+    XCTAssertNil(familyToken.tokenCacheItem.kid);
+    [self assertSiblingPreservedInCache:reopened];
+}
+
+- (void)testBoundRefresh_whenRealBuilderSerializesDPoP_shouldPreserveBindingAndRejectInvalidResults
+{
+    [MSIDDIContainer.sharedInstance registerClass:MSIDAADV2Oauth2Factory.class
+                                         lifetime:MSIDDIContainerLifetimeSingleton
+                                          factory:^id { return MSIDAADV2Oauth2Factory.class; }];
+    [MSIDDIContainer.sharedInstance registerClass:MSIDWorkPlaceJoinUtil.class
+                                         lifetime:MSIDDIContainerLifetimeSingleton
+                                          factory:^id { return MSIDDPoPRefreshWPJUtil.class; }];
+    for (NSDictionary *overrides in @[@{}, @{MSID_OAUTH2_TOKEN_TYPE: @"Bearer"},
+                                     @{MSID_OAUTH2_REQUEST_CONFIRMATION: @"other-key"}])
+    {
+        [MSIDDPoPRefreshWPJUtil reset];
+        [self prepareWithScheme:self.dpopScheme appToken:YES familyToken:YES];
+        self.parameters.extraTokenRequestParameters = @{
+            MSID_OAUTH2_TOKEN_TYPE: MSID_OAUTH2_DPOP,
+            MSID_OAUTH2_REQUEST_CONFIRMATION: @"eyJraWQiOiJLZXktWCJ9",
+            @"custom": @"bart-parity"
+        };
+        [self saveSiblingAccessToken];
+        MSIDRefreshToken *regular = [self saveRefreshToken:@"bound-refresh" familyId:nil];
+        MSIDDPoPRefreshSerializedBoundToken *boundToken = [[MSIDDPoPRefreshSerializedBoundToken alloc] initWithRefreshToken:regular
+                                                                                                         boundDeviceId:@"fixture-device"];
+        self.cache.boundToken = boundToken;
+        [self saveRefreshToken:@"app-refresh" familyId:nil];
+        NSMutableDictionary *response = self.cacheableResponse;
+        [response addEntriesFromDictionary:overrides];
+        __block NSString *serializedJwt = nil;
+        __weak MSIDDPoPRefreshRecoveryTests *weakSelf = self;
+        boundToken.requestPrepared = ^(NSString *jwt)
+        {
+            serializedJwt = jwt;
+            [weakSelf addBoundResponse:response requestJwt:jwt];
+        };
+        [MSIDTestURLSession addResponse:[MSIDTestURLResponse oidcResponseForAuthority:DEFAULT_TEST_AUTHORITY_GUID]];
+        MSIDSilentController *controller = [self silentControllerWithForceRefresh:YES fallback:nil];
+        if (overrides.count == 0)
+        {
+            [self acquireSuccessfulTokenWithController:controller expectedAccessToken:@"new-access-token" extendedLifetime:NO];
+        }
+        else
+        {
+            NSError *error = [self executeController:controller];
+            XCTAssertEqual(error, self.validator.validationError);
+            XCTAssertEqual(error.code, MSIDErrorServerInvalidResponse);
+            XCTAssertFalse(self.provider.lastRequest.shouldSkipBoundAppRefreshTokenUsage);
+            XCTAssertNil(controller.currentRequest);
+            XCTAssertNil([self.cache getAccessTokenForAccount:self.parameters.accountIdentifier
+                                                configuration:self.parameters.msidConfiguration
+                                                      context:self.parameters
+                                                        error:nil]);
+        }
+        boundToken.requestPrepared = nil;
+
+        XCTAssertEqual(MSIDDPoPRefreshWPJUtil.lookupCount, 1U);
+        XCTAssertEqual(boundToken.serializationCount, 1U);
+        XCTAssertEqualObjects(boundToken.redemptionParameters.workplaceJoinInfo.certificateSubject, boundToken.boundDeviceId);
+        NSArray<NSString *> *parts = [serializedJwt componentsSeparatedByString:@"."];
+        XCTAssertEqual(parts.count, 3U);
+        NSData *payloadData = [parts[1].msidBase64UrlDecode dataUsingEncoding:NSUTF8StringEncoding];
+        NSError *error = nil;
+        NSDictionary *payload = [NSJSONSerialization JSONObjectWithData:payloadData options:0 error:&error];
+        XCTAssertNotNil(payload);
+        XCTAssertNil(error);
+        XCTAssertEqualObjects(payload, boundToken.serializedPayload);
+        XCTAssertEqualObjects(payload[MSID_OAUTH2_TOKEN_TYPE], MSID_OAUTH2_DPOP);
+        XCTAssertEqualObjects(payload[MSID_OAUTH2_REQUEST_CONFIRMATION], @"eyJraWQiOiJLZXktWCJ9");
+        XCTAssertEqualObjects(payload[@"custom"], @"bart-parity");
+        XCTAssertEqualObjects(payload[MSID_OAUTH2_REFRESH_TOKEN], @"bound-refresh");
+        XCTAssertEqualObjects(payload[MSID_OAUTH2_GRANT_TYPE], @"refresh_token");
+        XCTAssertEqualObjects(payload[MSID_BOUND_RT_EXCHANGE], @1);
+        XCTAssertEqualObjects(payload[MSID_OAUTH2_CLIENT_ID], self.parameters.clientId);
+        XCTAssertEqualObjects(payload[@"aud"], DEFAULT_TEST_TOKEN_ENDPOINT_GUID);
+        XCTAssertEqualObjects(self.provider.lastRequest.redemptions, (@[@"bound-refresh"]));
+        XCTAssertEqual(self.provider.lastRequest.familyLookupCount, 0U);
+        XCTAssertEqual(self.provider.interactiveRequestCount, 0U);
+        [self assertSiblingPreservedInCache:self.cache];
+    }
+}
+
+- (void)testSilentDPoP_whenExpiryCrossesTheBuffer_shouldRefreshOnlyInsideAndPreserveSiblingKey
+{
+    for (NSNumber *insideBuffer in @[@NO, @YES])
+    {
+        [self prepareWithScheme:self.dpopScheme appToken:YES familyToken:NO];
+        self.parameters.tokenExpirationBuffer = 300;
+        NSMutableDictionary *response = self.cacheableResponse;
+        response[MSID_OAUTH2_ACCESS_TOKEN] = @"cached-bound-access-token";
+        response[MSID_OAUTH2_REFRESH_TOKEN] = @"app-refresh";
+        response[MSID_OAUTH2_EXPIRES_IN] = insideBuffer.boolValue ? @"270" : @"330";
+        MSIDAccessToken *cached = [self saveResponseInCache:response];
+        [self saveSiblingAccessToken];
+        XCTAssertGreaterThan(cached.expiresOn.timeIntervalSinceNow, 0);
+        if (insideBuffer.boolValue)
+        {
+            XCTAssertLessThan(cached.expiresOn.timeIntervalSinceNow, self.parameters.tokenExpirationBuffer);
+            [self addOidcAndResponse:self.cacheableResponse forRefreshToken:@"app-refresh"];
+        }
+        else
+        {
+            XCTAssertGreaterThan(cached.expiresOn.timeIntervalSinceNow, self.parameters.tokenExpirationBuffer);
+        }
+
+        MSIDSilentController *controller = [self silentControllerWithForceRefresh:NO fallback:nil];
+        NSString *expectedToken = insideBuffer.boolValue ? @"new-access-token" : @"cached-bound-access-token";
+        [self acquireSuccessfulTokenWithController:controller expectedAccessToken:expectedToken extendedLifetime:NO];
+        XCTAssertEqualObjects(self.provider.lastRequest.redemptions, insideBuffer.boolValue ? (@[@"app-refresh"]) : @[]);
+        [self assertSiblingPreservedInCache:self.cache];
+    }
+}
+
+- (void)testSilentDPoP_whenIssuerIsUnavailable_shouldRecoverOnlyTheRequestedKey
+{
+    for (NSString *mode in @[@"proactive", @"extended", @"wrong-key"])
+    {
+        [self prepareWithScheme:self.dpopScheme appToken:YES familyToken:NO];
+        self.parameters.extendedLifetimeEnabled = YES;
+        BOOL proactive = [mode isEqualToString:@"proactive"];
+        BOOL wrongKey = [mode isEqualToString:@"wrong-key"];
+        NSMutableDictionary *response = self.cacheableResponse;
+        response[MSID_OAUTH2_ACCESS_TOKEN] = @"outage-bound-access-token";
+        response[MSID_OAUTH2_REFRESH_TOKEN] = @"app-refresh";
+        response[MSID_OAUTH2_EXPIRES_IN] = proactive ? @"3600" : @"-1";
+        response[@"ext_expires_in"] = @"3600";
+        if (proactive)
+        {
+            response[@"refresh_in"] = @"-1";
+        }
+        MSIDAccessToken *cached = [self saveResponseInCache:response];
+        [self saveSiblingAccessToken];
+        if (wrongKey)
+        {
+            NSError *error = nil;
+            XCTAssertTrue([self.cache removeToken:cached context:self.parameters error:&error]);
+            XCTAssertNil(error);
+        }
+        else if (proactive)
+        {
+            XCTAssertTrue(cached.refreshNeeded);
+            XCTAssertFalse([cached isExpiredWithExpiryBuffer:self.parameters.tokenExpirationBuffer]);
+        }
+        else
+        {
+            XCTAssertTrue([cached isExpiredWithExpiryBuffer:self.parameters.tokenExpirationBuffer]);
+            XCTAssertTrue(cached.isExtendedLifetimeValid);
+        }
+        [MSIDTestURLSession addResponse:[MSIDTestURLResponse oidcResponseForAuthority:DEFAULT_TEST_AUTHORITY_GUID]];
+        for (NSUInteger attempt = 0; attempt < 2; attempt++)
+        {
+            [self addResponse:@{@"error": @"temporarily_unavailable"} forRefreshToken:@"app-refresh" responseCode:500];
+        }
+        MSIDSilentController *controller = [self silentControllerWithForceRefresh:NO fallback:nil];
+        if (wrongKey)
+        {
+            NSError *error = [self executeController:controller];
+            XCTAssertNotNil(error);
+            XCTAssertNotNil(error.userInfo[MSIDServerUnavailableStatusKey]);
+            XCTAssertNil(controller.currentRequest);
+        }
+        else
+        {
+            [self acquireSuccessfulTokenWithController:controller
+                                   expectedAccessToken:@"outage-bound-access-token"
+                                      extendedLifetime:!proactive];
+        }
+        XCTAssertEqualObjects(self.provider.lastRequest.redemptions, (@[@"app-refresh"]));
+        [self assertSiblingPreservedInCache:self.cache];
+    }
 }
 
 - (void)assertProofError:(NSString *)protocolError forceRefresh:(BOOL)forceRefresh familyToken:(BOOL)familyToken

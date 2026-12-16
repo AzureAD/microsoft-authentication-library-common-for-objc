@@ -74,6 +74,9 @@
 #endif
 #import "MSIDTelemetryAPIEvent.h"
 #import "MSIDTelemetryEventStrings.h"
+#import "MSIDAccount.h"
+#import "MSIDTestIdTokenUtil.h"
+#import "NSDictionary+MSIDTestUtil.h"
 
 @interface MSIDTokenResponseValidator (DPoPTests)
 - (MSIDTokenResult *)createTokenResultFromResponse:(MSIDTokenResponse *)response
@@ -671,6 +674,105 @@ static MSIDDPoPTestController *s_dpopLocalController;
     XCTAssertNotNil([self.cache getAccessTokenForAccount:self.account configuration:self.configuration context:nil error:nil]);
     self.configuration.authScheme = firstScheme;
     XCTAssertNil([self.cache getAccessTokenForAccount:self.account configuration:self.configuration context:nil error:nil]);
+}
+
+- (void)testAccounts_whenOnlyDPoPAndIDTokensSupportAccounts_shouldEnumerateAndClearOnlyTheSelectedAccount
+{
+    MSIDAADV2Oauth2Factory *factory = [MSIDAADV2Oauth2Factory new];
+    NSArray<NSString *> *accountIds = @[@"test-account", @"sibling-account"];
+    NSMutableSet<NSString *> *expectedHomeAccountIds = [NSMutableSet new];
+    for (NSString *uid in accountIds)
+    {
+        NSString *username = [uid stringByAppendingString:@"@contoso.com"];
+        NSString *tenantId = self.configuration.authority.realm;
+        MSIDConfiguration *configuration = [self.configuration copy];
+        configuration.authScheme = [self schemeForKey:uid];
+        NSDictionary *json = @{
+            MSID_OAUTH2_ACCESS_TOKEN: [uid stringByAppendingString:@"-raw-access-token"],
+            MSID_OAUTH2_TOKEN_TYPE: MSID_OAUTH2_DPOP,
+            MSID_OAUTH2_REQUEST_CONFIRMATION: uid,
+            MSID_OAUTH2_SCOPE: self.configuration.target,
+            MSID_OAUTH2_EXPIRES_IN: @"3600",
+            MSID_OAUTH2_CLIENT_INFO: [@{@"uid": uid, @"utid": tenantId} msidBase64UrlJson],
+            MSID_OAUTH2_ID_TOKEN: [MSIDTestIdTokenUtil idTokenWithPreferredUsername:username
+                                                                          subject:uid
+                                                                        givenName:@"Test"
+                                                                       familyName:@"User"
+                                                                             name:uid
+                                                                          version:@"2.0"
+                                                                              tid:tenantId]
+        };
+        NSError *error = nil;
+        MSIDTokenResponse *response = [factory tokenResponseFromJSON:json context:nil error:&error];
+        XCTAssertNotNil(response);
+        XCTAssertNil(error);
+        XCTAssertTrue([self.cache saveTokensWithConfiguration:configuration response:response factory:factory context:nil error:&error]);
+        XCTAssertNil(error);
+        [expectedHomeAccountIds addObject:[NSString stringWithFormat:@"%@.%@", uid, tenantId]];
+    }
+
+    MSIDDefaultTokenCacheAccessor *reopened = [[MSIDDefaultTokenCacheAccessor alloc] initWithDataSource:self.dataSource otherCacheAccessors:nil];
+    NSError *error = nil;
+    NSArray<MSIDAccount *> *accounts = [reopened accountsWithAuthority:self.configuration.authority
+                                                             clientId:self.configuration.clientId
+                                                             familyId:nil
+                                                    accountIdentifier:nil
+                                                 accountMetadataCache:nil
+                                                 signedInAccountsOnly:NO
+                                                              context:nil
+                                                                error:&error];
+    XCTAssertNotNil(accounts);
+    XCTAssertNil(error);
+    NSMutableSet<NSString *> *actualHomeAccountIds = [NSMutableSet new];
+    for (MSIDAccount *account in accounts)
+    {
+        [actualHomeAccountIds addObject:account.accountIdentifier.homeAccountId];
+        XCTAssertNotNil(account.idTokenClaims);
+        MSIDConfiguration *configuration = [self.configuration copy];
+        configuration.authScheme = [self schemeForKey:account.accountIdentifier.uid];
+        MSIDAccessToken *token = [reopened getAccessTokenForAccount:account.accountIdentifier configuration:configuration context:nil error:&error];
+        XCTAssertNotNil(token);
+        XCTAssertNil(error);
+        XCTAssertEqual(token.credentialType, MSIDAccessTokenDPoPType);
+        XCTAssertEqualObjects(token.tokenType, MSID_OAUTH2_DPOP);
+        XCTAssertEqualObjects(token.kid, account.accountIdentifier.uid);
+        XCTAssertNil([reopened getRefreshTokenWithAccount:account.accountIdentifier familyId:nil configuration:self.configuration context:nil error:&error]);
+        XCTAssertNil(error);
+    }
+    XCTAssertEqualObjects(actualHomeAccountIds, expectedHomeAccountIds);
+    XCTAssertTrue([reopened clearCacheForAccount:self.account
+                                       authority:self.configuration.authority
+                                        clientId:self.configuration.clientId
+                                        familyId:nil
+                                   clearAccounts:YES
+                                         context:nil
+                                           error:&error]);
+    XCTAssertNil(error);
+    accounts = [reopened accountsWithAuthority:self.configuration.authority
+                                      clientId:self.configuration.clientId
+                                      familyId:nil
+                             accountIdentifier:nil
+                          accountMetadataCache:nil
+                          signedInAccountsOnly:NO
+                                       context:nil
+                                         error:&error];
+    XCTAssertNotNil(accounts);
+    XCTAssertNil(error);
+    XCTAssertEqual(accounts.count, 1U);
+    MSIDAccount *sibling = accounts.firstObject;
+    XCTAssertEqualObjects(sibling.accountIdentifier.homeAccountId, @"sibling-account.test-tenant");
+    self.configuration.authScheme = [self schemeForKey:@"test-account"];
+    XCTAssertNil([reopened getAccessTokenForAccount:self.account configuration:self.configuration context:nil error:&error]);
+    XCTAssertNil(error);
+    XCTAssertNil([reopened getIDTokenForAccount:self.account configuration:self.configuration idTokenType:MSIDIDTokenType context:nil error:&error]);
+    XCTAssertNil(error);
+    self.configuration.authScheme = [self schemeForKey:@"sibling-account"];
+    MSIDAccessToken *token = [reopened getAccessTokenForAccount:sibling.accountIdentifier configuration:self.configuration context:nil error:&error];
+    XCTAssertNotNil(token);
+    XCTAssertNil(error);
+    XCTAssertEqualObjects(token.accessToken, @"sibling-account-raw-access-token");
+    XCTAssertEqualObjects(token.kid, @"sibling-account");
+    XCTAssertNotNil(sibling.idTokenClaims);
 }
 
 - (void)testCache_whenScopesOverlap_shouldReplaceOnlyMatchingKey
