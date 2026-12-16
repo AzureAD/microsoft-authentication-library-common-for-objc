@@ -753,28 +753,34 @@ static MSIDDPoPTestController *s_dpopLocalController;
 
 - (void)testCache_whenSameDPoPKeyUsesTwoRealms_shouldKeepLookupReplacementAndRemovalTenantScoped
 {
-    MSIDConfiguration *first = [self.configuration copy];
-    first.authScheme = [self schemeForKey:@"Key-X"];
-    MSIDConfiguration *second = [first copy];
-    second.authority = [[MSIDAADAuthority alloc] initWithURL:[NSURL URLWithString:@"https://login.microsoftonline.com/other-tenant"]
-                                                 rawTenant:nil context:nil error:nil];
-    MSIDConfiguration *sibling = [first copy];
-    sibling.authScheme = [self schemeForKey:@"Key-Y"];
-    [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:first.target raw:@"tenant-one" expiresIn:3600] configuration:first];
-    [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:second.target raw:@"tenant-two" expiresIn:3600] configuration:second];
-    [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:sibling.target raw:@"sibling" expiresIn:3600] configuration:sibling];
-    [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:first.target raw:@"replacement" expiresIn:3600] configuration:first];
-    MSIDAccessToken *replacement = [self.cache getAccessTokenForAccount:self.account configuration:first context:nil error:nil];
-    XCTAssertEqualObjects(replacement.accessToken, @"replacement");
-    MSIDAccessToken *otherRealm = [self.cache getAccessTokenForAccount:self.account configuration:second context:nil error:nil];
-    XCTAssertEqualObjects(otherRealm.accessToken, @"tenant-two");
-    XCTAssertEqualObjects(otherRealm.realm, @"other-tenant");
-    XCTAssertEqualObjects(replacement.realm, @"test-tenant");
-    XCTAssertEqualObjects(otherRealm.accountIdentifier.homeAccountId, replacement.accountIdentifier.homeAccountId);
-    XCTAssertTrue([self.cache removeToken:replacement context:nil error:nil]);
-    XCTAssertNil([self.cache getAccessTokenForAccount:self.account configuration:first context:nil error:nil]);
-    XCTAssertEqualObjects([self.cache getAccessTokenForAccount:self.account configuration:second context:nil error:nil].accessToken, @"tenant-two");
-    XCTAssertEqualObjects([self.cache getAccessTokenForAccount:self.account configuration:sibling context:nil error:nil].accessToken, @"sibling");
+    for (NSDictionary *flights in @[@{}, @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @NO},
+                                    @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES}])
+    {
+        self.flightProvider.boolForKeyContainer = flights;
+        [self.dataSource reset];
+        MSIDConfiguration *first = [self.configuration copy];
+        first.authScheme = [self schemeForKey:@"Key-X"];
+        MSIDConfiguration *second = [first copy];
+        second.authority = [[MSIDAADAuthority alloc] initWithURL:[NSURL URLWithString:@"https://login.microsoftonline.com/other-tenant"]
+                                                     rawTenant:nil context:nil error:nil];
+        MSIDConfiguration *sibling = [first copy];
+        sibling.authScheme = [self schemeForKey:@"Key-Y"];
+        [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:first.target raw:@"tenant-one" expiresIn:3600] configuration:first];
+        [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:second.target raw:@"tenant-two" expiresIn:3600] configuration:second];
+        [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:sibling.target raw:@"sibling" expiresIn:3600] configuration:sibling];
+        [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:first.target raw:@"replacement" expiresIn:3600] configuration:first];
+        MSIDAccessToken *replacement = [self.cache getAccessTokenForAccount:self.account configuration:first context:nil error:nil];
+        XCTAssertEqualObjects(replacement.accessToken, @"replacement");
+        MSIDAccessToken *otherRealm = [self.cache getAccessTokenForAccount:self.account configuration:second context:nil error:nil];
+        XCTAssertEqualObjects(otherRealm.accessToken, @"tenant-two");
+        XCTAssertEqualObjects(otherRealm.realm, @"other-tenant");
+        XCTAssertEqualObjects(replacement.realm, @"test-tenant");
+        XCTAssertEqualObjects(otherRealm.accountIdentifier.homeAccountId, replacement.accountIdentifier.homeAccountId);
+        XCTAssertTrue([self.cache removeToken:replacement context:nil error:nil]);
+        XCTAssertNil([self.cache getAccessTokenForAccount:self.account configuration:first context:nil error:nil]);
+        XCTAssertEqualObjects([self.cache getAccessTokenForAccount:self.account configuration:second context:nil error:nil].accessToken, @"tenant-two");
+        XCTAssertEqualObjects([self.cache getAccessTokenForAccount:self.account configuration:sibling context:nil error:nil].accessToken, @"sibling");
+    }
 }
 
 - (void)testCache_whenDPoPExpires_shouldNotServeOrDeleteUnexpiredSiblingOrOtherTenant

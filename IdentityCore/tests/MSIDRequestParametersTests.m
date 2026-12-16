@@ -28,7 +28,10 @@
 #import "NSString+MSIDTestUtil.h"
 #import "MSIDAuthenticationScheme.h"
 #import "MSIDAuthenticationSchemePop.h"
+#import "MSIDAuthenticationSchemeDPoP.h"
 #import "MSIDAuthenticationSchemeSshCert.h"
+#import "MSIDConfiguration.h"
+#import "MSIDOAuth2Constants.h"
 #import "MSIDAccountIdentifier.h"
 #import "MSIDExecutionFlowLogger.h"
 #import "MSIDExecutionFlowConstants.h"
@@ -42,6 +45,42 @@
 @end
 
 @implementation MSIDRequestParametersTests
+
+- (void)testCopy_whenTargetChanges_shouldPreserveAuthenticationSchemeAndOriginalRequest
+{
+    NSString *confirmation = [@{@"kid": @"Case-Sensitive-Key"} msidBase64UrlJson];
+    NSArray<MSIDAuthenticationScheme *> *schemes = @[
+        [MSIDAuthenticationScheme new],
+        [[MSIDAuthenticationSchemePop alloc] initWithSchemeParameters:@{
+            MSID_OAUTH2_TOKEN_TYPE: @"Pop",
+            MSID_OAUTH2_REQUEST_CONFIRMATION: confirmation
+        }],
+        [[MSIDAuthenticationSchemeDPoP alloc] initWithSchemeParameters:@{
+            MSID_OAUTH2_TOKEN_TYPE: @"DPoP",
+            MSID_OAUTH2_REQUEST_CONFIRMATION: confirmation
+        }]
+    ];
+
+    for (MSIDAuthenticationScheme *scheme in schemes)
+    {
+        MSIDRequestParameters *parameters = [MSIDRequestParameters new];
+        parameters.authScheme = scheme;
+        parameters.target = @"primary.scope";
+        MSIDRequestParameters *copied = [parameters copy];
+        XCTAssertEqual(copied.authScheme.authScheme, scheme.authScheme);
+        XCTAssertTrue([copied.authScheme isKindOfClass:scheme.class]);
+        XCTAssertEqualObjects(copied.authScheme.schemeParameters, scheme.schemeParameters);
+
+        copied.target = @"additional.scope";
+        XCTAssertEqualObjects(copied.msidConfiguration.target, @"additional.scope");
+        XCTAssertEqual(copied.msidConfiguration.authScheme.authScheme, scheme.authScheme);
+        XCTAssertEqualObjects(copied.msidConfiguration.authScheme.schemeParameters, scheme.schemeParameters);
+        XCTAssertEqualObjects(parameters.target, @"primary.scope");
+        XCTAssertEqualObjects(parameters.msidConfiguration.target, @"primary.scope");
+        XCTAssertEqual(parameters.authScheme.authScheme, scheme.authScheme);
+        XCTAssertEqualObjects(parameters.authScheme.schemeParameters, scheme.schemeParameters);
+    }
+}
 
 - (void)testAgeAssuranceTargetIdentifiers_whenClaimsChange_shouldRetainOperationSnapshot
 {
