@@ -828,7 +828,7 @@ requiresCallerKeyDPoP:(BOOL)requiresCallerKeyDPoP
             [connection invalidate];
             NSError *unsupportedError = MSIDCreateError(MSIDErrorDomain, MSIDErrorUnsupportedFunctionality,
                                                         @"The XPC broker does not support caller-key DPoP.",
-                                                        nil, nil, nil, nil, nil, YES);
+                                                        nil, nil, nil, nil, @{MSID_BROKER_CALLER_KEY_DPOP_CAPABILITY: @NO}, YES);
             if (continueBlock)
             {
                 continueBlock(nil, nil, unsupportedError);
