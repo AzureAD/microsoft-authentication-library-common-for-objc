@@ -147,9 +147,9 @@
     }
     
     MSIDAuthenticationScheme *authScheme = [self authSchemeFromResumeState:resumeState];
-    if (!authScheme && MSIDAuthSchemeTypeFromString([resumeState msidStringObjectForKey:MSID_OAUTH2_TOKEN_TYPE]) == MSIDAuthSchemeDPoP)
+    if (!authScheme)
     {
-        MSIDFillAndLogError(error, MSIDErrorInvalidInternalParameter, @"Invalid saved DPoP request.", correlationId);
+        MSIDFillAndLogError(error, MSIDErrorInvalidInternalParameter, @"Invalid saved authentication scheme.", correlationId);
         return nil;
     }
     
@@ -223,7 +223,12 @@
 - (MSIDAuthenticationScheme *)authSchemeFromResumeState:(NSDictionary *)resumeState
 {
     NSMutableDictionary *schemeParams = [NSMutableDictionary new];
-    NSString *tokenType = resumeState[MSID_OAUTH2_TOKEN_TYPE];
+    NSString *tokenType = [resumeState msidStringObjectForKey:MSID_OAUTH2_TOKEN_TYPE];
+    if (resumeState[MSID_OAUTH2_TOKEN_TYPE] && !tokenType)
+    {
+        MSID_LOG_WITH_CTX(MSIDLogLevelError, nil, @"Invalid saved token_type: expected a string.");
+        return nil;
+    }
     NSString *requestConf = resumeState[MSID_OAUTH2_REQUEST_CONFIRMATION];
     NSString *externalKeyPop = resumeState[MSID_OAUTH2_EXTERNAL_KEY_POP];
     [schemeParams msidSetNonEmptyString:tokenType forKey:MSID_OAUTH2_TOKEN_TYPE];

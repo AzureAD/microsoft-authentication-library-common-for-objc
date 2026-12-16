@@ -57,6 +57,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (BOOL)matchAccessTokenKeyThumbprint:(MSIDAccessToken *)accessToken;
 
+- (BOOL)isTerminalError:(nullable NSError *)error;
+
 - (BOOL)validateExtraTokenRequestParameters:(nullable NSDictionary *)parameters
                                      error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 

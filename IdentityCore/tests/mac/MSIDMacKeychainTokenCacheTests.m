@@ -131,6 +131,8 @@
 @property (nonatomic) NSUInteger initializationAttempts;
 @property (nonatomic) NSUInteger failingInitializationAttempt;
 @property (nonatomic) NSUInteger mutationAttempts;
+@property (nonatomic, strong) NSDictionary<NSNumber *, NSError *> *clearErrorsByAttempt;
+@property (nonatomic) NSUInteger clearAttempts;
 @end
 
 @implementation MSIDMacCacheTestStorageState
@@ -235,8 +237,19 @@
 
 - (BOOL)clearWithAttributes:(nonnull NSDictionary *)attributes
                    context:(nullable __unused id<MSIDRequestContext>)context
-                     error:(NSError * _Nullable __autoreleasing * _Nullable __unused)error
+                     error:(NSError * _Nullable __autoreleasing * _Nullable)error
 {
+    self.state.clearAttempts++;
+    NSError *clearError = self.state.clearErrorsByAttempt[@(self.state.clearAttempts)];
+    if (clearError)
+    {
+        if (error)
+        {
+            *error = clearError;
+        }
+        return NO;
+    }
+
     for (NSArray *key in self.state.items.allKeys)
     {
         NSDictionary *savedAttributes = self.state.items[key][@"attributes"];
@@ -1515,6 +1528,73 @@
     XCTAssertEqualObjects(appMetadataItems[0], appMetadata1);
 }
 #pragma mark - DPoP namespace
+
+- (void)seedMixedClearCredentials
+{
+    NSError *error = nil;
+    MSIDCredentialCacheItem *dpop = [self createTestAccessTokenCacheItem];
+    dpop.credentialType = MSIDAccessTokenDPoPType;
+    dpop.tokenType = @"DPoP";
+    dpop.kid = @"Key-X";
+    XCTAssertTrue([_cache saveAccount:_testAccount context:nil error:&error]);
+    for (MSIDCredentialCacheItem *item in @[[self createTestAccessTokenCacheItem], [self createTestRefreshToken:nil],
+                                           [self createTestIDTokenCacheItem], dpop])
+    {
+        XCTAssertTrue([_cache saveCredential:item context:nil error:&error]);
+        XCTAssertNil(error);
+    }
+}
+
+- (void)testDPoPCredentials_whenMixedCacheIsCleared_shouldReopenWithoutAnyCredentialsOrAccounts
+{
+    [self seedMixedClearCredentials];
+    self.storageState.clearAttempts = 0;
+    NSError *error = nil;
+    XCTAssertTrue([_cache clearWithContext:nil error:&error]);
+    XCTAssertNil(error);
+    XCTAssertEqual(self.storageState.clearAttempts, 2U);
+    XCTAssertEqual(self.memoryStorage.count, 0U);
+    [self.cacheDefaults setBool:NO forKey:@"LoginKeychainEmpty"];
+    MSIDMacKeychainTokenCache *reopened = [self openTestKeychainCache];
+    MSIDDefaultCredentialCacheQuery *query = [MSIDDefaultCredentialCacheQuery new];
+    query.matchAnyCredentialType = YES;
+    XCTAssertEqual([reopened tokensWithKey:query serializer:_serializer context:nil error:&error].count, 0U);
+    XCTAssertEqual([reopened accountsWithKey:_queryAll serializer:_serializer context:nil error:&error].count, 0U);
+    XCTAssertNil(error);
+}
+
+- (void)testDPoPCredentials_whenEitherClearFails_shouldPreserveSpecificErrorAndContinueOtherNamespaceCleanup
+{
+    for (NSNumber *failedAttempt in @[@1, @2])
+    {
+        [self seedMixedClearCredentials];
+        NSError *expected = [NSError errorWithDomain:MSIDKeychainErrorDomain
+                                                code:failedAttempt.unsignedIntegerValue == 1 ? errSecInteractionNotAllowed : errSecAuthFailed
+                                            userInfo:nil];
+        self.storageState.clearAttempts = 0;
+        self.storageState.clearErrorsByAttempt = @{failedAttempt: expected};
+        NSError *error = nil;
+        XCTAssertFalse([_cache clearWithContext:nil error:&error]);
+        XCTAssertEqual(error, expected);
+        XCTAssertEqual(self.storageState.clearAttempts, 2U);
+        self.storageState.clearErrorsByAttempt = nil;
+        [self.cacheDefaults setBool:NO forKey:@"LoginKeychainEmpty"];
+        MSIDMacKeychainTokenCache *reopened = [self openTestKeychainCache];
+        MSIDDefaultCredentialCacheQuery *query = [MSIDDefaultCredentialCacheQuery new];
+        query.matchAnyCredentialType = YES;
+        error = nil;
+        NSArray<MSIDCredentialCacheItem *> *remaining = [reopened tokensWithKey:query serializer:_serializer context:nil error:&error];
+        XCTAssertNil(error);
+        XCTAssertEqual(remaining.count, failedAttempt.unsignedIntegerValue == 1 ? 3U : 1U);
+        for (MSIDCredentialCacheItem *item in remaining)
+        {
+            XCTAssertEqual(item.credentialType == MSIDAccessTokenDPoPType, failedAttempt.unsignedIntegerValue == 2);
+        }
+        XCTAssertTrue([_cache clearWithContext:nil error:&error]);
+        XCTAssertNil(error);
+        XCTAssertEqual(self.memoryStorage.count, 0U);
+    }
+}
 
 - (void)testDPoPCredentials_whenParentBlobIsRewritten_shouldSurviveReopenAndAccountCleanup
 {

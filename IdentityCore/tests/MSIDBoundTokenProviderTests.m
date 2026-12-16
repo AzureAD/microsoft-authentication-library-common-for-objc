@@ -228,6 +228,64 @@
     XCTAssertNotNil(response);
 }
 
+- (void)testAcquireBoundToken_whenDPoPCacheMisses_shouldHonorPromptAndUIWithoutChangingBackendContract
+{
+    [self enableBrowserDPoP];
+    for (NSNumber *canShowUI in @[@NO, @YES])
+    {
+        for (NSNumber *prompt in @[@(MSIDPromptTypeDefault), @(MSIDPromptTypeNever), @(MSIDPromptTypeSelectAccount)])
+        {
+            MSIDBrowserNativeMessageGetTokenRequest *request = self.validRequest;
+            request.authScheme = [[MSIDAuthenticationSchemeDPoP alloc]
+                initWithSchemeParameters:@{@"token_type": @"DPoP", @"req_cnf": @"eyJraWQiOiJLZXktWCJ9"}];
+            request.canShowUI = canShowUI.boolValue;
+            request.prompt = prompt.integerValue;
+            MSIDSPATokenAcquirerMock *acquirer = [MSIDSPATokenAcquirerMock new];
+            acquirer.silentError = MSIDCreateError(MSIDErrorDomain, MSIDErrorInteractionRequired, @"Ordinary cache miss.", nil, nil, nil, nil, nil, NO);
+            acquirer.interactiveOutcome = self.successfulOutcome;
+            acquirer.interactiveOutcome.tokenResult.accessToken = request.authScheme.accessToken;
+            acquirer.interactiveOutcome.tokenResult.accessToken.accessToken = @"matching-ui-dpop-token";
+            MSIDBoundTokenProvider *provider = [[MSIDBoundTokenProvider alloc] initWithAcquirer:acquirer];
+            BOOL permitsUI = canShowUI.boolValue && request.prompt != MSIDPromptTypeNever;
+            __block NSUInteger completions = 0;
+            [provider acquireBoundTokenWithRequest:request context:nil completionBlock:^(NSString *response, NSError *error)
+            {
+                completions++;
+                if (permitsUI)
+                {
+                    XCTAssertNil(error);
+                    XCTAssertEqualObjects([self payloadFromResponse:response][@"access_token"], @"matching-ui-dpop-token");
+                    XCTAssertEqualObjects([self payloadFromResponse:response][@"token_type"], @"DPoP");
+                }
+                else
+                {
+                    XCTAssertNil(response);
+                    XCTAssertEqual(error.code, MSIDErrorInteractionRequired);
+                    NSString *status = request.prompt == MSIDPromptTypeNever ? @"USER_INTERACTION_REQUIRED" : @"UI_NOT_ALLOWED";
+                    XCTAssertEqualObjects(error.userInfo[@"MSALBrowserNativeMessageErrorStatus"], status);
+                }
+            }];
+            XCTAssertEqual(completions, 1U);
+            XCTAssertEqual(acquirer.silentCallCount, request.prompt == MSIDPromptTypeSelectAccount ? 0U : 1U);
+            XCTAssertEqual(acquirer.interactiveCallCount, permitsUI ? 1U : 0U);
+            if (permitsUI)
+            {
+                acquirer.interactiveOutcome = nil;
+                NSError *unsupported = MSIDCreateError(MSIDErrorDomain, MSIDErrorUnsupportedFunctionality,
+                                                         @"The existing backend does not implement interaction.", nil, nil, nil, nil, nil, NO);
+                acquirer.interactiveError = unsupported;
+                [provider acquireBoundTokenWithRequest:request context:nil completionBlock:^(NSString *response, NSError *error)
+                {
+                    completions++;
+                    XCTAssertNil(response);
+                    XCTAssertEqual(error, unsupported);
+                }];
+                XCTAssertEqual(completions, 2U);
+            }
+        }
+    }
+}
+
 - (void)testAcquireBoundToken_whenUIIsBlocked_shouldReturnInteractionRequired
 {
     MSIDSPATokenAcquirerMock *acquirer = [MSIDSPATokenAcquirerMock new];

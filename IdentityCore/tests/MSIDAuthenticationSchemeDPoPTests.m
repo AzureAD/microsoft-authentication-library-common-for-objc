@@ -68,10 +68,16 @@
 #import "MSIDRefreshTokenGrantRequest.h"
 #import "MSIDRequestSerialization.h"
 #import "MSIDURLSessionManager.h"
+#import "MSIDDefaultSilentTokenRequest.h"
+#import "MSIDAccountMetadataCacheAccessor.h"
+#import "MSIDTestIdTokenUtil.h"
+#import "NSDictionary+MSIDTestUtil.h"
 #if TARGET_OS_OSX
 #import "MSIDMacCredentialStorageItem.h"
 #import "MSIDXpcSilentTokenRequestController.h"
 #endif
+#import "MSIDTelemetryAPIEvent.h"
+#import "MSIDTelemetryEventStrings.h"
 
 @interface MSIDTokenResponseValidator (DPoPTests)
 - (MSIDTokenResult *)createTokenResultFromResponse:(MSIDTokenResponse *)response
@@ -245,6 +251,10 @@ static MSIDDPoPTestController *s_dpopLocalController;
                                  context:(id<MSIDRequestContext>)context
                                    error:(NSError **)error;
 
+@end
+
+@interface MSIDDefaultSilentTokenRequest (DPoPParityTests)
+- (void)executeRequestImpl:(MSIDRequestCompletionBlock)completionBlock;
 @end
 
 @interface MSIDDPoPTestOauth2Factory : MSIDOauth2Factory
@@ -425,6 +435,21 @@ static MSIDDPoPTestController *s_dpopLocalController;
     XCTAssertEqualObjects([[scheme copy] jsonDictionary][MSID_OAUTH2_REQUEST_CONFIRMATION], confirmation);
 }
 
+- (void)testConfigureTelemetryEvent_whenCallerOwnsDPoPKey_shouldReportExternalWithoutChangingWireParameters
+{
+    NSDictionary *parameters = [self parametersForKey:@"Key-X"];
+    MSIDAuthenticationScheme *scheme = [self schemeWithParameters:parameters];
+    MSIDTelemetryAPIEvent *event = [[MSIDTelemetryAPIEvent alloc] initWithName:MSID_TELEMETRY_EVENT_API_EVENT context:nil];
+
+    [scheme configureTelemetryEvent:event];
+
+    XCTAssertEqualObjects([event propertyWithName:MSID_TELEMETRY_KEY_POP_KEY_SOURCE], MSID_TELEMETRY_VALUE_EXTERNAL);
+    XCTAssertEqualObjects(scheme.schemeParameters, parameters);
+    XCTAssertEqualObjects(scheme.tokenEndpointParameters, parameters);
+    XCTAssertEqualObjects(scheme.jsonDictionary, parameters);
+    XCTAssertNil(scheme.schemeParameters[MSID_OAUTH2_EXTERNAL_KEY_POP]);
+}
+
 - (void)testRequestLogging_whenDPoPRequested_shouldOmitCallerConfirmation
 {
     NSMutableDictionary *parameters = [[self parametersForKey:@"Key-X"] mutableCopy];
@@ -483,9 +508,15 @@ static MSIDDPoPTestController *s_dpopLocalController;
     }
 
     json[MSID_OAUTH2_REQUEST_CONFIRMATION] = @"W10";
-    restored = [[MSIDConfiguration alloc] initWithJSONDictionary:json error:&error];
-    XCTAssertNil(restored);
-    XCTAssertNotNil(error);
+    for (NSString *type in @[@"DPoP", @"dpop", @"DPOP"])
+    {
+        json[MSID_OAUTH2_TOKEN_TYPE] = type;
+        error = nil;
+        restored = [[MSIDConfiguration alloc] initWithJSONDictionary:json error:&error];
+        XCTAssertNil(restored);
+        XCTAssertEqualObjects(error.domain, MSIDErrorDomain);
+        XCTAssertEqual(error.code, MSIDErrorInvalidInternalParameter);
+    }
 }
 
 - (void)testResumeState_whenDPoPRequested_shouldPreserveConfirmationAndRejectMalformedState
@@ -498,6 +529,13 @@ static MSIDDPoPTestController *s_dpopLocalController;
     NSMutableDictionary *invalidState = [parameters mutableCopy];
     invalidState[MSID_OAUTH2_REQUEST_CONFIRMATION] = @"W10";
     XCTAssertNil([handler authSchemeFromResumeState:invalidState]);
+    for (id tokenType in @[@1, NSNull.null, @[], @{}])
+    {
+        invalidState = [parameters mutableCopy];
+        invalidState[MSID_OAUTH2_TOKEN_TYPE] = tokenType;
+        XCTAssertNil([handler authSchemeFromResumeState:invalidState]);
+    }
+    XCTAssertEqual([handler authSchemeFromResumeState:@{}].authScheme, MSIDAuthSchemeBearer);
 }
 
 - (void)testResponseValidation_whenCallerKeyProofRequired_shouldReturnUnsupportedAndPreserveDiagnostics
@@ -661,6 +699,151 @@ static MSIDDPoPTestController *s_dpopLocalController;
     self.configuration.authScheme = secondScheme;
     MSIDAccessToken *second = [self.cache getAccessTokenForAccount:self.account configuration:self.configuration context:nil error:nil];
     XCTAssertEqualObjects(second.kid, @"Key-Y");
+}
+
+- (MSIDAADV2TokenResponse *)cacheResponseForAccount:(MSIDAccountIdentifier *)account
+                                            scope:(NSString *)scope
+                                              raw:(NSString *)raw
+                                        expiresIn:(NSTimeInterval)expiresIn
+{
+    NSString *idToken = [MSIDTestIdTokenUtil idTokenWithPreferredUsername:@"cache@example.invalid"
+                                                               subject:account.uid givenName:@"Cache" familyName:@"Test"
+                                                                  name:@"Cache Test" version:@"2.0" tid:account.utid];
+    return [[MSIDAADV2TokenResponse alloc] initWithJSONDictionary:@{
+        @"access_token": raw, @"token_type": @"DPoP", @"scope": scope,
+        @"expires_on": [NSString stringWithFormat:@"%.0f", NSDate.date.timeIntervalSince1970 + expiresIn],
+        @"id_token": idToken,
+        @"client_info": [@{@"uid": account.uid, @"utid": account.utid} msidBase64UrlJson]
+    } error:nil];
+}
+
+- (void)saveValidatedCacheResponse:(MSIDAADV2TokenResponse *)response configuration:(MSIDConfiguration *)configuration
+{
+    MSIDAADV2Oauth2Factory *factory = [MSIDAADV2Oauth2Factory new];
+    NSError *error = nil;
+    XCTAssertNotNil([[MSIDTokenResponseValidator new] validateTokenResponse:response oauthFactory:factory
+                                                              configuration:configuration requestAccount:nil correlationID:nil error:&error]);
+    XCTAssertNil(error);
+    XCTAssertTrue([self.cache saveTokensWithConfiguration:configuration response:response factory:factory context:nil error:&error]);
+    XCTAssertNil(error);
+}
+
+- (void)testCache_whenSameDPoPKeyHasDisjointScopes_shouldReplaceOnlyIntersectingScopes
+{
+    for (NSDictionary *flights in @[@{}, @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @NO},
+                                    @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES}])
+    {
+        self.flightProvider.boolForKeyContainer = flights;
+        [self.dataSource reset];
+        MSIDConfiguration *one = [self.configuration copy];
+        one.authScheme = [self schemeForKey:@"Key-X"];
+        one.target = @"scope.one";
+        MSIDConfiguration *two = [one copy];
+        two.target = @"scope.two";
+        MSIDConfiguration *sibling = [one copy];
+        sibling.authScheme = [self schemeForKey:@"Key-Y"];
+        [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:one.target raw:@"one" expiresIn:3600] configuration:one];
+        [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:two.target raw:@"two" expiresIn:3600] configuration:two];
+        [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:sibling.target raw:@"sibling" expiresIn:3600] configuration:sibling];
+        [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:one.target raw:@"replacement" expiresIn:3600] configuration:one];
+        XCTAssertEqualObjects([self.cache getAccessTokenForAccount:self.account configuration:one context:nil error:nil].accessToken, @"replacement");
+        XCTAssertEqualObjects([self.cache getAccessTokenForAccount:self.account configuration:two context:nil error:nil].accessToken, @"two");
+        XCTAssertEqualObjects([self.cache getAccessTokenForAccount:self.account configuration:sibling context:nil error:nil].accessToken, @"sibling");
+    }
+}
+
+- (void)testCache_whenSameDPoPKeyUsesTwoRealms_shouldKeepLookupReplacementAndRemovalTenantScoped
+{
+    MSIDConfiguration *first = [self.configuration copy];
+    first.authScheme = [self schemeForKey:@"Key-X"];
+    MSIDConfiguration *second = [first copy];
+    second.authority = [[MSIDAADAuthority alloc] initWithURL:[NSURL URLWithString:@"https://login.microsoftonline.com/other-tenant"]
+                                                 rawTenant:nil context:nil error:nil];
+    MSIDAccountIdentifier *otherAccount = [[MSIDAccountIdentifier alloc] initWithDisplayableId:nil homeAccountId:@"test-account.other-tenant"];
+    MSIDConfiguration *sibling = [first copy];
+    sibling.authScheme = [self schemeForKey:@"Key-Y"];
+    [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:first.target raw:@"tenant-one" expiresIn:3600] configuration:first];
+    [self saveValidatedCacheResponse:[self cacheResponseForAccount:otherAccount scope:second.target raw:@"tenant-two" expiresIn:3600] configuration:second];
+    [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:sibling.target raw:@"sibling" expiresIn:3600] configuration:sibling];
+    [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:first.target raw:@"replacement" expiresIn:3600] configuration:first];
+    MSIDAccessToken *replacement = [self.cache getAccessTokenForAccount:self.account configuration:first context:nil error:nil];
+    XCTAssertEqualObjects(replacement.accessToken, @"replacement");
+    XCTAssertNil([self.cache getAccessTokenForAccount:self.account configuration:second context:nil error:nil]);
+    XCTAssertNil([self.cache getAccessTokenForAccount:otherAccount configuration:first context:nil error:nil]);
+    XCTAssertTrue([self.cache removeToken:replacement context:nil error:nil]);
+    XCTAssertNil([self.cache getAccessTokenForAccount:self.account configuration:first context:nil error:nil]);
+    XCTAssertEqualObjects([self.cache getAccessTokenForAccount:otherAccount configuration:second context:nil error:nil].accessToken, @"tenant-two");
+    XCTAssertEqualObjects([self.cache getAccessTokenForAccount:self.account configuration:sibling context:nil error:nil].accessToken, @"sibling");
+}
+
+- (void)testCache_whenDPoPExpires_shouldNotServeOrDeleteUnexpiredSiblingOrOtherTenant
+{
+    for (NSDictionary *flights in @[@{}, @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @NO},
+                                    @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES}])
+    {
+        self.flightProvider.boolForKeyContainer = flights;
+        [self.dataSource reset];
+        MSIDConfiguration *expired = [self.configuration copy];
+        expired.authScheme = [self schemeForKey:@"Key-X"];
+        MSIDConfiguration *sibling = [expired copy];
+        sibling.authScheme = [self schemeForKey:@"Key-Y"];
+        MSIDConfiguration *otherTenant = [expired copy];
+        otherTenant.authority = [[MSIDAADAuthority alloc] initWithURL:[NSURL URLWithString:@"https://login.microsoftonline.com/other-tenant"]
+                                                          rawTenant:nil context:nil error:nil];
+        MSIDAccountIdentifier *otherAccount = [[MSIDAccountIdentifier alloc] initWithDisplayableId:nil homeAccountId:@"test-account.other-tenant"];
+        [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:expired.target raw:@"expired" expiresIn:-3600] configuration:expired];
+        [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:sibling.target raw:@"unexpired-sibling" expiresIn:3600] configuration:sibling];
+        [self saveValidatedCacheResponse:[self cacheResponseForAccount:otherAccount scope:otherTenant.target raw:@"other-tenant" expiresIn:3600] configuration:otherTenant];
+        MSIDRefreshToken *refreshToken = [MSIDRefreshToken new];
+        refreshToken.environment = expired.authority.environment;
+        refreshToken.clientId = expired.clientId;
+        refreshToken.accountIdentifier = self.account;
+        refreshToken.refreshToken = @"surviving-refresh-token";
+        XCTAssertTrue([self.cache saveToken:refreshToken context:nil error:nil]);
+        MSIDDPoPTestInteractiveParameters *parameters = [self routingParameters];
+        parameters.authScheme = expired.authScheme;
+        parameters.accountIdentifier = self.account;
+        parameters.tokenExpirationBuffer = 300;
+        for (NSNumber *useSibling in @[@NO, @YES])
+        {
+            parameters.authScheme = useSibling.boolValue ? sibling.authScheme : expired.authScheme;
+            MSIDDefaultSilentTokenRequest *request = [[MSIDDefaultSilentTokenRequest alloc] initWithRequestParameters:parameters
+                forceRefresh:NO oauthFactory:[MSIDAADV2Oauth2Factory new] tokenResponseValidator:[MSIDTokenResponseValidator new]
+                tokenCache:self.cache accountMetadataCache:[[MSIDAccountMetadataCacheAccessor alloc] initWithDataSource:self.dataSource]];
+            request.skipLocalRt = YES;
+            __block NSUInteger completions = 0;
+            [request executeRequestImpl:^(MSIDTokenResult *result, NSError *error)
+            {
+                completions++;
+                XCTAssertNil(error);
+                if (useSibling.boolValue)
+                {
+                    XCTAssertEqualObjects(result.accessToken.accessToken, @"unexpired-sibling");
+                    XCTAssertEqualObjects(result.accessToken.kid, @"Key-Y");
+                }
+                else
+                {
+                    XCTAssertNil(result);
+                }
+            }];
+            XCTAssertEqual(completions, 1U);
+        }
+        // Re-seed the expired item so the explicit deletion API is exercised independently.
+        [self saveValidatedCacheResponse:[self cacheResponseForAccount:self.account scope:expired.target raw:@"expired" expiresIn:-3600] configuration:expired];
+        MSIDDefaultCredentialCacheQuery *query = [MSIDDefaultCredentialCacheQuery new];
+        query.homeAccountId = self.account.homeAccountId;
+        query.environment = expired.authority.environment;
+        query.realm = expired.authority.realm;
+        query.clientId = expired.clientId;
+        query.credentialType = MSIDAccessTokenDPoPType;
+        query.tokenType = @"DPoP";
+        query.kid = @"Key-X";
+        XCTAssertTrue([self.cache.accountCredentialCache removeExpiredAccessTokensCredentialsWithQuery:query context:nil error:nil]);
+        XCTAssertNil([self.cache getAccessTokenForAccount:self.account configuration:expired context:nil error:nil]);
+        XCTAssertEqualObjects([self.cache getAccessTokenForAccount:self.account configuration:sibling context:nil error:nil].accessToken, @"unexpired-sibling");
+        XCTAssertEqualObjects([self.cache getAccessTokenForAccount:otherAccount configuration:otherTenant context:nil error:nil].accessToken, @"other-tenant");
+        XCTAssertEqualObjects([self.cache getRefreshTokenWithAccount:self.account familyId:nil configuration:expired context:nil error:nil].refreshToken, @"surviving-refresh-token");
+    }
 }
 
 - (void)testCache_whenOpaqueKeyContainsDelimiters_shouldNotCollideWithScopeAddress

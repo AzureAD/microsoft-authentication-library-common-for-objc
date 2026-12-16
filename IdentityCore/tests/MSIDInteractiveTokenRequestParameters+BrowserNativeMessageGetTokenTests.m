@@ -60,6 +60,7 @@
 #import "MSIDFlightManagerMockProvider.h"
 #import "NSString+MSIDExtensions.h"
 #import "NSDictionary+MSIDExtensions.h"
+#import "MSIDSSOTokenResponseHandler.h"
 
 @interface MSIDInteractiveTokenRequestParametersBrowserNativeMessageGetTokenTests : XCTestCase
 
@@ -298,6 +299,73 @@ clientBrokerKeyCapabilityNotSupported:(__unused BOOL)clientBrokerKeyCapabilityNo
                                        accountMetadataCache:nil requestParameters:parameters saveSSOStateOnly:NO error:&error]);
         XCTAssertEqual(error.code, MSIDErrorServerInvalidResponse);
         XCTAssertNil([self.cache getAccessTokenForAccount:request.accountId configuration:parameters.msidConfiguration context:parameters error:nil]);
+    }
+}
+
+- (void)testSSOResponse_whenOptionalAdditionalDPoPIsInvalid_shouldContinueValidPrimaryWithoutCachingAdditional
+{
+    for (NSString *type in @[@"DPoP", @"Bearer", @"Pop"])
+    {
+        MSIDBrowserNativeMessageGetTokenRequest *request = [self browserRequestForKey:@"Key-X" type:type];
+        MSIDInteractiveTokenRequestParameters *parameters = [self parametersForRequest:request];
+        for (NSNumber *wrongKey in @[@NO, @YES])
+        {
+            if (wrongKey.boolValue && ![type isEqualToString:@"DPoP"])
+            {
+                continue;
+            }
+            self.cache = [[MSIDDefaultTokenCacheAccessor alloc] initWithDataSource:[MSIDTestCacheDataSource new] otherCacheAccessors:nil];
+            NSString *wrongType = [type isEqualToString:@"DPoP"] ? @"Bearer" : @"DPoP";
+            MSIDBrokerOperationTokenResponse *operation = [[MSIDBrokerOperationTokenResponse alloc] initWithDeviceInfo:nil];
+            operation.tokenResponse = [self responseForType:type key:@"Key-X" rawToken:@"valid-primary"];
+            operation.additionalTokenResponse = [self responseForType:wrongKey.boolValue ? type : wrongType
+                                                                  key:wrongKey.boolValue ? @"key-x" : @"Key-X" rawToken:@"invalid-additional"];
+            operation.additionalTokenResponse.scope = @"scope.additional";
+            __block NSUInteger completions = 0;
+            [[MSIDSSOTokenResponseHandler new] handleOperationResponse:operation requestParameters:parameters
+                tokenResponseValidator:[MSIDTokenResponseValidator new] oauthFactory:[MSIDAADV2Oauth2Factory new]
+                tokenCache:self.cache accountMetadataCache:nil validateAccount:NO error:nil
+                completionBlock:^(MSIDTokenResult *result, NSError *error)
+            {
+                completions++;
+                XCTAssertNil(error);
+                XCTAssertEqualObjects(result.accessToken.accessToken, @"valid-primary");
+            }];
+            XCTAssertEqual(completions, 1U);
+            XCTAssertEqualObjects([self.cache getAccessTokenForAccount:request.accountId configuration:parameters.msidConfiguration context:nil error:nil].accessToken, @"valid-primary");
+            MSIDConfiguration *additional = [parameters.msidConfiguration copy];
+            additional.target = @"scope.additional";
+            XCTAssertNil([self.cache getAccessTokenForAccount:request.accountId configuration:additional context:nil error:nil]);
+        }
+    }
+}
+
+- (void)testSSOResponse_whenPrimaryDPoPIsInvalid_shouldNotReturnAttachedAdditionalAsSuccess
+{
+    MSIDBrowserNativeMessageGetTokenRequest *request = [self browserRequestForKey:@"Key-X" type:@"DPoP"];
+    MSIDInteractiveTokenRequestParameters *parameters = [self parametersForRequest:request];
+    for (NSString *primaryType in @[@"Bearer", @"DPoP"])
+    {
+        self.cache = [[MSIDDefaultTokenCacheAccessor alloc] initWithDataSource:[MSIDTestCacheDataSource new] otherCacheAccessors:nil];
+        MSIDBrokerOperationTokenResponse *operation = [[MSIDBrokerOperationTokenResponse alloc] initWithDeviceInfo:nil];
+        operation.tokenResponse = [self responseForType:primaryType key:@"key-x" rawToken:@"invalid-primary"];
+        operation.additionalTokenResponse = [self responseForType:@"DPoP" key:@"Key-X" rawToken:@"valid-additional"];
+        operation.additionalTokenResponse.scope = @"scope.additional";
+        __block NSUInteger completions = 0;
+        [[MSIDSSOTokenResponseHandler new] handleOperationResponse:operation requestParameters:parameters
+            tokenResponseValidator:[MSIDTokenResponseValidator new] oauthFactory:[MSIDAADV2Oauth2Factory new]
+            tokenCache:self.cache accountMetadataCache:nil validateAccount:NO error:nil
+            completionBlock:^(MSIDTokenResult *result, NSError *error)
+        {
+            completions++;
+            XCTAssertNil(result);
+            XCTAssertEqual(error.code, MSIDErrorServerInvalidResponse);
+        }];
+        XCTAssertEqual(completions, 1U);
+        XCTAssertNil([self.cache getAccessTokenForAccount:request.accountId configuration:parameters.msidConfiguration context:nil error:nil]);
+        MSIDConfiguration *additional = [parameters.msidConfiguration copy];
+        additional.target = @"scope.additional";
+        XCTAssertEqualObjects([self.cache getAccessTokenForAccount:request.accountId configuration:additional context:nil error:nil].accessToken, @"valid-additional");
     }
 }
 
