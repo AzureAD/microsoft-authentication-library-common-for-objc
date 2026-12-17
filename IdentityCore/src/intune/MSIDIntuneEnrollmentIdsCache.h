@@ -53,6 +53,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// Request readers only: nil means native app storage; a non-nil ID never falls back to native storage.
 + (nullable instancetype)cacheForBrokerEnrollmentClientId:(nullable NSString *)brokerEnrollmentClientId;
 
+/// Direct MSAL requests match the request client ID in memory; app user defaults remain unkeyed.
++ (nullable instancetype)cacheForRequestClientId:(nullable NSString *)clientId
+                        brokerEnrollmentClientId:(nullable NSString *)brokerEnrollmentClientId;
+
 - (instancetype)initWithDataSource:(id<MSIDIntuneCacheDataSource>)dataSource;
 - (instancetype _Nullable)init NS_UNAVAILABLE;
 + (instancetype _Nullable)new NS_UNAVAILABLE;

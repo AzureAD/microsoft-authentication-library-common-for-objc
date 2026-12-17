@@ -911,8 +911,6 @@
 
 - (void)setUpEnrollmentIdsCache:(BOOL)isEmpty
 {
-    NSDictionary *emptyDict = @{};
-    
     NSDictionary *dict = @{MSID_INTUNE_ENROLLMENT_ID_KEY: @{@"enrollment_ids": @[@{
                                                                                      @"tid" : @"fda5d5d9-17c3-4c29-9cf9-a27c3d3f03e1",
                                                                                      @"oid" : @"d3444455-mike-4271-b6ea-e499cc0cab46",
@@ -929,10 +927,11 @@
                                                                                      }
                                                                                  ]}};
     
-    MSIDCache *msidCache = [[MSIDCache alloc] initWithDictionary:isEmpty ? emptyDict : dict];
-    MSIDIntuneInMemoryCacheDataSource *memoryCache = [[MSIDIntuneInMemoryCacheDataSource alloc] initWithCache:msidCache];
+    MSIDIntuneInMemoryCacheDataSource *memoryCache = [MSIDIntuneInMemoryCacheDataSource new];
     MSIDIntuneEnrollmentIdsCache *enrollmentIdsCache = [[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:memoryCache];
     [MSIDIntuneEnrollmentIdsCache setSharedCache:enrollmentIdsCache];
+    XCTAssertTrue([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:isEmpty ? nil : dict[MSID_INTUNE_ENROLLMENT_ID_KEY]
+                                                                   forClientId:[MSIDTestConfiguration v2DefaultConfiguration].clientId context:nil error:nil]);
 }
 #if TARGET_OS_IPHONE
 #pragma mark - getRefreshTokenWithAccount Tests

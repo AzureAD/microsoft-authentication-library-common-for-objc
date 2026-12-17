@@ -505,10 +505,10 @@
                                            },
                                        ]
                                };
-    [inMemoryStorage setObject:dictionary forKey:@"intune_app_protection_enrollment_id_V1"];
 
     __auto_type dataSource = [[MSIDIntuneInMemoryCacheDataSource alloc] initWithCache:inMemoryStorage];
     [MSIDIntuneEnrollmentIdsCache setSharedCache:[[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:dataSource]];
+    XCTAssertTrue([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:dictionary forClientId:self.defaultTestParameters.clientId context:nil error:nil]);
 
     MSIDCache *resourceInMemoryStorage = [MSIDCache new];
     __auto_type resourceDict = @{
@@ -589,10 +589,10 @@
                     },
             ]
     };
-    [inMemoryStorage setObject:dictionary forKey:@"intune_app_protection_enrollment_id_V1"];
 
     __auto_type dataSource = [[MSIDIntuneInMemoryCacheDataSource alloc] initWithCache:inMemoryStorage];
     [MSIDIntuneEnrollmentIdsCache setSharedCache:[[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:dataSource]];
+    XCTAssertTrue([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:dictionary forClientId:self.defaultTestParameters.clientId context:nil error:nil]);
 
     MSIDCache *resourceInMemoryStorage = [MSIDCache new];
     __auto_type resourceDict = @{

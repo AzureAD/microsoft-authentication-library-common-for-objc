@@ -105,6 +105,43 @@
     self.silentRequestParameters = parameters;
 }
 
+- (void)testDirectMSALGrantReadsOnlyItsClientIdFromBrokerMemory
+{
+    MSIDIntuneEnrollmentIdsCache *original = MSIDIntuneEnrollmentIdsCache.sharedCache;
+    MSIDIntuneInMemoryCacheDataSource *source = [MSIDIntuneInMemoryCacheDataSource new];
+    MSIDIntuneEnrollmentIdsCache.sharedCache = [[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:source];
+    [self addTeardownBlock:^{
+        MSIDIntuneEnrollmentIdsCache.sharedCache = original;
+    }];
+
+    MSIDRequestParameters *teamsRequest = [self.silentRequestParameters copy];
+    teamsRequest.clientId = @"teams";
+    NSDictionary *map = @{@"enrollment_ids": @[@{@"home_account_id": @"account", @"enrollment_id": @"teams-enrollment"}]};
+    XCTAssertTrue([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:map forClientId:teamsRequest.clientId context:teamsRequest error:nil]);
+    // An old, ownerless entry must not be used as a fallback either.
+    [source setJsonDictionary:map forKey:MSID_INTUNE_ENROLLMENT_ID_KEY];
+
+    MSIDAADV2Oauth2Factory *factory = [MSIDAADV2Oauth2Factory new];
+    MSIDRequestParameters *directRequest = self.silentRequestParameters;
+    NSDictionary *(^grantParameters)(void) = ^{
+        return [factory authorizationGrantRequestWithRequestParameters:directRequest codeVerifier:@"verifier" authCode:@"code" homeAccountId:@"account"].parameters;
+    };
+    directRequest.clientId = @"authenticator";
+    XCTAssertEqualObjects(grantParameters()[MSID_OAUTH2_CLIENT_ID], @"authenticator");
+    XCTAssertNil(grantParameters()[MSID_ENROLLMENT_ID]);
+    directRequest.clientId = @"TEAMS";
+    XCTAssertEqualObjects(grantParameters()[MSID_ENROLLMENT_ID], @"teams-enrollment");
+    MSIDRequestParameters *authenticatorRequest = [directRequest copy];
+    authenticatorRequest.clientId = @"authenticator";
+    NSDictionary *replacement = @{@"enrollment_ids": @[@{@"home_account_id": @"account", @"enrollment_id": @"authenticator-enrollment"}]};
+    XCTAssertTrue([MSIDIntuneEnrollmentIdsCache.sharedCache setEnrollmentIdsJsonDictionary:replacement context:authenticatorRequest error:nil]);
+    XCTAssertNil(grantParameters()[MSID_ENROLLMENT_ID]);
+    directRequest.clientId = authenticatorRequest.clientId;
+    XCTAssertEqualObjects(grantParameters()[MSID_ENROLLMENT_ID], @"authenticator-enrollment");
+    directRequest.clientId = nil;
+    XCTAssertNil([MSIDIntuneEnrollmentIdsCache.sharedCache enrollmentIdsJsonDictionaryWithContext:directRequest error:nil]);
+}
+
 - (void)testTokenResponseFromJSON_whenNilJSON_shouldReturnError
 {
     MSIDAADV2Oauth2Factory *factory = [MSIDAADV2Oauth2Factory new];
@@ -661,14 +698,15 @@
                                                                                      }
                                                                                  ]}};
     
-    MSIDCache *msidCache = [[MSIDCache alloc] initWithDictionary:dict];
-    MSIDIntuneInMemoryCacheDataSource *memoryCache = [[MSIDIntuneInMemoryCacheDataSource alloc] initWithCache:msidCache];
+    MSIDIntuneInMemoryCacheDataSource *memoryCache = [MSIDIntuneInMemoryCacheDataSource new];
     MSIDIntuneEnrollmentIdsCache *enrollmentIdsCache = [[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:memoryCache];
     [MSIDIntuneEnrollmentIdsCache setSharedCache:enrollmentIdsCache];
+    XCTAssertTrue([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:dict[MSID_INTUNE_ENROLLMENT_ID_KEY]
+                                                                   forClientId:self.silentRequestParameters.clientId context:nil error:nil]);
     
     NSString *enrollmentId = [self.silentRequestParameters.authority enrollmentIdForHomeAccountId:self.silentRequestParameters.accountIdentifier.homeAccountId
                                                                                      legacyUserId:self.silentRequestParameters.accountIdentifier.displayableId
-                                                                                          context:nil
+                                                                                          context:self.silentRequestParameters
                                                                                             error:nil];
     
     MSIDAADV2Oauth2Factory *aadv2TokenFactory = [[MSIDAADV2Oauth2Factory alloc] init];

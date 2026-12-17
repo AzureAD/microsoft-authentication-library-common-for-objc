@@ -172,7 +172,8 @@
         return NO;
     }
     
-    MSIDIntuneEnrollmentIdsCache *cache = [MSIDIntuneEnrollmentIdsCache cacheForBrokerEnrollmentClientId:configuration.brokerEnrollmentClientId];
+    MSIDIntuneEnrollmentIdsCache *cache = [MSIDIntuneEnrollmentIdsCache cacheForRequestClientId:configuration.clientId
+                                                                       brokerEnrollmentClientId:configuration.brokerEnrollmentClientId];
     accessToken.enrollmentId = [cache enrollmentIdForHomeAccountId:accessToken.accountIdentifier.homeAccountId
                                                       legacyUserId:accessToken.accountIdentifier.displayableId
                                                            context:nil

@@ -23,6 +23,7 @@
 
 #import "MSIDIntuneEnrollmentIdsCache.h"
 #import "MSIDIntuneInMemoryCacheDataSource.h"
+#import "MSIDRequestParameters.h"
 
 NSString *const MSID_INTUNE_ENROLLMENT_ID_ARRAY = @"enrollment_ids";
 NSString *const MSID_INTUNE_USER_ID = @"user_id";
@@ -32,8 +33,8 @@ NSString *const MSID_INTUNE_OID = @"oid";
 NSString *const MSID_INTUNE_HOME_ACCOUNT_ID = @"home_account_id";
 
 static MSIDIntuneEnrollmentIdsCache *s_sharedCache;
-// Replaced as a unit: this dictionary contains at most one caller and its enrollment map.
-static NSDictionary<NSString *, NSDictionary *> *s_brokerEntry;
+// This slot holds one {normalized client ID: enrollment map} pair, replaced as a unit.
+static NSString * const MSIDClientEnrollmentEntryKey = @"intune_client_enrollment_entry";
 
 @interface MSIDIntuneEnrollmentIdsCache()
 
@@ -44,7 +45,27 @@ static NSDictionary<NSString *, NSDictionary *> *s_brokerEntry;
 
 @implementation MSIDIntuneEnrollmentIdsCache
 
++ (MSIDIntuneInMemoryCacheDataSource *)defaultMemoryDataSource
+{
+    static MSIDIntuneInMemoryCacheDataSource *source;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        source = [MSIDIntuneInMemoryCacheDataSource new];
+    });
+    return source;
+}
+
 + (instancetype)inMemoryCacheForClientId:(NSString *)clientId
+{
+    id<MSIDIntuneCacheDataSource> source = self.sharedCache.dataSource;
+    if (![source isKindOfClass:MSIDIntuneInMemoryCacheDataSource.class])
+    {
+        source = self.defaultMemoryDataSource;
+    }
+    return [self cacheWithMemoryDataSource:source clientId:clientId];
+}
+
++ (instancetype)cacheWithMemoryDataSource:(id<MSIDIntuneCacheDataSource>)source clientId:(NSString *)clientId
 {
     NSString *normalizedId = clientId.msidNormalizedString;
     if (!normalizedId.length)
@@ -52,17 +73,9 @@ static NSDictionary<NSString *, NSDictionary *> *s_brokerEntry;
         return nil;
     }
 
-    return [[self alloc] initWithBrokerClientId:normalizedId];
-}
-
-- (instancetype)initWithBrokerClientId:(NSString *)clientId
-{
-    self = [super init];
-    if (self)
-    {
-        _brokerClientId = [clientId copy];
-    }
-    return self;
+    MSIDIntuneEnrollmentIdsCache *cache = [[self alloc] initWithDataSource:source];
+    cache.brokerClientId = normalizedId;
+    return cache;
 }
 
 + (BOOL)setEnrollmentIdsJsonDictionary:(NSDictionary *)jsonDictionary
@@ -98,6 +111,17 @@ static NSDictionary<NSString *, NSDictionary *> *s_brokerEntry;
     return brokerEnrollmentClientId ? [self inMemoryCacheForClientId:brokerEnrollmentClientId] : self.sharedCache;
 }
 
++ (instancetype)cacheForRequestClientId:(NSString *)clientId brokerEnrollmentClientId:(NSString *)brokerEnrollmentClientId
+{
+    if (brokerEnrollmentClientId)
+    {
+        return [self inMemoryCacheForClientId:brokerEnrollmentClientId];
+    }
+    MSIDIntuneEnrollmentIdsCache *cache = self.sharedCache;
+    return [cache.dataSource isKindOfClass:MSIDIntuneInMemoryCacheDataSource.class]
+        ? [self cacheWithMemoryDataSource:cache.dataSource clientId:clientId] : cache;
+}
+
 - (instancetype)initWithDataSource:(id<MSIDIntuneCacheDataSource>)dataSource
 {
     self = [super init];
@@ -124,7 +148,7 @@ static NSDictionary<NSString *, NSDictionary *> *s_brokerEntry;
     {
         if (!s_sharedCache)
         {
-            s_sharedCache = [[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:[MSIDIntuneInMemoryCacheDataSource new]];
+            s_sharedCache = [[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:self.defaultMemoryDataSource];
         }
         
         return s_sharedCache;
@@ -268,16 +292,24 @@ static NSDictionary<NSString *, NSDictionary *> *s_brokerEntry;
 {
     if (![self isValid:jsonDictionary context:context error:error]) return NO;
     
-    if (self.brokerClientId)
+    NSString *clientId = [self memoryClientIdForContext:context];
+    if (clientId)
     {
-        if (!jsonDictionary)
+        if (!clientId.length)
         {
-            [self clear];
-            return YES;
+            MSIDFillAndLogError(error, MSIDErrorInvalidInternalParameter, @"Cannot update in-memory enrollment IDs without a client ID.", context.correlationId);
+            return NO;
         }
-        @synchronized (MSIDIntuneEnrollmentIdsCache.class)
+        @synchronized (self.dataSource)
         {
-            s_brokerEntry = @{self.brokerClientId: jsonDictionary};
+            if (jsonDictionary)
+            {
+                [self.dataSource setJsonDictionary:@{clientId: jsonDictionary} forKey:MSIDClientEnrollmentEntryKey];
+            }
+            else if ([self.dataSource jsonDictionaryForKey:MSIDClientEnrollmentEntryKey][clientId])
+            {
+                [self.dataSource removeObjectForKey:MSIDClientEnrollmentEntryKey];
+            }
         }
     }
     else
@@ -291,11 +323,12 @@ static NSDictionary<NSString *, NSDictionary *> *s_brokerEntry;
                                                    error:(NSError *__autoreleasing*)error
 {
     NSDictionary *jsonDictionary;
-    if (self.brokerClientId)
+    NSString *clientId = [self memoryClientIdForContext:context];
+    if (clientId)
     {
-        @synchronized (MSIDIntuneEnrollmentIdsCache.class)
+        @synchronized (self.dataSource)
         {
-            jsonDictionary = s_brokerEntry[self.brokerClientId];
+            jsonDictionary = [self.dataSource jsonDictionaryForKey:MSIDClientEnrollmentEntryKey][clientId];
         }
     }
     else
@@ -311,21 +344,40 @@ static NSDictionary<NSString *, NSDictionary *> *s_brokerEntry;
 {
     if (self.brokerClientId)
     {
-        @synchronized (MSIDIntuneEnrollmentIdsCache.class)
+        @synchronized (self.dataSource)
         {
-            if (s_brokerEntry[self.brokerClientId])
+            if ([self.dataSource jsonDictionaryForKey:MSIDClientEnrollmentEntryKey][self.brokerClientId])
             {
-                s_brokerEntry = nil;
+                [self.dataSource removeObjectForKey:MSIDClientEnrollmentEntryKey];
             }
         }
     }
     else
     {
         [self.dataSource removeObjectForKey:MSID_INTUNE_ENROLLMENT_ID_KEY];
+        if ([self.dataSource isKindOfClass:MSIDIntuneInMemoryCacheDataSource.class])
+        {
+            @synchronized (self.dataSource)
+            {
+                [self.dataSource removeObjectForKey:MSIDClientEnrollmentEntryKey];
+            }
+        }
     }
 }
 
 #pragma mark - Private
+
+- (NSString *)memoryClientIdForContext:(id<MSIDRequestContext>)context
+{
+    if (self.brokerClientId || ![self.dataSource isKindOfClass:MSIDIntuneInMemoryCacheDataSource.class] ||
+        ![(NSObject *)context isKindOfClass:MSIDRequestParameters.class])
+    {
+        return self.brokerClientId;
+    }
+    MSIDRequestParameters *parameters = (MSIDRequestParameters *)context;
+    // Missing request identity must miss, rather than select the unkeyed legacy API.
+    return (parameters.brokerEnrollmentClientId ?: parameters.clientId).msidNormalizedString ?: @"";
+}
 
 - (BOOL)isValid:(NSDictionary *)json
         context:(id<MSIDRequestContext>)context
