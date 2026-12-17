@@ -65,6 +65,11 @@
     return self.schemeParameters;
 }
 
+- (BOOL)requiresBroker
+{
+    return NO;
+}
+
 - (MSIDCredentialType)credentialType
 {
     return MSIDAccessTokenType;

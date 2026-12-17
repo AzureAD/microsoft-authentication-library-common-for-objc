@@ -22,6 +22,8 @@
 // THE SOFTWARE.
 
 #import "MSIDRequestControllerFactory.h"
+#import "MSIDAuthenticationScheme.h"
+#import "MSIDAuthenticationSchemeDPoP.h"
 #import "MSIDInteractiveTokenRequestParameters.h"
 #import "MSIDLocalInteractiveController.h"
 #import "MSIDSilentController.h"
@@ -37,6 +39,7 @@
 #import "MSIDRequestParameters+Broker.h"
 #import "MSIDAuthority.h"
 #import "MSIDSignoutController.h"
+#import "MSIDDIContainer.h"
 #if TARGET_OS_OSX
 #import "MSIDXpcSilentTokenRequestController.h"
 #import "MSIDXpcInteractiveTokenRequestController.h"
@@ -50,6 +53,21 @@
                                                 tokenRequestProvider:(id<MSIDTokenRequestProviding>)tokenRequestProvider
                                                                error:(NSError *__autoreleasing*)error
 {
+    BOOL isDPoP = parameters.authScheme.authScheme == MSIDAuthSchemeDPoP;
+    if (isDPoP && ![MSIDAuthenticationSchemeDPoP validateEnabledWithCorrelationID:parameters.correlationId error:error])
+    {
+        return nil;
+    }
+#if TARGET_OS_OSX
+    if (isDPoP)
+#else
+    if (isDPoP && parameters.xpcMode != MSIDXpcModeDisabled)
+#endif
+    {
+        MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP requires a supported broker transport.", parameters.correlationId);
+        return nil;
+    }
+
     MSIDExecutionFlowInsertTag(MSIDStringFromRequestControllerFactoryTag(MSIDSilentControllerForParametersTag),
                                    @{MSID_EXECUTION_FLOW_DIAGNOSTIC_ID:@(parameters.xpcMode)},
                                    parameters.correlationId);
@@ -90,13 +108,15 @@
         MSIDExecutionFlowInsertTag(MSIDStringFromRequestControllerFactoryTag(MSIDSilentControllerShouldUseBrokerTag),
                                        nil,
                                        parameters.correlationId);
-        if ([MSIDSSOExtensionSilentTokenRequestController canPerformRequest])
+        Class ssoControllerClass = [MSIDDIContainer.sharedInstance resolveImplClassForClass:MSIDSSOExtensionSilentTokenRequestController.class
+                                                                                orDefault:^Class { return MSIDSSOExtensionSilentTokenRequestController.class; }];
+        if ([ssoControllerClass canPerformRequest])
         {
             MSIDExecutionFlowInsertTag(MSIDStringFromRequestControllerFactoryTag(MSIDSilentControllerCanPerformSsoExtTag),
                                            @{MSID_EXECUTION_FLOW_DIAGNOSTIC_ID:@(parameters.allowUsingLocalCachedRtWhenSsoExtFailed)},
                                            parameters.correlationId);
             MSIDSilentController *localController = nil;
-            if (parameters.allowUsingLocalCachedRtWhenSsoExtFailed)
+            if (parameters.allowUsingLocalCachedRtWhenSsoExtFailed && !parameters.authScheme.requiresBroker)
             {
                 localController = [[MSIDSilentController alloc] initWithRequestParameters:parameters
                                                                              forceRefresh:YES
@@ -105,7 +125,7 @@
                 localController.isLocalFallbackMode = YES;
             }
 
-            brokerController = [[MSIDSSOExtensionSilentTokenRequestController alloc] initWithRequestParameters:parameters
+            brokerController = [[ssoControllerClass alloc] initWithRequestParameters:parameters
                                                                                                   forceRefresh:forceRefresh
                                                                                           tokenRequestProvider:tokenRequestProvider
                                                                                  fallbackInteractiveController:localController
@@ -147,6 +167,11 @@
             break;
         default:
             break;
+    }
+
+    if (parameters.authScheme.requiresBroker)
+    {
+        localController.skipLocalRt = YES;
     }
     
     MSIDExecutionFlowInsertTag(MSIDStringFromRequestControllerFactoryTag(MSIDSilentControllerFinishTag),
@@ -264,6 +289,12 @@
                                                      tokenRequestProvider:(nonnull id<MSIDTokenRequestProviding>)tokenRequestProvider
                                                                     error:(NSError * _Nullable __autoreleasing * _Nullable)error
 {
+    if (parameters.authScheme.authScheme == MSIDAuthSchemeDPoP &&
+        ![MSIDAuthenticationSchemeDPoP validateEnabledWithCorrelationID:parameters.correlationId error:error])
+    {
+        return nil;
+    }
+
     // Nested auth protocol - Reverse client id & redirect uri
     if ([parameters isNestedAuthProtocol])
     {
@@ -281,11 +312,20 @@
 
     if (parameters.uiBehaviorType == MSIDUIBehaviorAutoType)
     {
-        finalController = [[MSIDSilentController alloc] initWithRequestParameters:parameters
+        MSIDSilentController *silentController = [[MSIDSilentController alloc] initWithRequestParameters:parameters
                                                                      forceRefresh:NO
                                                              tokenRequestProvider:tokenRequestProvider
                                                     fallbackInteractiveController:interactiveController
                                                                             error:error];
+        if (parameters.authScheme.requiresBroker)
+        {
+            if (!interactiveController)
+            {
+                return nil;
+            }
+            silentController.skipLocalRt = YES;
+        }
+        finalController = silentController;
     }
 
     MSIDExecutionFlowInsertTag(MSIDStringFromRequestControllerFactoryTag(MSIDInteractiveControllerFinishTag),
@@ -295,10 +335,46 @@
     return finalController;
 }
 
++ (nullable id<MSIDRequestControlling>)callerKeyDPoPBrokerController:(nonnull MSIDInteractiveTokenRequestParameters *)parameters
+                                               tokenRequestProvider:(nonnull id<MSIDTokenRequestProviding>)tokenRequestProvider
+                                                              error:(NSError * _Nullable __autoreleasing * _Nullable)error
+{
+#if TARGET_OS_IOS
+    if (![parameters shouldUseBroker] || parameters.xpcMode != MSIDXpcModeDisabled)
+    {
+        MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP requires a supported broker transport.", parameters.correlationId);
+        return nil;
+    }
+
+    NSError *transportError = nil;
+    id<MSIDRequestControlling> controller = [self brokerController:parameters
+                                              tokenRequestProvider:tokenRequestProvider
+                                                fallbackController:nil
+                                                             error:&transportError];
+    if (!controller && !transportError)
+    {
+        MSIDFillAndLogError(&transportError, MSIDErrorUnsupportedFunctionality, @"No caller-key DPoP broker transport is available.", parameters.correlationId);
+    }
+    if (!controller && error)
+    {
+        *error = transportError;
+    }
+    return controller;
+#else
+    MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP requires platform transport and persistence support.", parameters.correlationId);
+    return nil;
+#endif
+}
+
 + (nullable id<MSIDRequestControlling>)platformInteractiveController:(nonnull MSIDInteractiveTokenRequestParameters *)parameters
                                                 tokenRequestProvider:(nonnull id<MSIDTokenRequestProviding>)tokenRequestProvider
                                                                error:(NSError * _Nullable __autoreleasing * _Nullable)error
 {
+    if (parameters.authScheme.requiresBroker)
+    {
+        return [self callerKeyDPoPBrokerController:parameters tokenRequestProvider:tokenRequestProvider error:error];
+    }
+
     id<MSIDRequestControlling> localController = [self localInteractiveController:parameters
                                                              tokenRequestProvider:tokenRequestProvider
                                                                             error:error];

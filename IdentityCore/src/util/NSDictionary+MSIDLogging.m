@@ -22,6 +22,9 @@
 // THE SOFTWARE.
 
 #import "NSDictionary+MSIDLogging.h"
+#import "MSIDOAuth2Constants.h"
+#import "MSIDBrokerConstants.h"
+#import "NSDictionary+MSIDExtensions.h"
 
 @implementation NSDictionary (MSIDLogging)
 
@@ -40,6 +43,17 @@
 {
     NSMutableDictionary *mutableRequestDict = [self mutableCopy];
     [mutableRequestDict removeObjectsForKeys:[[self class] msidSecretRequestKeys]];
+    NSString *tokenType = [mutableRequestDict msidStringObjectForKey:MSID_OAUTH2_TOKEN_TYPE];
+    NSString *encodedExtraParameters = [mutableRequestDict msidStringObjectForKey:MSID_BROKER_EXTRA_QUERY_PARAM_KEY];
+    NSDictionary *extraParameters = [NSDictionary msidDictionaryFromWWWFormURLEncodedString:encodedExtraParameters];
+    NSString *extraTokenType = [extraParameters msidStringObjectForKey:MSID_OAUTH2_TOKEN_TYPE];
+    if ((tokenType && [tokenType caseInsensitiveCompare:MSID_OAUTH2_DPOP] == NSOrderedSame) ||
+        (extraTokenType && [extraTokenType caseInsensitiveCompare:MSID_OAUTH2_DPOP] == NSOrderedSame))
+    {
+        [mutableRequestDict removeObjectForKey:MSID_OAUTH2_REQUEST_CONFIRMATION];
+        // Encoded extra parameters may repeat the caller confirmation.
+        [mutableRequestDict removeObjectForKey:MSID_BROKER_EXTRA_QUERY_PARAM_KEY];
+    }
     
     // Check for maskable request parameters
     
