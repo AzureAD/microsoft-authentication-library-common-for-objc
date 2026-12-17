@@ -78,6 +78,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic) BOOL canShowUI;
 
 /// Authentication scheme to be used for the token request.
+/// DPoP accepts tokenType and reqCnf in the request or extraParameters; duplicates must agree.
+/// Admission requires enable_browser_dpop and an enabled browser PoP path. Native receiver trust checks still apply.
 @property (nonatomic) MSIDAuthenticationScheme *authScheme;
 
 /// Optional claims to be included in the token request.

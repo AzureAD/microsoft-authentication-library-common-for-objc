@@ -27,6 +27,7 @@
 #import "MSIDJsonSerializableFactory.h"
 #import "MSIDOAuth2Constants.h"
 #import "NSString+MSIDExtensions.h"
+#import "MSIDFlightManager.h"
 #import "MSIDAccessTokenDPoP.h"
 #import "NSDictionary+MSIDExtensions.h"
 #import "MSIDFlightManager.h"
@@ -115,7 +116,22 @@ NSString * const MSID_DPOP_DISABLED_ERROR = @"dpop_disabled";
 
 - (BOOL)requiresBroker
 {
-    return YES;
+    return ![MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY];
+}
+
+- (NSDictionary *)authorizationEndpointParameters
+{
+    if (self.requiresBroker)
+    {
+        return @{};
+    }
+
+    return @{MSID_OAUTH2_REQUEST_CONFIRMATION: self.schemeParameters[MSID_OAUTH2_REQUEST_CONFIRMATION]};
+}
+
+- (NSDictionary *)protectedTokenEndpointParameters
+{
+    return self.tokenEndpointParameters;
 }
 
 #if !EXCLUDE_FROM_MSALCPP
