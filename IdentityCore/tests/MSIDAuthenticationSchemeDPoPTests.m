@@ -82,6 +82,52 @@
 #import "MSIDTestIdTokenUtil.h"
 #import "NSDictionary+MSIDTestUtil.h"
 #import "MSIDBrokerOperationInteractiveTokenRequest.h"
+#import "MSIDCacheKey.h"
+#import "MSIDCacheItemJsonSerializer.h"
+#import "MSIDRequestParameters.h"
+
+@interface MSIDDPoPTestCacheDataSource : MSIDTestCacheDataSource
+@property (nonatomic) NSUInteger saveCount;
+@property (nonatomic) NSUInteger removeCount;
+@property (nonatomic) MSIDCacheKey *savedKey;
+@property (nonatomic) MSIDCacheKey *removedKey;
+@end
+
+@implementation MSIDDPoPTestCacheDataSource
+
+- (BOOL)saveToken:(MSIDCredentialCacheItem *)item
+              key:(MSIDCacheKey *)key
+       serializer:(id<MSIDCacheItemSerializing>)serializer
+          context:(id<MSIDRequestContext>)context
+            error:(NSError *__autoreleasing *)error
+{
+    self.saveCount++;
+    self.savedKey = key;
+    return [super saveToken:item key:key serializer:serializer context:context error:error];
+}
+
+- (BOOL)removeTokensWithKey:(MSIDCacheKey *)key
+                   context:(id<MSIDRequestContext>)context
+                     error:(NSError *__autoreleasing *)error
+{
+    self.removeCount++;
+    self.removedKey = key;
+    return [super removeTokensWithKey:key context:context error:error];
+}
+
+@end
+
+@interface MSIDDPoPTestUnkeyedCredential : MSIDCredentialCacheItem
+@end
+
+@implementation MSIDDPoPTestUnkeyedCredential
+
+- (MSIDCacheKey *)generateCacheKey
+{
+    return nil;
+}
+
+@end
 
 #if MSID_ENABLE_SSO_EXTENSION
 @interface MSIDDPoPLoggingTestInteractiveRequest : MSIDBrokerOperationInteractiveTokenRequest
@@ -314,7 +360,7 @@ static MSIDDPoPTestController *s_dpopLocalController;
 
 @interface MSIDAuthenticationSchemeDPoPTests : XCTestCase
 
-@property (nonatomic) MSIDTestCacheDataSource *dataSource;
+@property (nonatomic) MSIDDPoPTestCacheDataSource *dataSource;
 @property (nonatomic) MSIDDefaultTokenCacheAccessor *cache;
 @property (nonatomic) MSIDConfiguration *configuration;
 @property (nonatomic) MSIDAccountIdentifier *account;
@@ -358,7 +404,7 @@ static MSIDDPoPTestController *s_dpopLocalController;
                                          lifetime:MSIDDIContainerLifetimeSingleton
                                           factory:^id { return MSIDDPoPTestXpcSilentController.class; }];
 #endif
-    self.dataSource = [MSIDTestCacheDataSource new];
+    self.dataSource = [MSIDDPoPTestCacheDataSource new];
     self.cache = [[MSIDDefaultTokenCacheAccessor alloc] initWithDataSource:self.dataSource otherCacheAccessors:nil];
     MSIDAADAuthority *authority = [[MSIDAADAuthority alloc] initWithURL:[NSURL URLWithString:@"https://login.microsoftonline.com/test-tenant"]
                                                            rawTenant:nil
@@ -771,11 +817,148 @@ static MSIDDPoPTestController *s_dpopLocalController;
     MSIDAuthenticationScheme *scheme = [self schemeForKey:@"Key-X"];
     MSIDAccessToken *token = [self tokenForScheme:scheme];
     XCTAssertTrue([scheme matchAccessTokenKeyThumbprint:token]);
+    token.tokenType = @"dPoP";
+    XCTAssertTrue([scheme matchAccessTokenKeyThumbprint:token]);
     token.kid = @"key-x";
     XCTAssertFalse([scheme matchAccessTokenKeyThumbprint:token]);
     token.kid = @"Key-X";
     token.tokenType = @"Pop";
     XCTAssertFalse([scheme matchAccessTokenKeyThumbprint:token]);
+}
+
+- (void)testResponseValidation_whenJSONConfirmationIsMalformed_shouldRejectBeforeCacheWrite
+{
+    self.configuration.authScheme = [self schemeForKey:@"Key-X"];
+    MSIDRequestParameters *parameters = [MSIDRequestParameters new];
+    parameters.msidConfiguration = self.configuration;
+    parameters.correlationId = [NSUUID UUID];
+    MSIDDPoPTestOauth2Factory *factory = [MSIDDPoPTestOauth2Factory new];
+    factory.tokenToReturn = [self tokenForScheme:self.configuration.authScheme];
+
+    for (Class responseClass in @[MSIDTokenResponse.class, MSIDAADV2TokenResponse.class])
+    {
+        for (id confirmation in @[@42, @{@"kid": @"Key-X"}, @[@"Key-X"], NSNull.null,
+                                   @"", @" \t", @"key-x", @"Key-Y"])
+        {
+            NSDictionary *json = @{MSID_OAUTH2_ACCESS_TOKEN: @"synthetic-access-token",
+                                   MSID_OAUTH2_TOKEN_TYPE: @"dPoP",
+                                   MSID_OAUTH2_REQUEST_CONFIRMATION: confirmation};
+            NSError *parseError = nil;
+            MSIDTokenResponse *response = [[responseClass alloc] initWithJSONDictionary:json error:&parseError];
+            XCTAssertNotNil(response);
+            XCTAssertNil(parseError);
+            NSError *error = nil;
+
+            MSIDTokenResult *result = [[MSIDTokenResponseValidator new] validateAndSaveTokenResponse:response
+                                                                                      oauthFactory:factory
+                                                                                        tokenCache:self.cache
+                                                                              accountMetadataCache:nil
+                                                                                 requestParameters:parameters
+                                                                                  saveSSOStateOnly:NO
+                                                                                             error:&error];
+
+            XCTAssertNil(result, @"%@ must reject supplied confirmation %@", responseClass, confirmation);
+            XCTAssertEqualObjects(error.domain, MSIDErrorDomain);
+            XCTAssertEqual(error.code, MSIDErrorServerInvalidResponse);
+            XCTAssertEqual(self.dataSource.saveCount, 0U);
+            XCTAssertEqual(self.dataSource.removeCount, 0U);
+            XCTAssertEqual([self.cache allTokensWithContext:nil error:nil].count, 0U);
+        }
+    }
+}
+
+- (void)testResponseValidation_whenJSONConfirmationIsOmittedOrMatching_shouldCacheOpaqueToken
+{
+    self.configuration.authScheme = [self schemeForKey:@"Key-X"];
+    MSIDRequestParameters *parameters = [MSIDRequestParameters new];
+    parameters.msidConfiguration = self.configuration;
+    parameters.correlationId = [NSUUID UUID];
+    MSIDDPoPTestOauth2Factory *factory = [MSIDDPoPTestOauth2Factory new];
+    factory.tokenToReturn = [self tokenForScheme:self.configuration.authScheme];
+    factory.tokenToReturn.tokenType = @"dPoP";
+
+    for (Class responseClass in @[MSIDTokenResponse.class, MSIDAADV2TokenResponse.class])
+    {
+        for (NSDictionary *confirmation in @[@{}, @{MSID_OAUTH2_REQUEST_CONFIRMATION: @"Key-X"}])
+        {
+            [self.dataSource reset];
+            NSUInteger savesBefore = self.dataSource.saveCount;
+            NSMutableDictionary *json = [@{MSID_OAUTH2_ACCESS_TOKEN: @"synthetic-access-token",
+                                           MSID_OAUTH2_TOKEN_TYPE: @"dPoP"} mutableCopy];
+            [json addEntriesFromDictionary:confirmation];
+            NSError *parseError = nil;
+            MSIDTokenResponse *response = [[responseClass alloc] initWithJSONDictionary:json error:&parseError];
+            XCTAssertNotNil(response);
+            XCTAssertNil(parseError);
+            NSError *error = nil;
+
+            MSIDTokenResult *result = [[MSIDTokenResponseValidator new] validateAndSaveTokenResponse:response
+                                                                                      oauthFactory:factory
+                                                                                        tokenCache:self.cache
+                                                                              accountMetadataCache:nil
+                                                                                 requestParameters:parameters
+                                                                                  saveSSOStateOnly:NO
+                                                                                             error:&error];
+
+            XCTAssertNotNil(result);
+            XCTAssertNil(error);
+            XCTAssertEqual(self.dataSource.saveCount, savesBefore + 1);
+            MSIDAccessToken *restored = [self.cache getAccessTokenForAccount:self.account
+                                                             configuration:self.configuration
+                                                                   context:nil
+                                                                     error:&error];
+            XCTAssertNotNil(restored);
+            XCTAssertNil(error);
+            XCTAssertEqualObjects(restored.accessToken, response.accessToken);
+            XCTAssertEqualObjects(restored.kid, @"Key-X");
+            XCTAssertEqual([self.cache allTokensWithContext:nil error:nil].count, 1U);
+        }
+    }
+}
+
+- (void)testCredentialCache_whenGeneratedKeyIsNil_shouldRejectWithoutCallingDataSource
+{
+    MSIDCredentialCacheItem *credential = [MSIDDPoPTestUnkeyedCredential new];
+    credential.credentialType = MSIDRefreshTokenType;
+    NSError *saveError = nil;
+    XCTAssertFalse([self.cache.accountCredentialCache saveCredential:credential context:nil error:&saveError]);
+    XCTAssertEqualObjects(saveError.domain, MSIDErrorDomain);
+    XCTAssertEqual(saveError.code, MSIDErrorInvalidInternalParameter);
+    XCTAssertEqual(self.dataSource.saveCount, 0U);
+
+    NSError *removeError = nil;
+    XCTAssertFalse([self.cache.accountCredentialCache removeCredential:credential context:nil error:&removeError]);
+    XCTAssertEqualObjects(removeError.domain, MSIDErrorDomain);
+    XCTAssertEqual(removeError.code, MSIDErrorInvalidInternalParameter);
+    XCTAssertEqual(self.dataSource.removeCount, 0U);
+    XCTAssertNil([self.dataSource wipeInfo:nil error:nil]);
+}
+
+- (void)testCredentialCache_whenRemovingBrokerCredential_shouldPreserveAppKeyOnlyOnRemoval
+{
+    MSIDCredentialCacheItem *credential = [self tokenForScheme:[self schemeForKey:@"Key-X"]].tokenCacheItem;
+    credential.appKey = @"synthetic-broker-app-key";
+    credential.applicationIdentifier = @"app.bundle.id";
+    credential.requestedClaims = @"synthetic-claims";
+    MSIDCacheKey *brokerKey = credential.generateCacheKey;
+    brokerKey.appKey = credential.appKey;
+    MSIDCacheItemJsonSerializer *serializer = [MSIDCacheItemJsonSerializer new];
+    NSError *error = nil;
+    XCTAssertTrue([self.dataSource saveToken:credential key:brokerKey serializer:serializer context:nil error:&error]);
+    XCTAssertNil(error);
+
+    XCTAssertTrue([self.cache.accountCredentialCache saveCredential:credential context:nil error:&error]);
+    XCTAssertNil(error);
+    MSIDCacheKey *savedKey = self.dataSource.savedKey;
+    XCTAssertNil(savedKey.appKey);
+    XCTAssertNotEqualObjects(savedKey.service, brokerKey.service);
+    XCTAssertTrue([self.cache.accountCredentialCache removeCredential:credential context:nil error:&error]);
+    XCTAssertNil(error);
+    XCTAssertEqualObjects(self.dataSource.removedKey.appKey, credential.appKey);
+    XCTAssertEqualObjects(self.dataSource.removedKey.service, brokerKey.service);
+    XCTAssertNil([self.dataSource tokenWithKey:brokerKey serializer:serializer context:nil error:&error]);
+    XCTAssertNotNil([self.dataSource tokenWithKey:savedKey serializer:serializer context:nil error:&error]);
+    XCTAssertNil(error);
 }
 
 - (void)testCache_whenKeysDiffer_shouldPreserveBothAcrossReopenAndRemoval
@@ -1113,6 +1296,8 @@ static MSIDDPoPTestController *s_dpopLocalController;
 {
     MSIDAccessToken *token = [self tokenForScheme:[self schemeForKey:@"Key-X"]];
     MSIDCredentialCacheItem *item = token.tokenCacheItem;
+    XCTAssertNotNil([item tokenWithType:MSIDAccessTokenDPoPType]);
+    item.tokenType = @"dPoP";
     XCTAssertNotNil([item tokenWithType:MSIDAccessTokenDPoPType]);
     XCTAssertNil([item tokenWithType:MSIDAccessTokenWithAuthSchemeType]);
 
