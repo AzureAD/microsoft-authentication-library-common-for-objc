@@ -137,9 +137,11 @@
 {
     if (configuration.authScheme.authScheme == MSIDAuthSchemeDPoP)
     {
-        BOOL matchesType = [tokenResponse.tokenType.lowercaseString isEqualToString:MSID_OAUTH2_DPOP.lowercaseString];
+        BOOL matchesType = MSIDAuthSchemeTypeFromString(tokenResponse.tokenType) == MSIDAuthSchemeDPoP;
         NSString *expectedKey = configuration.authScheme.accessToken.kid;
-        BOOL matchesKey = !tokenResponse.requestConf || [tokenResponse.requestConf isEqualToString:expectedKey];
+        // A malformed confirmation parses as nil; only allow genuinely omitted confirmation.
+        BOOL matchesKey = [tokenResponse.requestConf isEqualToString:expectedKey] ||
+            (!tokenResponse.requestConf && !tokenResponse.additionalServerInfo[MSID_OAUTH2_REQUEST_CONFIRMATION]);
         if (!matchesType || [NSString msidIsStringNilOrBlank:expectedKey] || !matchesKey)
         {
             MSIDFillAndLogError(error, MSIDErrorServerInvalidResponse, @"DPoP response type or key association is invalid.", correlationID);
