@@ -487,7 +487,8 @@ static NSUInteger MSIDDPoPRefreshWPJLookupCount = 0;
     [super setUp];
     self.previousFlights = MSIDFlightManager.sharedInstance.flightProvider;
     self.flights = [MSIDFlightManagerMockProvider new];
-    self.flights.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES};
+    self.flights.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @YES,
+                                       MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES};
     MSIDFlightManager.sharedInstance.flightProvider = self.flights;
     self.previousApiVersion = MSIDAADNetworkConfiguration.defaultConfiguration.aadApiVersion;
     [MSIDAADNetworkConfiguration.defaultConfiguration setValue:@"v2.0" forKey:@"aadApiVersion"];
@@ -1236,7 +1237,8 @@ static NSUInteger MSIDDPoPRefreshWPJLookupCount = 0;
 
 - (void)testRefresh_whenParityIsDisabled_shouldNotRedeemLocalToken
 {
-    self.flights.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @NO};
+    self.flights.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @YES,
+                                       MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @NO};
     [self prepareWithScheme:self.dpopScheme appToken:YES familyToken:YES];
     NSError *factoryError = nil;
     id<MSIDRequestControlling> controller = [MSIDRequestControllerFactory silentControllerForParameters:self.parameters

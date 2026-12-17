@@ -43,6 +43,7 @@
 
 @property (nonatomic) NSUInteger silentCallCount;
 @property (nonatomic) NSUInteger interactiveCallCount;
+@property (nonatomic) NSUInteger parameterCallCount;
 @property (nonatomic, nullable) NSError *parametersError;
 @property (nonatomic, nullable) MSIDSPATokenAcquisitionResult *silentOutcome;
 @property (nonatomic, nullable) NSError *silentError;
@@ -59,6 +60,7 @@
                                                                         context:(nullable id<MSIDRequestContext>)context
                                                                           error:(NSError *_Nullable __autoreleasing *_Nullable)error
 {
+    self.parameterCallCount++;
     if (self.parametersError)
     {
         if (error) *error = self.parametersError;
@@ -118,7 +120,8 @@
 - (void)enableBrowserDPoP
 {
     MSIDFlightManagerMockProvider *provider = [MSIDFlightManagerMockProvider new];
-    provider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES};
+    provider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @YES,
+                                    MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES};
     MSIDFlightManager.sharedInstance.flightProvider = provider;
 }
 
@@ -423,8 +426,10 @@
         initWithSchemeParameters:@{@"token_type": @"DPoP", @"req_cnf": @"eyJraWQiOiJLZXktWCJ9"}];
     MSIDFlightManagerMockProvider *flights = [MSIDFlightManagerMockProvider new];
     MSIDFlightManager.sharedInstance.flightProvider = flights;
-    for (NSDictionary *values in @[@{}, @{MSID_FLIGHT_ENABLE_BROWSER_DPOP: @NO},
-                                   @{MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES, MSID_FLIGHT_BROWSER_CORE_DISABLE_POP: @YES}])
+    for (NSDictionary *values in @[@{MSID_FLIGHT_ENABLE_DPOP: @YES},
+                                   @{MSID_FLIGHT_ENABLE_DPOP: @YES, MSID_FLIGHT_ENABLE_BROWSER_DPOP: @NO},
+                                   @{MSID_FLIGHT_ENABLE_DPOP: @YES, MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES,
+                                     MSID_FLIGHT_BROWSER_CORE_DISABLE_POP: @YES}])
     {
         flights.boolForKeyContainer = values;
         MSIDSPATokenAcquirerMock *acquirer = [MSIDSPATokenAcquirerMock new];
@@ -440,6 +445,78 @@
         XCTAssertEqual(acquirer.silentCallCount, 0U);
         XCTAssertEqual(acquirer.interactiveCallCount, 0U);
     }
+}
+
+- (void)testAcquireBoundToken_whenCoreMasterIsAbsentOrOff_shouldRejectBeforeMappingOrAcquisition
+{
+    MSIDBrowserNativeMessageGetTokenRequest *request = self.validRequest;
+    request.authScheme = [[MSIDAuthenticationSchemeDPoP alloc]
+        initWithSchemeParameters:@{@"token_type": @"DPoP", @"req_cnf": @"eyJraWQiOiJLZXktWCJ9"}];
+    MSIDFlightManagerMockProvider *flights = [MSIDFlightManagerMockProvider new];
+    MSIDFlightManager.sharedInstance.flightProvider = flights;
+    for (NSDictionary *master in @[@{}, @{MSID_FLIGHT_ENABLE_DPOP: @NO}])
+    {
+        NSMutableDictionary *values = [@{MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES,
+                                         MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES} mutableCopy];
+        [values addEntriesFromDictionary:master];
+        flights.boolForKeyContainer = values;
+        for (NSNumber *prompt in @[@(MSIDPromptTypeDefault), @(MSIDPromptTypeLogin)])
+        {
+            request.prompt = prompt.integerValue;
+            MSIDSPATokenAcquirerMock *acquirer = [MSIDSPATokenAcquirerMock new];
+            acquirer.silentOutcome = self.successfulOutcome;
+            acquirer.silentOutcome.tokenResult.accessToken = request.authScheme.accessToken;
+            acquirer.silentOutcome.tokenResult.accessToken.accessToken = @"cached-token-must-not-be-returned";
+            MSIDBoundTokenProvider *provider = [[MSIDBoundTokenProvider alloc] initWithAcquirer:acquirer];
+            __block NSUInteger completions = 0;
+            [provider acquireBoundTokenWithRequest:request context:nil completionBlock:^(NSString *response, NSError *error)
+            {
+                completions++;
+                XCTAssertNil(response);
+                XCTAssertEqualObjects(error.domain, MSIDErrorDomain);
+                XCTAssertEqual(error.code, MSIDErrorUnsupportedFunctionality);
+                XCTAssertEqualObjects(error.userInfo[MSIDOAuthErrorKey], MSID_DPOP_DISABLED_ERROR);
+            }];
+            XCTAssertEqual(completions, 1U);
+            XCTAssertEqual(acquirer.parameterCallCount, 0U);
+            XCTAssertEqual(acquirer.silentCallCount, 0U);
+            XCTAssertEqual(acquirer.interactiveCallCount, 0U);
+            XCTAssertEqual(request.authScheme.class, MSIDAuthenticationSchemeDPoP.class);
+            XCTAssertEqualObjects(request.authScheme.tokenEndpointParameters[@"req_cnf"], @"eyJraWQiOiJLZXktWCJ9");
+        }
+    }
+}
+
+- (void)testAcquireBoundToken_whenMasterTurnsOffAfterAdmission_shouldFinishNormalValidation
+{
+    MSIDFlightManagerMockProvider *flights = [MSIDFlightManagerMockProvider new];
+    flights.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @YES,
+                                    MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES,
+                                    MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES};
+    MSIDFlightManager.sharedInstance.flightProvider = flights;
+    MSIDBrowserNativeMessageGetTokenRequest *request = self.validRequest;
+    request.authScheme = [[MSIDAuthenticationSchemeDPoP alloc]
+        initWithSchemeParameters:@{@"token_type": @"DPoP", @"req_cnf": @"eyJraWQiOiJLZXktWCJ9"}];
+    MSIDSPATokenAcquirerMock *acquirer = [MSIDSPATokenAcquirerMock new];
+    acquirer.deferSilentCompletion = YES;
+    MSIDBoundTokenProvider *provider = [[MSIDBoundTokenProvider alloc] initWithAcquirer:acquirer];
+    __block NSUInteger completions = 0;
+    [provider acquireBoundTokenWithRequest:request context:nil completionBlock:^(NSString *response, NSError *error)
+    {
+        completions++;
+        XCTAssertNil(error);
+        XCTAssertEqualObjects([self payloadFromResponse:response][@"access_token"], @"admitted-raw-token");
+        XCTAssertEqualObjects([self payloadFromResponse:response][@"token_type"], @"DPoP");
+    }];
+    XCTAssertEqual(completions, 0U);
+    XCTAssertEqual(acquirer.silentCallCount, 1U);
+    flights.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @NO};
+    MSIDSPATokenAcquisitionResult *outcome = self.successfulOutcome;
+    outcome.tokenResult.accessToken = request.authScheme.accessToken;
+    outcome.tokenResult.accessToken.accessToken = @"admitted-raw-token";
+    acquirer.pendingCompletion(outcome, nil);
+    XCTAssertEqual(completions, 1U);
+    XCTAssertEqual(acquirer.interactiveCallCount, 0U);
 }
 
 - (void)testAcquireBoundToken_whenDPoPServiceRejectsProofOrBinding_shouldPreserveTerminalErrorAndPermitNextRequest

@@ -37,6 +37,7 @@
 #import "NSError+MSIDExtensions.h"
 #import "NSString+MSIDExtensions.h"
 #import "MSIDAuthenticationScheme.h"
+#import "MSIDAuthenticationSchemeDPoP.h"
 #import "MSIDOAuth2Constants.h"
 
 #if TARGET_OS_IPHONE
@@ -73,6 +74,11 @@ static NSString *const MSID_LOCAL_SPA_ACQUIRER_LOG_PREFIX = @"[MSIDLocalSPAToken
                                                                         context:(nullable id<MSIDRequestContext>)context
                                                                           error:(NSError *_Nullable __autoreleasing *_Nullable)error
 {
+    if (request.authScheme.authScheme == MSIDAuthSchemeDPoP &&
+        ![MSIDAuthenticationSchemeDPoP validateEnabledWithCorrelationID:context.correlationId ?: request.correlationId error:error])
+    {
+        return nil;
+    }
     if (request.authScheme.authScheme == MSIDAuthSchemeDPoP && request.authScheme.requiresBroker)
     {
         MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP requires native Broker acquisition while acquisition parity is disabled.", context.correlationId);
@@ -91,6 +97,15 @@ static NSString *const MSID_LOCAL_SPA_ACQUIRER_LOG_PREFIX = @"[MSIDLocalSPAToken
                             context:(nullable id<MSIDRequestContext>)context
                     completionBlock:(MSIDSPATokenAcquirerCompletionBlock)completionBlock
 {
+    if (parameters.authScheme.authScheme == MSIDAuthSchemeDPoP || request.authScheme.authScheme == MSIDAuthSchemeDPoP)
+    {
+        NSError *error = nil;
+        if (![MSIDAuthenticationSchemeDPoP validateEnabledWithCorrelationID:context.correlationId ?: parameters.correlationId error:&error])
+        {
+            completionBlock(nil, error);
+            return;
+        }
+    }
     MSIDDefaultSilentTokenRequest *silentRequest = self.silentTokenRequestProvider
         ? self.silentTokenRequestProvider(parameters, context)
         : [self silentTokenRequestWithParameters:parameters context:context];
@@ -109,6 +124,19 @@ static NSString *const MSID_LOCAL_SPA_ACQUIRER_LOG_PREFIX = @"[MSIDLocalSPAToken
     [silentRequest executeRequestWithCompletion:^(MSIDTokenResult *result, NSError *error) {
         // Keep the request alive until its completion finishes.
         (void)silentRequest;
+
+        if (authScheme.authScheme == MSIDAuthSchemeDPoP &&
+            [error.domain isEqualToString:MSIDErrorDomain] &&
+            error.code == MSIDErrorBoundAppRefreshTokenRedemptionError)
+        {
+            NSError *underlyingError = error.userInfo[NSUnderlyingErrorKey];
+            if ([underlyingError.msidOauthError isEqualToString:MSID_DPOP_DISABLED_ERROR] &&
+                [authScheme isTerminalError:underlyingError])
+            {
+                completionBlock(nil, underlyingError);
+                return;
+            }
+        }
 
         if (result && error && authScheme.authScheme == MSIDAuthSchemeDPoP)
         {
@@ -154,11 +182,20 @@ static NSString *const MSID_LOCAL_SPA_ACQUIRER_LOG_PREFIX = @"[MSIDLocalSPAToken
     }];
 }
 
-- (void)acquireInteractiveWithParameters:(__unused MSIDInteractiveTokenRequestParameters *)parameters
-                                request:(__unused MSIDBrowserNativeMessageGetTokenRequest *)request
+- (void)acquireInteractiveWithParameters:(MSIDInteractiveTokenRequestParameters *)parameters
+                                request:(MSIDBrowserNativeMessageGetTokenRequest *)request
                                 context:(nullable id<MSIDRequestContext>)context
                         completionBlock:(MSIDSPATokenAcquirerCompletionBlock)completionBlock
 {
+    if (parameters.authScheme.authScheme == MSIDAuthSchemeDPoP || request.authScheme.authScheme == MSIDAuthSchemeDPoP)
+    {
+        NSError *error = nil;
+        if (![MSIDAuthenticationSchemeDPoP validateEnabledWithCorrelationID:context.correlationId ?: parameters.correlationId error:&error])
+        {
+            completionBlock(nil, error);
+            return;
+        }
+    }
     MSID_LOG_WITH_CTX(MSIDLogLevelInfo, context, @"%@ Interactive broker acquisition is not implemented.", MSID_LOCAL_SPA_ACQUIRER_LOG_PREFIX);
     NSError *error = MSIDCreateError(MSIDErrorDomain, MSIDErrorInteractionRequired,
                                      @"Interactive broker acquisition is required but not implemented.",

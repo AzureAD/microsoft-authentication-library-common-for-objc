@@ -34,6 +34,7 @@
 #import "MSIDLogger+Internal.h"
 #import "NSString+MSIDExtensions.h"
 #import "MSIDAuthenticationScheme.h"
+#import "MSIDAuthenticationSchemeDPoP.h"
 #import "MSIDTokenResult.h"
 #import "MSIDAccessToken.h"
 #import "MSIDFlightManager.h"
@@ -146,6 +147,15 @@ static NSString *const MSID_BOUND_TOKEN_PROVIDER_LOG_PREFIX = @"[MSIDBoundTokenP
                                          nil, nil, nil, context.correlationId, nil, NO);
         completionBlock(nil, error);
         return NO;
+    }
+    if (request.authScheme.authScheme == MSIDAuthSchemeDPoP)
+    {
+        NSError *error = nil;
+        if (![MSIDAuthenticationSchemeDPoP validateEnabledWithCorrelationID:context.correlationId ?: request.correlationId error:&error])
+        {
+            completionBlock(nil, error);
+            return NO;
+        }
     }
     if (request.authScheme.authScheme == MSIDAuthSchemeDPoP &&
         (![MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_ENABLE_BROWSER_DPOP] ||

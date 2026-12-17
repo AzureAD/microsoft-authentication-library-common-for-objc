@@ -115,7 +115,8 @@ clientBrokerKeyCapabilityNotSupported:(__unused BOOL)clientBrokerKeyCapabilityNo
     [super setUp];
     self.previousFlightProvider = MSIDFlightManager.sharedInstance.flightProvider;
     self.flightProvider = [MSIDFlightManagerMockProvider new];
-    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES};
+    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @YES,
+                                              MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES};
     MSIDFlightManager.sharedInstance.flightProvider = self.flightProvider;
     self.cache = [[MSIDDefaultTokenCacheAccessor alloc] initWithDataSource:[MSIDTestCacheDataSource new] otherCacheAccessors:nil];
 }
@@ -244,7 +245,8 @@ clientBrokerKeyCapabilityNotSupported:(__unused BOOL)clientBrokerKeyCapabilityNo
             XCTAssertEqual(validated.accessToken.class, MSIDAccessTokenDPoP.class);
             for (NSNumber *sanitize in @[@NO, @YES])
             {
-                self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES,
+                self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @YES,
+                    MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES,
                     MSID_FLIGHT_ENABLE_BROWSER_GETTOKEN_RESPONSE_SANITIZATION: sanitize};
                 MSIDBrowserNativeMessageGetTokenResponse *fresh =
                 [[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResult:validated

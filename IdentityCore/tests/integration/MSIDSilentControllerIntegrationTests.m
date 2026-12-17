@@ -124,7 +124,9 @@
 #endif
     for (NSDictionary *flights in @[@{}, @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @NO}])
     {
-        self.flightProvider.boolForKeyContainer = flights;
+        NSMutableDictionary *enabledFlights = [flights mutableCopy];
+        enabledFlights[MSID_FLIGHT_ENABLE_DPOP] = @YES;
+        self.flightProvider.boolForKeyContainer = enabledFlights;
         for (NSNumber *mode in modes)
         {
             MSIDInteractiveTokenRequestParameters *parameters = [self requestParameters];
@@ -203,7 +205,8 @@
 
 - (void)testAcquireToken_whenDPoPParityIsEnabledAndBindingOrProofFails_shouldNotInvokeFallback
 {
-    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES};
+    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @YES,
+                                              MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES};
     [self assertDPoPBindingAndProofErrorsAreTerminal];
 }
 
@@ -259,7 +262,8 @@
 
 - (void)testAcquireToken_whenDPoPParityIsEnabled_shouldHonorLocalRefreshPolicy
 {
-    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES};
+    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @YES,
+                                              MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES};
 #if TARGET_OS_OSX
     NSArray<NSNumber *> *modes = @[@(MSIDXpcModeDisabled), @(MSIDXpcModeSSOExtBackup)];
 #else
@@ -322,7 +326,8 @@
 
 - (void)testAcquireToken_whenDPoPParityIsEnabledAndTransportIsUnsupported_shouldUseFallback
 {
-    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES};
+    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @YES,
+                                              MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES};
     MSIDInteractiveTokenRequestParameters *parameters = [self requestParameters];
     parameters.authScheme = [[MSIDAuthenticationSchemeDPoP alloc] initWithSchemeParameters:@{
         MSID_OAUTH2_TOKEN_TYPE: MSID_OAUTH2_DPOP,

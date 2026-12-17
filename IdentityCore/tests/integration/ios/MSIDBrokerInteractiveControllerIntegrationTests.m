@@ -63,6 +63,7 @@
 #import "MSIDOnboardingStatusCache.h"
 #import "MSIDTestCacheDataSource.h"
 #import "MSIDCacheItemJsonSerializer.h"
+#import "MSIDCredentialCacheItem.h"
 #import "MSIDBrokerInvocationOptions.h"
 #import "MSIDBrokerConstants.h"
 #import "NSURL+MSIDExtensions.h"
@@ -422,6 +423,8 @@
 @property (nonatomic) NSData *testBrokerKey;
 @property (nonatomic) MSIDDefaultTokenCacheAccessor *testTokenCache;
 @property (nonatomic) MSIDAccountMetadataCacheAccessor *testAccountMetadataCache;
+@property (nonatomic) NSUInteger brokerKeyReadCount;
+@property (nonatomic) NSUInteger tokenCacheReadCount;
 @end
 
 @implementation MSIDDPoPURLTestBrokerResponseHandler
@@ -429,12 +432,14 @@
 - (NSData *)brokerKeyWithKeychainGroup:(__unused NSString *)keychainGroup
                                  error:(__unused NSError *__autoreleasing *)error
 {
+    self.brokerKeyReadCount++;
     return self.testBrokerKey;
 }
 
 - (id<MSIDCacheAccessor>)cacheAccessorWithKeychainGroup:(__unused NSString *)keychainGroup
                                                   error:(__unused NSError *__autoreleasing *)error
 {
+    self.tokenCacheReadCount++;
     return self.testTokenCache;
 }
 
@@ -452,6 +457,8 @@ static NSString * const MSIDDPoPURLTestBrokerKey = @"BU-bLN3zTfHmyhJ325A8dJJ1tzr
 // In-process URL transport integration, NOT an OS app-switch or live issuer test.
 // Reuse the existing platform/key/cache fixtures without touching the Keychain.
 @interface MSIDBrokerDPoPURLTests : XCTestCase
+@property (nonatomic) id<MSIDFlightManagerInterface> previousFlightProvider;
+@property (nonatomic) MSIDFlightManagerMockProvider *flightProvider;
 @property (nonatomic) MSIDReplayTestPlatform *platform;
 @property (nonatomic) MSIDReplayTestOnboardingCache *onboardingCache;
 @property (nonatomic) MSIDTestCacheDataSource *dataSource;
@@ -466,7 +473,6 @@ static NSString * const MSIDDPoPURLTestBrokerKey = @"BU-bLN3zTfHmyhJ325A8dJJ1tzr
 @property (nonatomic) NSDictionary *savedResumeState;
 @property (nonatomic) MSIDIntuneEnrollmentIdsCache *savedEnrollmentCache;
 @property (nonatomic) MSIDIntuneMAMResourcesCache *savedMAMCache;
-@property (nonatomic) id<MSIDFlightManagerInterface> savedFlightProvider;
 @end
 
 @implementation MSIDBrokerDPoPURLTests
@@ -474,7 +480,10 @@ static NSString * const MSIDDPoPURLTestBrokerKey = @"BU-bLN3zTfHmyhJ325A8dJJ1tzr
 - (void)setUp
 {
     [super setUp];
-    self.savedFlightProvider = MSIDFlightManager.sharedInstance.flightProvider;
+    self.previousFlightProvider = MSIDFlightManager.sharedInstance.flightProvider;
+    self.flightProvider = [MSIDFlightManagerMockProvider new];
+    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @YES};
+    MSIDFlightManager.sharedInstance.flightProvider = self.flightProvider;
     self.savedResumeState = [NSUserDefaults.standardUserDefaults objectForKey:MSID_BROKER_RESUME_DICTIONARY_KEY];
     [NSUserDefaults.standardUserDefaults removeObjectForKey:MSID_BROKER_RESUME_DICTIONARY_KEY];
     self.savedEnrollmentCache = MSIDIntuneEnrollmentIdsCache.sharedCache;
@@ -528,6 +537,7 @@ static NSString * const MSIDDPoPURLTestBrokerKey = @"BU-bLN3zTfHmyhJ325A8dJJ1tzr
 
 - (void)tearDown
 {
+    MSIDFlightManager.sharedInstance.flightProvider = self.previousFlightProvider;
     self.platform.onOpenURL = nil;
     [MSIDBrokerInteractiveController stopTrackingAppState];
     [MSIDBrokerInteractiveController setCurrentBrokerController:nil];
@@ -535,7 +545,6 @@ static NSString * const MSIDDPoPURLTestBrokerKey = @"BU-bLN3zTfHmyhJ325A8dJJ1tzr
     [MSIDDIContainer.sharedInstance reset];
     [MSIDIntuneEnrollmentIdsCache setSharedCache:self.savedEnrollmentCache];
     [MSIDIntuneMAMResourcesCache setSharedCache:self.savedMAMCache];
-    MSIDFlightManager.sharedInstance.flightProvider = self.savedFlightProvider;
     if (self.savedResumeState)
     {
         [NSUserDefaults.standardUserDefaults setObject:self.savedResumeState forKey:MSID_BROKER_RESUME_DICTIONARY_KEY];
@@ -644,7 +653,6 @@ static NSString * const MSIDDPoPURLTestBrokerKey = @"BU-bLN3zTfHmyhJ325A8dJJ1tzr
     {
         return nil;
     }
-
     return [MSIDTestBrokerResponseHelper createDefaultBrokerResponse:response
                                                          redirectUri:self.parameters.redirectUri
                                                        encryptionKey:[NSData msidDataFromBase64UrlEncodedString:MSIDDPoPURLTestBrokerKey]];
@@ -862,6 +870,83 @@ static NSString * const MSIDDPoPURLTestBrokerKey = @"BU-bLN3zTfHmyhJ325A8dJJ1tzr
     ]];
 }
 
+- (void)testCompleteAcquireToken_whenFlightTurnsOffAfterDispatch_shouldFinishAdmittedResponseAndCleanUpExactlyOnce
+{
+    [self startURLRequest];
+    NSDictionary *additional = [self responseDictionaryWithOverrides:@{
+        @"access_token": @"opaque-synthetic-auxiliary-token", @"scope": @"scope.auxiliary"
+    }];
+    NSURL *response = [self responseWithOverrides:@{
+        MSID_BROKER_ADDITIONAL_TOKENS_KEY: [additional msidJSONSerializeWithContext:nil]
+    }];
+    MSIDDPoPURLTestBrokerResponseHandler *handler = [self responseHandler];
+    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @NO};
+
+    XCTAssertTrue([MSIDBrokerInteractiveController completeAcquireToken:response
+                                                     sourceApplication:MSID_BROKER_APP_BUNDLE_ID
+                                                 brokerResponseHandler:handler]);
+    XCTAssertFalse([MSIDBrokerInteractiveController completeAcquireToken:response
+                                                      sourceApplication:MSID_BROKER_APP_BUNDLE_ID
+                                                  brokerResponseHandler:[self responseHandler]]);
+    XCTAssertNotNil(self.result);
+    XCTAssertNil(self.error);
+    XCTAssertEqualObjects(self.result.accessToken.accessToken, @"opaque-synthetic-url-access-token");
+    XCTAssertEqual(handler.brokerKeyReadCount, 1U);
+    XCTAssertEqual(handler.tokenCacheReadCount, 1U);
+    NSArray *tokens = [self.dataSource allTokensWithType:MSIDAccessTokenDPoPType serializer:[MSIDCacheItemJsonSerializer new]];
+    XCTAssertEqual(tokens.count, 2U);
+    [self assertRequestFinishedWithCompletionCount:1];
+}
+
+- (void)testCompleteAcquireToken_whenFlightTurnsOffAndBindingIsInvalid_shouldStillRejectWithoutSavingTokens
+{
+    [self startURLRequest];
+    NSURL *response = [self responseWithOverrides:@{MSID_OAUTH2_REQUEST_CONFIRMATION: @"different-key"}];
+    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @NO};
+
+    XCTAssertTrue([MSIDBrokerInteractiveController completeAcquireToken:response
+                                                     sourceApplication:MSID_BROKER_APP_BUNDLE_ID
+                                                 brokerResponseHandler:[self responseHandler]]);
+    XCTAssertNil(self.result);
+    XCTAssertEqualObjects(self.error.domain, MSIDErrorDomain);
+    XCTAssertEqual(self.error.code, MSIDErrorServerInvalidResponse);
+    [self assertTokenCacheEmpty];
+    [self assertRequestFinishedWithCompletionCount:1];
+}
+
+- (void)testCompleteAcquireToken_whenDPoPAuxiliaryResponseIsValid_shouldCacheBothOpaqueTokens
+{
+    [self startURLRequest];
+    NSDictionary *additional = [self responseDictionaryWithOverrides:@{
+        @"access_token": @"opaque-synthetic-auxiliary-token", @"scope": @"scope.auxiliary"
+    }];
+    NSURL *response = [self responseWithOverrides:@{
+        MSID_BROKER_ADDITIONAL_TOKENS_KEY: [additional msidJSONSerializeWithContext:nil]
+    }];
+    MSIDDPoPURLTestBrokerResponseHandler *handler = [self responseHandler];
+
+    XCTAssertTrue([MSIDBrokerInteractiveController completeAcquireToken:response
+                                                     sourceApplication:MSID_BROKER_APP_BUNDLE_ID
+                                                 brokerResponseHandler:handler]);
+    XCTAssertNotNil(self.result);
+    XCTAssertNil(self.error);
+    XCTAssertEqualObjects(self.result.accessToken.accessToken, @"opaque-synthetic-url-access-token");
+    XCTAssertEqual(handler.brokerKeyReadCount, 1U);
+    XCTAssertEqual(handler.tokenCacheReadCount, 1U);
+    NSArray<MSIDBaseToken *> *tokens = [self.dataSource allTokensWithType:MSIDAccessTokenDPoPType
+                                                             serializer:[MSIDCacheItemJsonSerializer new]];
+    NSMutableSet<NSString *> *secrets = [NSMutableSet new];
+    for (MSIDBaseToken *token in tokens)
+    {
+        MSIDCredentialCacheItem *item = token.tokenCacheItem;
+        [secrets addObject:item.secret];
+        XCTAssertEqualObjects(item.kid, MSIDDPoPURLTestCallerKeyID);
+    }
+    NSSet *expectedSecrets = [NSSet setWithObjects:@"opaque-synthetic-url-access-token", @"opaque-synthetic-auxiliary-token", nil];
+    XCTAssertEqualObjects(secrets, expectedSecrets);
+    [self assertRequestFinishedWithCompletionCount:1];
+}
+
 - (void)testCompleteAcquireToken_whenDPoPResponseTypeMismatches_shouldRejectWithoutSavingTokens
 {
     [self startURLRequest];
@@ -970,7 +1055,8 @@ static NSString * const MSIDDPoPURLTestBrokerKey = @"BU-bLN3zTfHmyhJ325A8dJJ1tzr
     MSIDFlightManager.sharedInstance.flightProvider = flights;
     for (NSNumber *enforce in @[@NO, @YES])
     {
-        flights.boolForKeyContainer = @{MSID_FLIGHT_ENFORCE_BROKER_NONCE: enforce};
+        flights.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @YES,
+                                       MSID_FLIGHT_ENFORCE_BROKER_NONCE: enforce};
         for (NSNumber *hasSource in @[@NO, @YES])
         {
             for (id nonce in @[@"wrong-request-nonce", NSNull.null])

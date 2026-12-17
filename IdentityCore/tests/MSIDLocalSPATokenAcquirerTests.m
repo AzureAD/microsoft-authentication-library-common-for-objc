@@ -24,12 +24,14 @@
 
 #import <XCTest/XCTest.h>
 #import "MSIDLocalSPATokenAcquirer.h"
+#import "MSIDBoundTokenProvider.h"
 #import "MSIDBrowserNativeMessageGetTokenRequest.h"
 #import "MSIDInteractiveTokenRequestParameters.h"
 #import "MSIDAADAuthority.h"
 #import "MSIDAccountIdentifier.h"
 #import "MSIDDefaultSilentTokenRequest.h"
 #import "MSIDTokenResult.h"
+#import "MSIDAccessToken.h"
 #import "MSIDAccount.h"
 #import "MSIDError.h"
 #import "MSIDAuthenticationSchemeDPoP.h"
@@ -56,6 +58,7 @@
 
 @property (nonatomic, nullable) MSIDLocalSPASilentRequestMock *silentRequest;
 @property (nonatomic) id<MSIDFlightManagerInterface> previousFlightProvider;
+@property (nonatomic) MSIDFlightManagerMockProvider *flightProvider;
 
 @end
 
@@ -65,12 +68,22 @@
 {
     [super setUp];
     self.previousFlightProvider = MSIDFlightManager.sharedInstance.flightProvider;
+    self.flightProvider = [MSIDFlightManagerMockProvider new];
+    self.flightProvider.boolForKeyContainer = @{};
+    MSIDFlightManager.sharedInstance.flightProvider = self.flightProvider;
 }
 
 - (void)tearDown
 {
     MSIDFlightManager.sharedInstance.flightProvider = self.previousFlightProvider;
     [super tearDown];
+}
+
+- (void)enableDPoP
+{
+    NSMutableDictionary *flights = [self.flightProvider.boolForKeyContainer mutableCopy];
+    flights[MSID_FLIGHT_ENABLE_DPOP] = @YES;
+    self.flightProvider.boolForKeyContainer = flights;
 }
 
 - (MSIDBrowserNativeMessageGetTokenRequest *)request
@@ -217,7 +230,9 @@
                                     @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES}])
     {
         MSIDFlightManagerMockProvider *provider = [MSIDFlightManagerMockProvider new];
-        provider.boolForKeyContainer = flights;
+        NSMutableDictionary *enabledFlights = [flights mutableCopy];
+        enabledFlights[MSID_FLIGHT_ENABLE_DPOP] = @YES;
+        provider.boolForKeyContainer = enabledFlights;
         MSIDFlightManager.sharedInstance.flightProvider = provider;
         NSError *error = nil;
         MSIDInteractiveTokenRequestParameters *parameters = [acquirer requestParametersForRequest:request context:nil error:&error];
@@ -237,6 +252,7 @@
 
 - (void)testDPoPServiceError_whenWrappedByBARTRedemption_shouldRemainTerminalAndPreserveUnderlyingError
 {
+    [self enableDPoP];
     MSIDBrowserNativeMessageGetTokenRequest *request = self.request;
     request.authScheme = [[MSIDAuthenticationSchemeDPoP alloc]
         initWithSchemeParameters:@{@"token_type": @"DPoP", @"req_cnf": @"eyJraWQiOiJLZXktWCJ9"}];
@@ -264,6 +280,7 @@
 
 - (void)testDPoPServiceError_whenAnAdditionalResultExists_shouldNotReturnSuccess
 {
+    [self enableDPoP];
     MSIDBrowserNativeMessageGetTokenRequest *request = self.request;
     request.authScheme = [[MSIDAuthenticationSchemeDPoP alloc]
         initWithSchemeParameters:@{@"token_type": @"DPoP", @"req_cnf": @"eyJraWQiOiJLZXktWCJ9"}];
@@ -281,6 +298,118 @@
         XCTAssertEqual(error, original);
     }];
     XCTAssertEqual(completions, 1U);
+}
+
+- (void)testDPoPNewOperations_whenMasterIsAbsentOrOff_shouldRejectBeforeCreatingSilentRequest
+{
+    MSIDBrowserNativeMessageGetTokenRequest *request = self.request;
+    request.authScheme = [[MSIDAuthenticationSchemeDPoP alloc]
+        initWithSchemeParameters:@{@"token_type": @"DPoP", @"req_cnf": @"eyJraWQiOiJLZXktWCJ9"}];
+    MSIDInteractiveTokenRequestParameters *parameters = [MSIDInteractiveTokenRequestParameters new];
+    parameters.authScheme = request.authScheme;
+    for (NSDictionary *master in @[@{}, @{MSID_FLIGHT_ENABLE_DPOP: @NO}])
+    {
+        NSMutableDictionary *flights = [@{MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES,
+                                          MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES} mutableCopy];
+        [flights addEntriesFromDictionary:master];
+        self.flightProvider.boolForKeyContainer = flights;
+        MSIDLocalSPATokenAcquirer *acquirer = [self acquirerWithResult:[MSIDTokenResult new] error:nil];
+        NSError *parametersError = nil;
+        XCTAssertNil([acquirer requestParametersForRequest:request context:nil error:&parametersError]);
+        XCTAssertEqualObjects(parametersError.userInfo[MSIDOAuthErrorKey], MSID_DPOP_DISABLED_ERROR);
+        for (NSNumber *interactive in @[@NO, @YES])
+        {
+            __block NSUInteger completions = 0;
+            MSIDSPATokenAcquirerCompletionBlock completion = ^(MSIDSPATokenAcquisitionResult *result, NSError *error)
+            {
+                completions++;
+                XCTAssertNil(result);
+                XCTAssertEqualObjects(error.domain, MSIDErrorDomain);
+                XCTAssertEqual(error.code, MSIDErrorUnsupportedFunctionality);
+                XCTAssertEqualObjects(error.userInfo[MSIDOAuthErrorKey], MSID_DPOP_DISABLED_ERROR);
+            };
+            if (interactive.boolValue)
+            {
+                [acquirer acquireInteractiveWithParameters:parameters request:request context:nil completionBlock:completion];
+            }
+            else
+            {
+                [acquirer acquireSilentWithParameters:parameters request:request context:nil completionBlock:completion];
+            }
+            XCTAssertEqual(completions, 1U);
+            XCTAssertNil(self.silentRequest);
+            XCTAssertEqual(parameters.authScheme, request.authScheme);
+        }
+    }
+}
+
+- (void)testDPoPDisabledError_whenWrappedWithOptionalResultAfterReenable_shouldReachProviderUnchanged
+{
+    MSIDBrowserNativeMessageGetTokenRequest *request = self.request;
+    request.authScheme = [[MSIDAuthenticationSchemeDPoP alloc]
+        initWithSchemeParameters:@{@"token_type": @"DPoP", @"req_cnf": @"eyJraWQiOiJLZXktWCJ9"}];
+    for (NSNumber *attachResult in @[@NO, @YES])
+    {
+        self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @NO,
+                                                    MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES,
+                                                    MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES};
+        NSError *disabledError = nil;
+        XCTAssertFalse([MSIDAuthenticationSchemeDPoP validateEnabledWithCorrelationID:nil error:&disabledError]);
+        XCTAssertNotNil(disabledError);
+        [self enableDPoP];
+        XCTAssertFalse(request.authScheme.requiresBroker);
+        NSError *wrapped = MSIDCreateError(MSIDErrorDomain, MSIDErrorBoundAppRefreshTokenRedemptionError,
+                                            @"BART redemption failed.", nil, nil, disabledError, nil, nil, NO);
+        MSIDTokenResult *attached = nil;
+        if (attachResult.boolValue)
+        {
+            attached = [MSIDTokenResult new];
+            attached.accessToken = request.authScheme.accessToken;
+            attached.accessToken.accessToken = @"attached-token-must-not-be-returned";
+        }
+        MSIDLocalSPATokenAcquirer *acquirer = [self acquirerWithResult:attached error:wrapped];
+        MSIDBoundTokenProvider *provider = [[MSIDBoundTokenProvider alloc] initWithAcquirer:acquirer];
+        __block NSUInteger completions = 0;
+        [provider acquireBoundTokenWithRequest:request context:nil completionBlock:^(NSString *response, NSError *error)
+        {
+            completions++;
+            XCTAssertNil(response);
+            XCTAssertEqual(error, disabledError);
+            XCTAssertEqualObjects(error.userInfo[MSIDOAuthErrorKey], MSID_DPOP_DISABLED_ERROR);
+            XCTAssertTrue([request.authScheme isTerminalError:error]);
+        }];
+        XCTAssertEqual(completions, 1U);
+        XCTAssertNotNil(self.silentRequest);
+    }
+}
+
+- (void)testDPoPUnmarkedUnsupportedBARTError_shouldPreserveLegacyInteractionRecovery
+{
+    MSIDBrowserNativeMessageGetTokenRequest *request = self.request;
+    request.authScheme = [[MSIDAuthenticationSchemeDPoP alloc]
+        initWithSchemeParameters:@{@"token_type": @"DPoP", @"req_cnf": @"eyJraWQiOiJLZXktWCJ9"}];
+    for (NSNumber *parity in @[@NO, @YES])
+    {
+        self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @YES,
+                                                    MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: parity};
+        NSError *original = MSIDCreateError(MSIDErrorDomain, MSIDErrorUnsupportedFunctionality,
+                                             @"Legacy unsupported response.", nil, nil, nil, nil, nil, NO);
+        NSError *wrapped = MSIDCreateError(MSIDErrorDomain, MSIDErrorBoundAppRefreshTokenRedemptionError,
+                                            @"BART redemption failed.", nil, nil, original, nil, nil, NO);
+        MSIDLocalSPATokenAcquirer *acquirer = [self acquirerWithResult:nil error:wrapped];
+        MSIDInteractiveTokenRequestParameters *parameters = [MSIDInteractiveTokenRequestParameters new];
+        parameters.authScheme = request.authScheme;
+        __block NSUInteger completions = 0;
+        [acquirer acquireSilentWithParameters:parameters request:request context:nil
+                              completionBlock:^(MSIDSPATokenAcquisitionResult *result, NSError *error)
+        {
+            completions++;
+            XCTAssertNil(result);
+            XCTAssertEqual(error.code, MSIDErrorInteractionRequired);
+            XCTAssertEqual(error.userInfo[NSUnderlyingErrorKey], wrapped);
+        }];
+        XCTAssertEqual(completions, 1U);
+    }
 }
 
 @end

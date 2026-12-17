@@ -35,6 +35,7 @@
 #import "MSIDOAuth2Constants.h"
 #import "MSIDFlightManager.h"
 #import "MSIDFlightManagerMockProvider.h"
+#import "MSIDAuthenticationSchemeDPoP.h"
 #import "MSIDTestContext.h"
 #import "MSIDXpcConfiguration.h"
 #import "MSIDError.h"
@@ -211,6 +212,7 @@ typedef void (^MSIDXpcTestBrokerReplyBlock)(NSDictionary *response, NSDate *star
 @property (nonatomic) NSMutableArray<NSNumber *> *scheduledTimeouts;
 @property (nonatomic) BOOL platformSupported;
 @property (nonatomic) BOOL instanceCacheEnabled;
+@property (nonatomic) NSUInteger dispatcherConnectionRequestCount;
 @property (nonatomic) NSUInteger directConnectionRequestCount;
 
 @end
@@ -232,6 +234,7 @@ typedef void (^MSIDXpcTestBrokerReplyBlock)(NSDictionary *response, NSDate *star
 
 - (NSXPCConnection *)dispatcherConnectionWithMachServiceName:(NSString *)__unused machServiceName
 {
+    self.dispatcherConnectionRequestCount += 1;
     return (NSXPCConnection *)self.dispatcherConnection;
 }
 
@@ -348,6 +351,7 @@ typedef void (^MSIDXpcTestBrokerReplyBlock)(NSDictionary *response, NSDate *star
 
 @interface MSIDXpcSingleSignOnProviderTest : XCTestCase
 
+@property (nonatomic) id<MSIDFlightManagerInterface> previousFlightProvider;
 @property (nonatomic) MSIDFlightManagerMockProvider *flightProvider;
 
 @end
@@ -357,6 +361,7 @@ typedef void (^MSIDXpcTestBrokerReplyBlock)(NSDictionary *response, NSDate *star
 - (void)setUp
 {
     [super setUp];
+    self.previousFlightProvider = MSIDFlightManager.sharedInstance.flightProvider;
     self.flightProvider = [MSIDFlightManagerMockProvider new];
     self.flightProvider.boolForKeyContainer = @{};
     [MSIDFlightManager sharedInstance].flightProvider = self.flightProvider;
@@ -376,7 +381,7 @@ typedef void (^MSIDXpcTestBrokerReplyBlock)(NSDictionary *response, NSDate *star
 - (void)tearDown
 {
     [MSIDTestSwizzle reset];
-    [MSIDFlightManager sharedInstance].flightProvider = nil;
+    MSIDFlightManager.sharedInstance.flightProvider = self.previousFlightProvider;
     self.flightProvider = nil;
     [super tearDown];
 }
@@ -385,7 +390,9 @@ typedef void (^MSIDXpcTestBrokerReplyBlock)(NSDictionary *response, NSDate *star
 
 - (void)setInstanceCacheFlightEnabled:(BOOL)enabled
 {
-    self.flightProvider.boolForKeyContainer = @{ MSID_FLIGHT_BROKER_XPC_INSTANCE_CACHE_ENABLED: @(enabled) };
+    NSMutableDictionary *flights = [self.flightProvider.boolForKeyContainer mutableCopy] ?: [NSMutableDictionary new];
+    flights[MSID_FLIGHT_BROKER_XPC_INSTANCE_CACHE_ENABLED] = @(enabled);
+    self.flightProvider.boolForKeyContainer = flights;
 }
 
 // Pre-populate the mock cache with a non-nil endpoint bound to the given provider type.
@@ -444,8 +451,149 @@ typedef void (^MSIDXpcTestBrokerReplyBlock)(NSDictionary *response, NSDate *star
                    continueBlock:completion];
 }
 
+- (void)testHandleRequest_whenMasterIsAbsentOrOff_shouldRejectDPoPBeforeTransport
+{
+    for (NSDictionary *flights in @[@{}, @{MSID_FLIGHT_ENABLE_DPOP: @NO}])
+    {
+        self.flightProvider.boolForKeyContainer = flights;
+        [self setInstanceCacheFlightEnabled:YES];
+        for (NSNumber *interactive in @[@NO, @YES])
+        {
+            MSIDXpcProviderCacheMock *cache = [self configuredXpcProviderCache];
+            NSXPCListenerEndpoint *cachedEndpoint = [self prewarmMockCache:cache forProviderType:MSIDMacBrokerSsoProvider];
+            NSUInteger cacheReads = cache.cachedBrokerInstanceEndpointGetCount;
+            MSIDXpcTestDispatcherProxy *dispatcher = [MSIDXpcTestDispatcherProxy new];
+            MSIDXpcTestBrokerProxy *broker = [MSIDXpcTestBrokerProxy new];
+            MSIDXpcTestSingleSignOnProvider *provider = [MSIDXpcTestSingleSignOnProvider new];
+            provider.instanceCacheEnabled = YES;
+            provider.dispatcherConnection = [MSIDXpcTestConnection new];
+            provider.directConnection = [MSIDXpcTestConnection new];
+            provider.dispatcherConnection.remoteProxy = dispatcher;
+            provider.directConnection.remoteProxy = broker;
+            NSDictionary *request = @{@"sso_request_param": @{MSID_OAUTH2_TOKEN_TYPE: @"dpop",
+                                                               MSID_OAUTH2_REQUEST_CONFIRMATION: @"eyJraWQiOiJ0ZXN0LWtleSJ9"}};
+            __block NSUInteger completions = 0;
+            MSIDSSOExtensionRequestDelegateCompletionBlock completion = ^(id response, NSError *error)
+            {
+                completions++;
+                XCTAssertNil(response);
+                XCTAssertEqualObjects(error.domain, MSIDErrorDomain);
+                XCTAssertEqual(error.code, MSIDErrorUnsupportedFunctionality);
+                XCTAssertEqualObjects(error.userInfo[MSIDOAuthErrorKey], MSID_DPOP_DISABLED_ERROR);
+            };
+            if (interactive.boolValue)
+            {
+                [provider handleRequestParam:request parentViewFrame:CGRectZero
+                   assertKindOfResponseClass:MSIDBrokerNativeAppOperationResponse.class
+                            xpcProviderCache:cache context:[MSIDTestContext new] continueBlock:completion];
+            }
+            else
+            {
+                [provider handleRequestParam:request
+                   assertKindOfResponseClass:MSIDBrokerNativeAppOperationResponse.class
+                            xpcProviderCache:cache context:[MSIDTestContext new] continueBlock:completion];
+            }
+            XCTAssertEqual(completions, 1U);
+            XCTAssertEqual(provider.dispatcherConnectionRequestCount, 0U);
+            XCTAssertEqual(provider.directConnectionRequestCount, 0U);
+            XCTAssertNil(dispatcher.endpointReplyBlock);
+            XCTAssertNil(broker.requestParameters);
+            XCTAssertEqual(provider.scheduledBlocks.count, 0U);
+            XCTAssertEqual(cache.cachedBrokerInstanceEndpointGetCount, cacheReads);
+            XCTAssertEqual(cache.cachedBrokerInstanceEndpoint, cachedEndpoint);
+        }
+    }
+}
+
+- (void)testHandleRequest_whenMasterTurnsOffAfterAdmission_shouldFinishOnlyTheAdmittedDPoPRequest
+{
+    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @YES};
+    [self setInstanceCacheFlightEnabled:YES];
+    MSIDXpcProviderCacheMock *cache = [self configuredXpcProviderCache];
+    [self prewarmMockCache:cache forProviderType:MSIDMacBrokerSsoProvider];
+    MSIDXpcTestDispatcherProxy *dispatcher = [MSIDXpcTestDispatcherProxy new];
+    MSIDXpcTestBrokerProxy *broker = [MSIDXpcTestBrokerProxy new];
+    MSIDXpcTestSingleSignOnProvider *provider = [MSIDXpcTestSingleSignOnProvider new];
+    provider.instanceCacheEnabled = YES;
+    provider.dispatcherConnection = [MSIDXpcTestConnection new];
+    provider.directConnection = [MSIDXpcTestConnection new];
+    provider.dispatcherConnection.remoteProxy = dispatcher;
+    provider.directConnection.remoteProxy = broker;
+    NSDictionary *request = @{@"sso_request_param": @{MSID_OAUTH2_TOKEN_TYPE: @"DPoP",
+                                                       MSID_OAUTH2_REQUEST_CONFIRMATION: @"eyJraWQiOiJ0ZXN0LWtleSJ9"}};
+    __block NSUInteger completions = 0;
+    [provider handleRequestParam:request
+       assertKindOfResponseClass:MSIDBrokerNativeAppOperationResponse.class
+                xpcProviderCache:cache context:[MSIDTestContext new]
+                   continueBlock:^(id response, NSError *error)
+    {
+        completions++;
+        XCTAssertNotNil(response);
+        XCTAssertNil(error);
+    }];
+    XCTAssertNotNil(dispatcher.endpointReplyBlock);
+    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @NO,
+                                               MSID_FLIGHT_BROKER_XPC_INSTANCE_CACHE_ENABLED: @YES};
+    [dispatcher replyWithEndpoint:[NSXPCListenerEndpoint new]
+                       parameters:@{MSID_BROKER_CALLER_KEY_DPOP_CAPABILITY: @"xpc"} error:nil];
+    XCTAssertEqualObjects(broker.requestParameters, request);
+    [broker replyWithResponse:[self successfulBrokerResponse] error:nil];
+    [broker replyWithResponse:[self successfulBrokerResponse] error:nil];
+    XCTAssertEqual(completions, 1U);
+    XCTAssertEqual(provider.dispatcherConnectionRequestCount, 1U);
+    XCTAssertEqual(provider.directConnectionRequestCount, 1U);
+
+    __block NSUInteger deniedCompletions = 0;
+    [provider handleRequestParam:request
+       assertKindOfResponseClass:MSIDBrokerNativeAppOperationResponse.class
+                xpcProviderCache:cache context:[MSIDTestContext new]
+                   continueBlock:^(id response, NSError *error)
+    {
+        deniedCompletions++;
+        XCTAssertNil(response);
+        XCTAssertEqualObjects(error.userInfo[MSIDOAuthErrorKey], MSID_DPOP_DISABLED_ERROR);
+    }];
+    XCTAssertEqual(deniedCompletions, 1U);
+    XCTAssertEqual(provider.dispatcherConnectionRequestCount, 1U);
+    XCTAssertEqual(provider.directConnectionRequestCount, 1U);
+}
+
+- (void)testHandleRequest_whenMasterIsOff_shouldPreserveLegacyTransport
+{
+    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @NO};
+    for (NSString *tokenType in @[@"Bearer", MSID_OAUTH2_POP])
+    {
+        MSIDXpcProviderCacheMock *cache = [self configuredXpcProviderCache];
+        MSIDXpcTestDispatcherProxy *dispatcher = [MSIDXpcTestDispatcherProxy new];
+        MSIDXpcTestBrokerProxy *broker = [MSIDXpcTestBrokerProxy new];
+        MSIDXpcTestSingleSignOnProvider *provider = [MSIDXpcTestSingleSignOnProvider new];
+        provider.dispatcherConnection = [MSIDXpcTestConnection new];
+        provider.directConnection = [MSIDXpcTestConnection new];
+        provider.dispatcherConnection.remoteProxy = dispatcher;
+        provider.directConnection.remoteProxy = broker;
+        NSDictionary *request = @{@"sso_request_param": @{MSID_OAUTH2_TOKEN_TYPE: tokenType}};
+        __block NSUInteger completions = 0;
+        [provider handleRequestParam:request
+           assertKindOfResponseClass:MSIDBrokerNativeAppOperationResponse.class
+                    xpcProviderCache:cache context:[MSIDTestContext new]
+                       continueBlock:^(id response, NSError *error)
+        {
+            completions++;
+            XCTAssertNotNil(response);
+            XCTAssertNil(error);
+        }];
+        [dispatcher replyWithEndpoint:[NSXPCListenerEndpoint new] parameters:@{} error:nil];
+        XCTAssertEqualObjects(broker.requestParameters, request);
+        [broker replyWithResponse:[self successfulBrokerResponse] error:nil];
+        XCTAssertEqual(completions, 1U);
+        XCTAssertEqual(provider.dispatcherConnectionRequestCount, 1U);
+        XCTAssertEqual(provider.directConnectionRequestCount, 1U);
+    }
+}
+
 - (void)testHandleRequest_whenDispatcherDoesNotAdvertiseDPoPXpc_shouldRejectBeforeSending
 {
+    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @YES};
     NSArray<NSDictionary *> *metadata = @[
         @{},
         @{MSID_BROKER_CALLER_KEY_DPOP_CAPABILITY: @"url"},
@@ -507,7 +655,8 @@ typedef void (^MSIDXpcTestBrokerReplyBlock)(NSDictionary *response, NSDate *star
     {
         for (NSNumber *hasFallback in @[@YES, @NO])
         {
-            self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: parity};
+            self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @YES,
+                                                       MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: parity};
             MSIDInteractiveTokenRequestParameters *parameters = [MSIDTestParametersProvider testInteractiveParameters];
             parameters.authScheme = [[MSIDAuthenticationSchemeDPoP alloc] initWithSchemeParameters:@{
                 MSID_OAUTH2_TOKEN_TYPE: @"DPoP",
@@ -567,7 +716,8 @@ typedef void (^MSIDXpcTestBrokerReplyBlock)(NSDictionary *response, NSDate *star
 
 - (void)testInteractiveController_whenErrorIsNotDPoPCapabilityRefusal_shouldPreserveOriginalErrorWithoutFallback
 {
-    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES};
+    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @YES,
+                                              MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES};
     NSDictionary *schemeParameters = @{MSID_OAUTH2_TOKEN_TYPE: @"DPoP",
                                        MSID_OAUTH2_REQUEST_CONFIRMATION: @"eyJraWQiOiJLZXktWCJ9"};
     NSArray<MSIDAuthenticationScheme *> *schemes = @[
@@ -627,6 +777,7 @@ typedef void (^MSIDXpcTestBrokerReplyBlock)(NSDictionary *response, NSDate *star
 
 - (void)testHandleRequest_whenDispatcherAdvertisesDPoPXpc_shouldForwardTheCallerBinding
 {
+    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @YES};
     MSIDXpcProviderCacheMock *cache = [self configuredXpcProviderCache];
     [self prewarmMockCache:cache forProviderType:MSIDMacBrokerSsoProvider];
     NSUInteger cacheReads = cache.cachedBrokerInstanceEndpointGetCount;
