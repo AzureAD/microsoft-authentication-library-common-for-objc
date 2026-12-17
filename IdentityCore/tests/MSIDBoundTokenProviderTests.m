@@ -510,7 +510,9 @@
     }];
     XCTAssertEqual(completions, 0U);
     XCTAssertEqual(acquirer.silentCallCount, 1U);
-    flights.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @NO};
+    NSMutableDictionary *disabledFlights = [flights.boolForKeyContainer mutableCopy];
+    disabledFlights[MSID_FLIGHT_ENABLE_DPOP] = @NO;
+    flights.boolForKeyContainer = disabledFlights;
     MSIDSPATokenAcquisitionResult *outcome = self.successfulOutcome;
     outcome.tokenResult.accessToken = request.authScheme.accessToken;
     outcome.tokenResult.accessToken.accessToken = @"admitted-raw-token";
