@@ -68,7 +68,7 @@
 
 #pragma mark - enrollmentIdForUserId
 
-- (void)testInMemoryCacheForClientId_isolatesSameAccountAndClearsOnlyThatClient
+- (void)testInMemoryCacheReplacesPreviousCallerForSameAccount
 {
     NSArray<NSString *> *clientIds = @[NSUUID.UUID.UUIDString, NSUUID.UUID.UUIDString];
     NSArray<NSString *> *enrollmentIds = @[@"enrollment-a", @"enrollment-b"];
@@ -79,25 +79,27 @@
         }
     }];
 
-    dispatch_apply(clientIds.count, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^(size_t index) {
-        NSDictionary *row = @{@"home_account_id": @"account", @"user_id": @"user", @"enrollment_id": enrollmentIds[index]};
-        NSDictionary *map = @{@"enrollment_ids": @[row]};
-        XCTAssertTrue([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:map forClientId:clientIds[index] context:nil error:nil]);
-        XCTAssertEqualObjects([MSIDIntuneEnrollmentIdsCache enrollmentIdsJsonDictionaryForClientId:clientIds[index].lowercaseString context:nil error:nil], map);
-    });
-
+    MSIDIntuneEnrollmentIdsCache *first = [MSIDIntuneEnrollmentIdsCache inMemoryCacheForClientId:clientIds.firstObject];
     for (NSUInteger i = 0; i < clientIds.count; i++)
     {
+        NSDictionary *row = @{@"home_account_id": @"account", @"user_id": @"user", @"enrollment_id": enrollmentIds[i]};
+        NSDictionary *map = @{@"enrollment_ids": @[row]};
+        XCTAssertTrue([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:map forClientId:clientIds[i] context:nil error:nil]);
+        XCTAssertEqualObjects([MSIDIntuneEnrollmentIdsCache enrollmentIdsJsonDictionaryForClientId:clientIds[i].lowercaseString context:nil error:nil], map);
         MSIDIntuneEnrollmentIdsCache *cache = [MSIDIntuneEnrollmentIdsCache inMemoryCacheForClientId:clientIds[i].lowercaseString];
         XCTAssertEqualObjects([cache enrollmentIdForHomeAccountId:@"account" legacyUserId:nil context:nil error:nil], enrollmentIds[i]);
         XCTAssertEqualObjects([cache enrollmentIdForHomeAccountId:nil legacyUserId:@"user" context:nil error:nil], enrollmentIds[i]);
     }
 
-    MSIDIntuneEnrollmentIdsCache *first = [MSIDIntuneEnrollmentIdsCache inMemoryCacheForClientId:clientIds.firstObject];
+    XCTAssertNil([first enrollmentIdForHomeAccountId:@"account" legacyUserId:@"user" context:nil error:nil]);
+    XCTAssertNil([MSIDIntuneEnrollmentIdsCache enrollmentIdsJsonDictionaryForClientId:clientIds.firstObject context:nil error:nil]);
     XCTAssertTrue([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:nil forClientId:clientIds.firstObject context:nil error:nil]);
     XCTAssertNil([first enrollmentIdForHomeAccountId:nil legacyUserId:nil context:nil error:nil]);
     MSIDIntuneEnrollmentIdsCache *second = [MSIDIntuneEnrollmentIdsCache inMemoryCacheForClientId:clientIds.lastObject];
     XCTAssertEqualObjects([second enrollmentIdForHomeAccountId:nil legacyUserId:nil context:nil error:nil], enrollmentIds.lastObject);
+    [second clear];
+    XCTAssertNil([second enrollmentIdForHomeAccountId:nil legacyUserId:nil context:nil error:nil]);
+    XCTAssertNil([first enrollmentIdForHomeAccountId:nil legacyUserId:nil context:nil error:nil]);
     XCTAssertNil([MSIDIntuneEnrollmentIdsCache inMemoryCacheForClientId:@" "]);
 }
 

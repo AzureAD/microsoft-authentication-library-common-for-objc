@@ -32,11 +32,13 @@ NSString *const MSID_INTUNE_OID = @"oid";
 NSString *const MSID_INTUNE_HOME_ACCOUNT_ID = @"home_account_id";
 
 static MSIDIntuneEnrollmentIdsCache *s_sharedCache;
+// Replaced as a unit: this dictionary contains at most one caller and its enrollment map.
+static NSDictionary<NSString *, NSDictionary *> *s_brokerEntry;
 
 @interface MSIDIntuneEnrollmentIdsCache()
 
 @property (nonatomic) id<MSIDIntuneCacheDataSource> dataSource;
-@property (nonatomic, copy) NSString *cacheKey;
+@property (nonatomic, copy) NSString *brokerClientId;
 
 @end
 
@@ -50,14 +52,17 @@ static MSIDIntuneEnrollmentIdsCache *s_sharedCache;
         return nil;
     }
 
-    static MSIDIntuneInMemoryCacheDataSource *memory;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        memory = [MSIDIntuneInMemoryCacheDataSource new];
-    });
-    MSIDIntuneEnrollmentIdsCache *cache = [[self alloc] initWithDataSource:memory];
-    cache.cacheKey = [NSString stringWithFormat:@"%@:%@", MSID_INTUNE_ENROLLMENT_ID_KEY, normalizedId];
-    return cache;
+    return [[self alloc] initWithBrokerClientId:normalizedId];
+}
+
+- (instancetype)initWithBrokerClientId:(NSString *)clientId
+{
+    self = [super init];
+    if (self)
+    {
+        _brokerClientId = [clientId copy];
+    }
+    return self;
 }
 
 + (BOOL)setEnrollmentIdsJsonDictionary:(NSDictionary *)jsonDictionary
@@ -99,7 +104,6 @@ static MSIDIntuneEnrollmentIdsCache *s_sharedCache;
     if (self)
     {
         _dataSource = dataSource;
-        _cacheKey = MSID_INTUNE_ENROLLMENT_ID_KEY;
     }
     return self;
 }
@@ -134,8 +138,7 @@ static MSIDIntuneEnrollmentIdsCache *s_sharedCache;
 {
     if (!userObjectId || !tenantId) return nil;
     
-    NSDictionary *jsonDictionary = [self.dataSource jsonDictionaryForKey:self.cacheKey];
-    if (![self isValid:jsonDictionary context:context error:error]) return nil;
+    NSDictionary *jsonDictionary = [self enrollmentIdsJsonDictionaryWithContext:context error:error];
     
     NSArray *enrollIds = [jsonDictionary objectForKey:MSID_INTUNE_ENROLLMENT_ID_ARRAY];
     for (NSDictionary *enrollIdDic in enrollIds)
@@ -248,8 +251,11 @@ static MSIDIntuneEnrollmentIdsCache *s_sharedCache;
 - (NSArray *)fetchAllEnrollmentIdsWithContext:(id<MSIDRequestContext>)context
                                          error:(NSError *__autoreleasing*)error
 {
-    NSDictionary *jsonDictionary = [self.dataSource jsonDictionaryForKey:self.cacheKey];
-    if (![self isValid:jsonDictionary context:context error:error]) return nil;
+    NSDictionary *jsonDictionary = [self enrollmentIdsJsonDictionaryWithContext:context error:error];
+    if (!jsonDictionary)
+    {
+        return nil;
+    }
     
     NSArray *enrollIds = [jsonDictionary objectForKey:MSID_INTUNE_ENROLLMENT_ID_ARRAY];
     MSID_LOG_WITH_CTX(MSIDLogLevelInfo, context, @"%d enrollmentId(s) found in cache", (int)enrollIds.count);
@@ -262,14 +268,40 @@ static MSIDIntuneEnrollmentIdsCache *s_sharedCache;
 {
     if (![self isValid:jsonDictionary context:context error:error]) return NO;
     
-    [self.dataSource setJsonDictionary:jsonDictionary forKey:self.cacheKey];
+    if (self.brokerClientId)
+    {
+        if (!jsonDictionary)
+        {
+            [self clear];
+            return YES;
+        }
+        @synchronized (MSIDIntuneEnrollmentIdsCache.class)
+        {
+            s_brokerEntry = @{self.brokerClientId: jsonDictionary};
+        }
+    }
+    else
+    {
+        [self.dataSource setJsonDictionary:jsonDictionary forKey:MSID_INTUNE_ENROLLMENT_ID_KEY];
+    }
     return YES;
 }
 
 - (NSDictionary *)enrollmentIdsJsonDictionaryWithContext:(id<MSIDRequestContext>)context
                                                    error:(NSError *__autoreleasing*)error
 {
-    __auto_type jsonDictionary = [self.dataSource jsonDictionaryForKey:self.cacheKey];
+    NSDictionary *jsonDictionary;
+    if (self.brokerClientId)
+    {
+        @synchronized (MSIDIntuneEnrollmentIdsCache.class)
+        {
+            jsonDictionary = s_brokerEntry[self.brokerClientId];
+        }
+    }
+    else
+    {
+        jsonDictionary = [self.dataSource jsonDictionaryForKey:MSID_INTUNE_ENROLLMENT_ID_KEY];
+    }
     if (![self isValid:jsonDictionary context:context error:error]) return nil;
     
     return jsonDictionary;
@@ -277,7 +309,20 @@ static MSIDIntuneEnrollmentIdsCache *s_sharedCache;
 
 - (void)clear
 {
-    [self.dataSource removeObjectForKey:self.cacheKey];
+    if (self.brokerClientId)
+    {
+        @synchronized (MSIDIntuneEnrollmentIdsCache.class)
+        {
+            if (s_brokerEntry[self.brokerClientId])
+            {
+                s_brokerEntry = nil;
+            }
+        }
+    }
+    else
+    {
+        [self.dataSource removeObjectForKey:MSID_INTUNE_ENROLLMENT_ID_KEY];
+    }
 }
 
 #pragma mark - Private
