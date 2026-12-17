@@ -25,8 +25,14 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+extern NSString * const MSID_FLIGHT_ENABLE_DPOP;
+extern NSString * const MSID_DPOP_DISABLED_ERROR;
+
 // Caller-key token acquisition only. Resource proofs are created by the caller.
 @interface MSIDAuthenticationSchemeDPoP : MSIDAuthenticationSchemePop
+// Acquisition admission defaults to NO without an explicitly enabled flight.
++ (BOOL)validateEnabledWithCorrelationID:(nullable NSUUID *)correlationID
+                                  error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 @end
 
 NS_ASSUME_NONNULL_END

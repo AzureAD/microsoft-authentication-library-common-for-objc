@@ -50,6 +50,7 @@
 #define developmentRequirement "(" requireIsAPPLSignedAnchor ") and ((" coreRequirementAppStore ") or (" coreRequirementExternal ") or (" coreRequirementInternal "))"
 
 #import "MSIDXpcSingleSignOnProvider.h"
+#import "MSIDAuthenticationSchemeDPoP.h"
 #import "MSIDJsonSerializableFactory.h"
 #import "MSIDBrokerCryptoProvider.h"
 #import "MSIDBrokerConstants.h"
@@ -236,6 +237,18 @@ NSString *MSIDXpcCanPerformFailureReasonToString(MSIDXpcCanPerformFailureReason 
         brokerReplyTimeout:(NSTimeInterval)brokerReplyTimeout
              continueBlock:(MSIDSSOExtensionRequestDelegateCompletionBlock)continueBlock
 {
+    NSDictionary *tokenRequest = [requestParam msidObjectForKey:@"sso_request_param" ofClass:NSDictionary.class];
+    BOOL isDPoP = MSIDAuthSchemeTypeFromString([tokenRequest msidStringObjectForKey:MSID_OAUTH2_TOKEN_TYPE]) == MSIDAuthSchemeDPoP;
+    NSError *admissionError = nil;
+    if (isDPoP && ![MSIDAuthenticationSchemeDPoP validateEnabledWithCorrelationID:context.correlationId error:&admissionError])
+    {
+        if (continueBlock)
+        {
+            continueBlock(nil, admissionError);
+        }
+        return;
+    }
+
     [self attemptBrokerRequest:requestParam
                parentViewFrame:frame
      assertKindOfResponseClass:aClass

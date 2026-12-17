@@ -29,12 +29,34 @@
 #import "NSString+MSIDExtensions.h"
 #import "MSIDAccessTokenDPoP.h"
 #import "NSDictionary+MSIDExtensions.h"
+#import "MSIDFlightManager.h"
 #if !EXCLUDE_FROM_MSALCPP
 #import "MSIDTelemetryAPIEvent.h"
 #import "MSIDTelemetryEventStrings.h"
 #endif
 
+NSString * const MSID_FLIGHT_ENABLE_DPOP = @"enable_dpop";
+NSString * const MSID_DPOP_DISABLED_ERROR = @"dpop_disabled";
+
 @implementation MSIDAuthenticationSchemeDPoP
+
++ (BOOL)validateEnabledWithCorrelationID:(NSUUID *)correlationID
+                                  error:(NSError *__autoreleasing *)error
+{
+    if ([MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_ENABLE_DPOP])
+    {
+        return YES;
+    }
+
+    NSError *disabledError = MSIDCreateError(MSIDErrorDomain, MSIDErrorUnsupportedFunctionality,
+                                              @"Caller-key DPoP is disabled.", MSID_DPOP_DISABLED_ERROR,
+                                              nil, nil, correlationID, nil, YES);
+    if (error)
+    {
+        *error = disabledError;
+    }
+    return NO;
+}
 
 + (void)load
 {
@@ -116,28 +138,16 @@
         return NO;
     }
 
-    switch (error.code)
+    if (error.code == MSIDErrorUnsupportedFunctionality)
     {
-        case MSIDErrorServerInvalidResponse:
-        case MSIDErrorInvalidInternalParameter:
-            return YES;
-
-        case MSIDErrorUnsupportedFunctionality:
-        {
-            if (self.requiresBroker)
-            {
-                return YES;
-            }
-
-            NSString *protocolError = [error.userInfo msidStringObjectForKey:MSIDOAuthErrorKey];
-            BOOL nonceRequired = [protocolError isEqualToString:MSID_OAUTH2_ERROR_USE_DPOP_NONCE];
-            BOOL invalidProof = [protocolError isEqualToString:MSID_OAUTH2_ERROR_INVALID_DPOP_PROOF];
-            return nonceRequired || invalidProof;
-        }
-
-        default:
-            return NO;
+        NSString *protocolError = [error.userInfo msidStringObjectForKey:MSIDOAuthErrorKey];
+        return self.requiresBroker ||
+            [protocolError isEqualToString:MSID_DPOP_DISABLED_ERROR] ||
+            [protocolError isEqualToString:MSID_OAUTH2_ERROR_USE_DPOP_NONCE] ||
+            [protocolError isEqualToString:MSID_OAUTH2_ERROR_INVALID_DPOP_PROOF];
     }
+
+    return error.code == MSIDErrorServerInvalidResponse || error.code == MSIDErrorInvalidInternalParameter;
 }
 
 @end

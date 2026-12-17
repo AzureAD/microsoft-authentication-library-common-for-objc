@@ -23,6 +23,7 @@
 
 #import "MSIDRequestControllerFactory.h"
 #import "MSIDAuthenticationScheme.h"
+#import "MSIDAuthenticationSchemeDPoP.h"
 #import "MSIDInteractiveTokenRequestParameters.h"
 #import "MSIDLocalInteractiveController.h"
 #import "MSIDSilentController.h"
@@ -52,8 +53,13 @@
                                                 tokenRequestProvider:(id<MSIDTokenRequestProviding>)tokenRequestProvider
                                                                error:(NSError *__autoreleasing*)error
 {
+    BOOL isDPoP = parameters.authScheme.authScheme == MSIDAuthSchemeDPoP;
+    if (isDPoP && ![MSIDAuthenticationSchemeDPoP validateEnabledWithCorrelationID:parameters.correlationId error:error])
+    {
+        return nil;
+    }
 #if !TARGET_OS_OSX
-    if (parameters.authScheme.authScheme == MSIDAuthSchemeDPoP && parameters.xpcMode != MSIDXpcModeDisabled)
+    if (isDPoP && parameters.xpcMode != MSIDXpcModeDisabled)
     {
         MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP does not support XPC.", parameters.correlationId);
         return nil;
@@ -298,6 +304,12 @@
                                                      tokenRequestProvider:(nonnull id<MSIDTokenRequestProviding>)tokenRequestProvider
                                                                     error:(NSError * _Nullable __autoreleasing * _Nullable)error
 {
+    if (parameters.authScheme.authScheme == MSIDAuthSchemeDPoP &&
+        ![MSIDAuthenticationSchemeDPoP validateEnabledWithCorrelationID:parameters.correlationId error:error])
+    {
+        return nil;
+    }
+
     // Nested auth protocol - Reverse client id & redirect uri
     if ([parameters isNestedAuthProtocol])
     {
@@ -363,19 +375,13 @@
                                               tokenRequestProvider:tokenRequestProvider
                                                 fallbackController:nil
                                                              error:&transportError];
-    if (!controller)
+    if (!controller && !transportError)
     {
-        if (transportError)
-        {
-            if (error)
-            {
-                *error = transportError;
-            }
-        }
-        else
-        {
-            MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"No caller-key DPoP broker transport is available.", parameters.correlationId);
-        }
+        MSIDFillAndLogError(&transportError, MSIDErrorUnsupportedFunctionality, @"No caller-key DPoP broker transport is available.", parameters.correlationId);
+    }
+    if (!controller && error)
+    {
+        *error = transportError;
     }
     return controller;
 #else
