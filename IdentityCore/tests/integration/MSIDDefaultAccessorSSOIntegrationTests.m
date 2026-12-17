@@ -2652,7 +2652,7 @@
                               @"aliases" : @[ @"login.windows.net", @"login.microsoftonline.com" ] } ];
 
     XCTestExpectation *expectation = [self expectationWithDescription:@"Process Metadata."];
-    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority context:nil completion:^(BOOL result, NSError *error)
+    [cache processMetadata:metadata discoveryHost:@"login.microsoftonline.com" openIdConfigEndpoint:nil authority:authority context:nil completion:^(BOOL result, NSError *error)
      {
          XCTAssertNil(error);
          XCTAssertTrue(result);

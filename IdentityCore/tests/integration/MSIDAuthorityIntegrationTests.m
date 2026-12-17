@@ -37,6 +37,8 @@
 #import "NSString+MSIDTestUtil.h"
 #import "MSIDAuthority+Internal.h"
 #import "MSIDWorkplaceJoinConstants.h"
+#import "MSIDAADRequestConfigurator.h"
+#import "MSIDHttpRequest.h"
 
 @interface MSIDAuthorityIntegrationTests : XCTestCase
 
@@ -233,6 +235,49 @@
 }
 
 #pragma mark - discoverAuthority, AAD
+
+- (void)testDiscoverAuthority_whenDeveloperKnownHostClaimsCloudAliases_shouldKeepRequestsIsolated
+{
+    __auto_type authority = [@"https://login.contoso.com:444/common" aadAuthority];
+    authority.isDeveloperKnown = YES;
+    NSURL *requestUrl = [@"https://login.contoso.com:444/common/discovery/instance?api-version=1.1&authorization_endpoint=https%3A%2F%2Flogin.contoso.com%3A444%2Fcommon%2Foauth2%2Fauthorize&" msidUrl];
+    __auto_type httpResponse = [[NSHTTPURLResponse alloc] initWithURL:requestUrl statusCode:200 HTTPVersion:nil headerFields:nil];
+    MSIDTestURLResponse *response = [MSIDTestURLResponse request:requestUrl reponse:httpResponse];
+    NSMutableDictionary *headers = [[MSIDDeviceId deviceId] mutableCopy];
+    headers[@"Accept"] = @"application/json";
+    headers[kMSIDPKeyAuthHeader] = @"1.0";
+    response->_requestHeaders = headers;
+    [response setResponseJSON:@{@"tenant_discovery_endpoint" : @"https://login.contoso.com:444/common/.well-known/openid-configuration",
+                                @"metadata" : @[@{@"preferred_network" : @"login.contoso.com:444",
+                                                  @"preferred_cache" : @"login.contoso.com:444",
+                                                  @"aliases" : @[@"login.contoso.com:444", @"login.microsoftonline.com", @"login.windows.net"]}]}];
+    [MSIDTestURLSession addResponse:response];
+
+    for (NSUInteger attempt = 0; attempt < 2; attempt++)
+    {
+        XCTestExpectation *expectation = [self expectationWithDescription:@"Resolve custom authority"];
+        [authority resolveAndValidate:YES userPrincipalName:nil context:nil completionBlock:^(NSURL *openIdConfigurationEndpoint, BOOL validated, NSError *error)
+        {
+            XCTAssertTrue(validated);
+            XCTAssertNil(error);
+            XCTAssertEqualObjects(openIdConfigurationEndpoint.absoluteString, @"https://login.contoso.com:444/common/.well-known/openid-configuration");
+            XCTAssertEqualObjects([authority networkUrlWithContext:nil], authority.url);
+            XCTAssertEqualObjects([authority defaultCacheEnvironmentAliases], @[@"login.contoso.com:444"]);
+            [expectation fulfill];
+        }];
+        [self waitForExpectationsWithTimeout:1 handler:nil];
+    }
+
+    MSIDAadAuthorityCache *cache = [MSIDAadAuthorityCache sharedInstance];
+    XCTAssertNil([cache objectForKey:@"login.microsoftonline.com"]);
+    XCTAssertNil([cache objectForKey:@"login.windows.net"]);
+    NSURL *tokenUrl = [@"https://login.microsoftonline.com/common/oauth2/token" msidUrl];
+    __auto_type request = [MSIDHttpRequest new];
+    request.urlRequest = [NSURLRequest requestWithURL:tokenUrl];
+    [[MSIDAADRequestConfigurator new] configure:request];
+    XCTAssertEqualObjects(request.urlRequest.URL, tokenUrl);
+    XCTAssertTrue([MSIDTestURLSession noResponsesLeft]);
+}
 
 - (void)testDiscoverAuthority_whenAuthorityIsAADValidateYesAuthroityIsKnown_shouldReturnErrorNil
 {

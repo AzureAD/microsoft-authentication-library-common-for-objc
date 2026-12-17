@@ -56,7 +56,15 @@
  */
 - (NSArray<NSURL *> *)cacheAliasesForAuthority:(MSIDAADAuthority *)authority;
 
+/*!
+ Only discovery from a built-in trusted AAD host may populate shared aliases and
+ preferred hosts. Other discovery sources validate only the requested authority.
+
+ @param discoveryHost The discovery request host, including any non-default port,
+                      not a host claimed by the discovery response.
+ */
 - (void)processMetadata:(NSArray<NSDictionary *> *)metadata
+          discoveryHost:(NSString *)discoveryHost
    openIdConfigEndpoint:(NSURL *)openIdConfigEndpoint
               authority:(MSIDAADAuthority *)authority
                 context:(id<MSIDRequestContext>)context
