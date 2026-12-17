@@ -121,7 +121,7 @@
 
 - (BOOL)matchAccessTokenKeyThumbprint:(MSIDAccessToken *)accessToken
 {
-    BOOL matchesType = [accessToken.tokenType.lowercaseString isEqualToString:MSID_OAUTH2_DPOP.lowercaseString];
+    BOOL matchesType = MSIDAuthSchemeTypeFromString(accessToken.tokenType) == MSIDAuthSchemeDPoP;
     return matchesType && [super matchAccessTokenKeyThumbprint:accessToken];
 }
 

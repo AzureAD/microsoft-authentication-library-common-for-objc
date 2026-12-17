@@ -24,7 +24,7 @@
 #import "MSIDAccessTokenDPoP.h"
 #import "MSIDCredentialCacheItem.h"
 #import "NSString+MSIDExtensions.h"
-#import "MSIDOAuth2Constants.h"
+#import "MSIDAuthScheme.h"
 
 @implementation MSIDAccessTokenDPoP
 
@@ -41,7 +41,7 @@
         return nil;
     }
 
-    BOOL matchesType = [self.tokenType.lowercaseString isEqualToString:MSID_OAUTH2_DPOP.lowercaseString];
+    BOOL matchesType = MSIDAuthSchemeTypeFromString(self.tokenType) == MSIDAuthSchemeDPoP;
     BOOL hasKey = ![NSString msidIsStringNilOrBlank:self.kid];
     if (!matchesType || !hasKey)
     {

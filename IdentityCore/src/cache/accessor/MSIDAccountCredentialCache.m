@@ -41,6 +41,7 @@
 #import "MSIDJsonObject.h"
 #import "MSIDFlightManager.h"
 #import "MSIDAADTenant.h"
+#import "MSIDAuthScheme.h"
 
 @interface MSIDAccountCredentialCache()
 {
@@ -263,7 +264,7 @@ static BOOL MSIDIsConcreteTenantId(NSString * _Nullable tenantId)
     if (credential.credentialType == MSIDAccessTokenDPoPType)
     {
         BOOL hasKey = ![NSString msidIsStringNilOrBlank:credential.kid];
-        BOOL matchesType = [credential.tokenType.lowercaseString isEqualToString:MSID_OAUTH2_DPOP.lowercaseString];
+        BOOL matchesType = MSIDAuthSchemeTypeFromString(credential.tokenType) == MSIDAuthSchemeDPoP;
         if (!hasKey || !matchesType)
         {
             MSIDFillAndLogError(error, MSIDErrorInvalidInternalParameter, @"Cannot cache an invalid DPoP credential.", context.correlationId);
@@ -273,19 +274,12 @@ static BOOL MSIDIsConcreteTenantId(NSString * _Nullable tenantId)
 
     MSID_LOG_WITH_CTX_PII(MSIDLogLevelVerbose, context, @"(Default cache) Saving token %@ for userID %@ with environment %@, realm %@, clientID %@,", MSID_PII_LOG_MASKABLE(credential), MSID_PII_LOG_TRACKABLE(credential.homeAccountId), credential.environment, credential.realm, credential.clientId);
     
-    MSIDDefaultCredentialCacheKey *key = [[MSIDDefaultCredentialCacheKey alloc] initWithHomeAccountId:credential.homeAccountId
-                                                                                          environment:credential.environment
-                                                                                             clientId:credential.clientId
-                                                                                       credentialType:credential.credentialType];
-    
-    key.familyId = credential.familyId;
-    key.tokenType = credential.tokenType;
-    key.kid = credential.credentialType == MSIDAccessTokenDPoPType ? credential.kid : nil;
-    key.realm = credential.realm;
-    key.target = credential.target;
-    key.applicationIdentifier = credential.applicationIdentifier;
-    key.requestedClaims = credential.requestedClaims;
-
+    MSIDCacheKey *key = [credential generateCacheKey];
+    if (!key)
+    {
+        MSIDFillAndLogError(error, MSIDErrorInvalidInternalParameter, @"Cannot generate a credential cache key.", context.correlationId);
+        return NO;
+    }
     
     return [_dataSource saveToken:credential
                               key:key
@@ -412,20 +406,14 @@ static BOOL MSIDIsConcreteTenantId(NSString * _Nullable tenantId)
 
     MSID_LOG_WITH_CTX_PII(MSIDLogLevelInfo, context, @"(Default cache) Removing credential %@ for userID %@ with environment %@, realm %@, clientID %@,", MSID_PII_LOG_MASKABLE(credential), MSID_PII_LOG_TRACKABLE(credential.homeAccountId), credential.environment, credential.realm, credential.clientId);
 
-    MSIDDefaultCredentialCacheKey *key = [[MSIDDefaultCredentialCacheKey alloc] initWithHomeAccountId:credential.homeAccountId
-                                                                                          environment:credential.environment
-                                                                                             clientId:credential.clientId
-                                                                                       credentialType:credential.credentialType];
-    
-    
-    key.familyId = credential.familyId;
-    key.realm = credential.realm;
-    key.target = credential.target;
-    key.applicationIdentifier = credential.applicationIdentifier;
+    MSIDCacheKey *key = [credential generateCacheKey];
+    if (!key)
+    {
+        MSIDFillAndLogError(error, MSIDErrorInvalidInternalParameter, @"Cannot generate a credential cache key.", context.correlationId);
+        return NO;
+    }
+
     key.appKey = credential.appKey;
-    key.tokenType = credential.tokenType;
-    key.kid = credential.credentialType == MSIDAccessTokenDPoPType ? credential.kid : nil;
-    key.requestedClaims = credential.requestedClaims;
     
     BOOL result = [_dataSource removeTokensWithKey:key context:context error:error];
     

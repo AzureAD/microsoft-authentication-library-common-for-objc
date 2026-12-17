@@ -217,6 +217,7 @@ NSString *const MSID_BROWSER_NATIVE_MESSAGE_CLAIMS_KEY = @"claims";
     if (MSIDAuthSchemeTypeFromString(requestedTokenType) == MSIDAuthSchemeDPoP ||
         MSIDAuthSchemeTypeFromString(extraTokenType) == MSIDAuthSchemeDPoP)
     {
+        // Browser JavaScript bridge support is a separate follow-up to core DPoP support.
         MSIDFillAndLogError(error, MSIDErrorUnsupportedFunctionality, @"Caller-key DPoP is not supported by browser native messaging.", self.correlationId);
         return nil;
     }
