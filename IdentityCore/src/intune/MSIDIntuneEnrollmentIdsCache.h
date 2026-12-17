@@ -29,16 +29,13 @@
 #define MSID_INTUNE_ENROLLMENT_ID_KEY (MSID_INTUNE_ENROLLMENT_ID MSID_INTUNE_ENROLLMENT_ID_VERSION)
 
 @protocol MSIDRequestContext;
+@class MSIDConfiguration;
 
 NS_ASSUME_NONNULL_BEGIN
 
 @interface MSIDIntuneEnrollmentIdsCache : NSObject
 
 @property (class, strong) MSIDIntuneEnrollmentIdsCache *sharedCache;
-
-/// A view of Broker's single in-memory entry. A write replaces the previous caller's map;
-/// reads and clears require a matching caller. A blank client ID has no view.
-+ (nullable instancetype)inMemoryCacheForClientId:(nullable NSString *)clientId;
 
 /// Broker only. A nil map clears just this client's state. A blank client ID cannot write or clear.
 + (BOOL)setEnrollmentIdsJsonDictionary:(nullable NSDictionary *)jsonDictionary
@@ -50,12 +47,15 @@ NS_ASSUME_NONNULL_BEGIN
                                                           context:(nullable id<MSIDRequestContext>)context
                                                             error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 
-/// Request readers only: nil means native app storage; a non-nil ID never falls back to native storage.
-+ (nullable instancetype)cacheForBrokerEnrollmentClientId:(nullable NSString *)brokerEnrollmentClientId;
++ (nullable NSString *)enrollmentIdForHomeAccountId:(nullable NSString *)homeAccountId
+                                      legacyUserId:(nullable NSString *)legacyUserId
+                                       forClientId:(nullable NSString *)clientId
+                                           context:(nullable id<MSIDRequestContext>)context
+                                             error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 
-/// Direct MSAL requests match the request client ID in memory; app user defaults remain unkeyed.
-+ (nullable instancetype)cacheForRequestClientId:(nullable NSString *)clientId
-                        brokerEnrollmentClientId:(nullable NSString *)brokerEnrollmentClientId;
+- (nullable NSString *)enrollmentIdForHomeAccountId:(nullable NSString *)homeAccountId
+                                       legacyUserId:(nullable NSString *)legacyUserId
+                                      configuration:(MSIDConfiguration *)configuration;
 
 - (instancetype)initWithDataSource:(id<MSIDIntuneCacheDataSource>)dataSource;
 - (instancetype _Nullable)init NS_UNAVAILABLE;

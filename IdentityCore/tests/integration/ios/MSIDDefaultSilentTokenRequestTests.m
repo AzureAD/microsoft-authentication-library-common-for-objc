@@ -393,7 +393,7 @@
     NSDictionary *map = @{@"enrollment_ids": @[@{@"home_account_id": DEFAULT_TEST_HOME_ACCOUNT_ID, @"enrollment_id": @"caller-enrollment"}]};
     XCTAssertTrue([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:map forClientId:parameters.brokerEnrollmentClientId context:nil error:nil]);
     [self addTeardownBlock:^{
-        [[MSIDIntuneEnrollmentIdsCache inMemoryCacheForClientId:parameters.brokerEnrollmentClientId] clear];
+        [MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:nil forClientId:parameters.brokerEnrollmentClientId context:nil error:nil];
     }];
 
     MSIDTestCacheDataSource *source = [MSIDTestCacheDataSource new];

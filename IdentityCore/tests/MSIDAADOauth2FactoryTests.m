@@ -254,7 +254,7 @@
     MSIDIntuneEnrollmentIdsCache.sharedCache = [[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:source];
     [self addTeardownBlock:^{
         MSIDIntuneEnrollmentIdsCache.sharedCache = original;
-        [[MSIDIntuneEnrollmentIdsCache inMemoryCacheForClientId:caller] clear];
+        [MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:nil forClientId:caller context:nil error:nil];
         [defaults removePersistentDomainForName:suite];
     }];
     XCTAssertTrue([MSIDIntuneEnrollmentIdsCache.sharedCache setEnrollmentIdsJsonDictionary:nativeMap context:nil error:nil]);

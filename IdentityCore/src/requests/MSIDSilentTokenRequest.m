@@ -170,11 +170,10 @@ typedef NS_ENUM(NSInteger, MSIDRefreshTokenTypes)
         {
             NSError *error = nil;
             
-            MSIDIntuneEnrollmentIdsCache *cache = [MSIDIntuneEnrollmentIdsCache cacheForBrokerEnrollmentClientId:self.requestParameters.brokerEnrollmentClientId];
-            NSString *currentEnrollmentId = [cache enrollmentIdForHomeAccountId:accessToken.accountIdentifier.homeAccountId
-                                                                   legacyUserId:accessToken.accountIdentifier.displayableId
-                                                                        context:self.requestParameters
-                                                                          error:&error];
+            NSString *currentEnrollmentId = [[MSIDIntuneEnrollmentIdsCache sharedCache] enrollmentIdForHomeAccountId:accessToken.accountIdentifier.homeAccountId
+                                                                                                        legacyUserId:accessToken.accountIdentifier.displayableId
+                                                                                                             context:self.requestParameters
+                                                                                                               error:&error];
             
             if (error)
             {
