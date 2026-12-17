@@ -28,6 +28,7 @@
 #import "MSIDTelemetryEventStrings.h"
 #import "MSIDAuthority+Internal.h"
 #import "MSIDIntuneEnrollmentIdsCache.h"
+#import "MSIDRequestParameters.h"
 #import "MSIDB2CAuthority.h"
 #import "MSIDCIAMAuthority.h"
 #import "MSIDADFSAuthority.h"
@@ -232,10 +233,9 @@
                                    context:(id<MSIDRequestContext>)context
                                      error:(NSError *__autoreleasing*)error
 {
-    return [[MSIDIntuneEnrollmentIdsCache sharedCache] enrollmentIdForHomeAccountId:homeAccountId
-                                                                       legacyUserId:legacyUserId
-                                                                            context:context
-                                                                              error:error];
+    MSIDRequestParameters *parameters = [(NSObject *)context isKindOfClass:MSIDRequestParameters.class] ? (MSIDRequestParameters *)context : nil;
+    MSIDIntuneEnrollmentIdsCache *cache = [MSIDIntuneEnrollmentIdsCache cacheForBrokerEnrollmentClientId:parameters.brokerEnrollmentClientId];
+    return [cache enrollmentIdForHomeAccountId:homeAccountId legacyUserId:legacyUserId context:context error:error];
 }
 
 - (nonnull NSString *)telemetryAuthorityType

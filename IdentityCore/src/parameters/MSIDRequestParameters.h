@@ -50,6 +50,8 @@
 @property (nonatomic) NSString *redirectUri;
 @property (nonatomic) NSString *webPageUri;
 @property (nonatomic) NSString *clientId;
+/// Broker sets the validated caller ID, or an empty string if unavailable. Native clients leave this nil.
+@property (nonatomic, copy) NSString *brokerEnrollmentClientId;
 @property (nonatomic) NSString *target;
 @property (nonatomic) NSString *oidcScope;
 @property (nonatomic) MSIDAccountIdentifier *accountIdentifier;

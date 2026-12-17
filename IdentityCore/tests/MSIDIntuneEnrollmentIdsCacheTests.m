@@ -80,9 +80,10 @@
     }];
 
     dispatch_apply(clientIds.count, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^(size_t index) {
-        MSIDIntuneEnrollmentIdsCache *cache = [MSIDIntuneEnrollmentIdsCache inMemoryCacheForClientId:clientIds[index]];
         NSDictionary *row = @{@"home_account_id": @"account", @"user_id": @"user", @"enrollment_id": enrollmentIds[index]};
-        XCTAssertTrue([cache setEnrollmentIdsJsonDictionary:@{@"enrollment_ids": @[row]} context:nil error:nil]);
+        NSDictionary *map = @{@"enrollment_ids": @[row]};
+        XCTAssertTrue([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:map forClientId:clientIds[index] context:nil error:nil]);
+        XCTAssertEqualObjects([MSIDIntuneEnrollmentIdsCache enrollmentIdsJsonDictionaryForClientId:clientIds[index].lowercaseString context:nil error:nil], map);
     });
 
     for (NSUInteger i = 0; i < clientIds.count; i++)
@@ -93,11 +94,20 @@
     }
 
     MSIDIntuneEnrollmentIdsCache *first = [MSIDIntuneEnrollmentIdsCache inMemoryCacheForClientId:clientIds.firstObject];
-    [first clear];
+    XCTAssertTrue([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:nil forClientId:clientIds.firstObject context:nil error:nil]);
     XCTAssertNil([first enrollmentIdForHomeAccountId:nil legacyUserId:nil context:nil error:nil]);
     MSIDIntuneEnrollmentIdsCache *second = [MSIDIntuneEnrollmentIdsCache inMemoryCacheForClientId:clientIds.lastObject];
     XCTAssertEqualObjects([second enrollmentIdForHomeAccountId:nil legacyUserId:nil context:nil error:nil], enrollmentIds.lastObject);
     XCTAssertNil([MSIDIntuneEnrollmentIdsCache inMemoryCacheForClientId:@" "]);
+}
+
+- (void)testBrokerMapWithoutClientIdCannotReadOrWrite
+{
+    NSError *error = nil;
+    XCTAssertFalse([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:@{@"enrollment_ids": @[]} forClientId:nil context:nil error:&error]);
+    XCTAssertEqual(error.code, MSIDErrorInvalidInternalParameter);
+    XCTAssertFalse([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:nil forClientId:@" " context:nil error:nil]);
+    XCTAssertNil([MSIDIntuneEnrollmentIdsCache enrollmentIdsJsonDictionaryForClientId:nil context:nil error:nil]);
 }
 
 - (void)testEnrollmentIdForUserId_whenUserIdIsNil_shouldReturnNil

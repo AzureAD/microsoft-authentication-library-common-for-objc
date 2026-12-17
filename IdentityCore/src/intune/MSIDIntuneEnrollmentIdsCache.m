@@ -60,6 +60,39 @@ static MSIDIntuneEnrollmentIdsCache *s_sharedCache;
     return cache;
 }
 
++ (BOOL)setEnrollmentIdsJsonDictionary:(NSDictionary *)jsonDictionary
+                           forClientId:(NSString *)clientId
+                               context:(id<MSIDRequestContext>)context
+                                 error:(NSError *__autoreleasing *)error
+{
+    MSIDIntuneEnrollmentIdsCache *cache = [self inMemoryCacheForClientId:clientId];
+    if (!cache)
+    {
+        MSIDFillAndLogError(error, MSIDErrorInvalidInternalParameter, @"Cannot update Broker enrollment IDs without a caller client ID.", context.correlationId);
+        return NO;
+    }
+
+    if (!jsonDictionary)
+    {
+        [cache clear];
+        return YES;
+    }
+
+    return [cache setEnrollmentIdsJsonDictionary:jsonDictionary context:context error:error];
+}
+
++ (NSDictionary *)enrollmentIdsJsonDictionaryForClientId:(NSString *)clientId
+                                                 context:(id<MSIDRequestContext>)context
+                                                   error:(NSError *__autoreleasing *)error
+{
+    return [[self inMemoryCacheForClientId:clientId] enrollmentIdsJsonDictionaryWithContext:context error:error];
+}
+
++ (instancetype)cacheForBrokerEnrollmentClientId:(NSString *)brokerEnrollmentClientId
+{
+    return brokerEnrollmentClientId ? [self inMemoryCacheForClientId:brokerEnrollmentClientId] : self.sharedCache;
+}
+
 - (instancetype)initWithDataSource:(id<MSIDIntuneCacheDataSource>)dataSource
 {
     self = [super init];

@@ -39,6 +39,19 @@ NS_ASSUME_NONNULL_BEGIN
 /// Reads, writes, and clears only this client's in-memory enrollment map. A blank client ID has no cache.
 + (nullable instancetype)inMemoryCacheForClientId:(nullable NSString *)clientId;
 
+/// Broker only. A nil map clears just this client's state. A blank client ID cannot write or clear.
++ (BOOL)setEnrollmentIdsJsonDictionary:(nullable NSDictionary *)jsonDictionary
+                           forClientId:(nullable NSString *)clientId
+                               context:(nullable id<MSIDRequestContext>)context
+                                 error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
++ (nullable NSDictionary *)enrollmentIdsJsonDictionaryForClientId:(nullable NSString *)clientId
+                                                          context:(nullable id<MSIDRequestContext>)context
+                                                            error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
+/// Request readers only: nil means native app storage; a non-nil ID never falls back to native storage.
++ (nullable instancetype)cacheForBrokerEnrollmentClientId:(nullable NSString *)brokerEnrollmentClientId;
+
 - (instancetype)initWithDataSource:(id<MSIDIntuneCacheDataSource>)dataSource;
 - (instancetype _Nullable)init NS_UNAVAILABLE;
 + (instancetype _Nullable)new NS_UNAVAILABLE;

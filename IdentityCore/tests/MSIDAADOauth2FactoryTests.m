@@ -50,6 +50,8 @@
 #import "MSIDCache.h"
 #import "MSIDIntuneInMemoryCacheDataSource.h"
 #import "MSIDIntuneEnrollmentIdsCache.h"
+#import "MSIDIntuneUserDefaultsCacheDataSource.h"
+#import "MSIDRequestParameters.h"
 
 @interface MSIDAADOauth2FactoryTest : XCTestCase
 
@@ -237,6 +239,53 @@
     XCTAssertNotNil(token.expiresOn);
     XCTAssertNotNil(token.extendedExpiresOn);
     XCTAssertNil(token.enrollmentId);
+}
+
+- (void)testGrantLookupAndAccessTokenUseBrokerCallerIndependentlyOfOAuthClient
+{
+    NSString *caller = NSUUID.UUID.UUIDString;
+    NSString *account = [NSString stringWithFormat:@"%@.%@", DEFAULT_TEST_UID, DEFAULT_TEST_UTID];
+    NSDictionary *nativeMap = @{@"enrollment_ids": @[@{@"home_account_id": account, @"enrollment_id": @"native"}]};
+    NSDictionary *brokerMap = @{@"enrollment_ids": @[@{@"home_account_id": account, @"enrollment_id": @"broker"}]};
+    NSString *suite = NSUUID.UUID.UUIDString;
+    NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
+    MSIDIntuneEnrollmentIdsCache *original = MSIDIntuneEnrollmentIdsCache.sharedCache;
+    MSIDIntuneUserDefaultsCacheDataSource *source = [[MSIDIntuneUserDefaultsCacheDataSource alloc] initWithUserDefaults:defaults];
+    MSIDIntuneEnrollmentIdsCache.sharedCache = [[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:source];
+    [self addTeardownBlock:^{
+        MSIDIntuneEnrollmentIdsCache.sharedCache = original;
+        [[MSIDIntuneEnrollmentIdsCache inMemoryCacheForClientId:caller] clear];
+        [defaults removePersistentDomainForName:suite];
+    }];
+    XCTAssertTrue([MSIDIntuneEnrollmentIdsCache.sharedCache setEnrollmentIdsJsonDictionary:nativeMap context:nil error:nil]);
+    XCTAssertTrue([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:brokerMap forClientId:caller context:nil error:nil]);
+
+    MSIDRequestParameters *parameters = [MSIDRequestParameters new];
+    parameters.authority = [MSIDTestConfiguration v1DefaultConfiguration].authority;
+    MSIDAADOauth2Factory *factory = [MSIDAADOauth2Factory new];
+    MSIDAADTokenResponse *response = [MSIDTestTokenResponse v1DefaultTokenResponseWithAdditionalFields:@{}];
+    NSString *(^lookup)(void) = ^{ return [parameters.authority enrollmentIdForHomeAccountId:account legacyUserId:nil context:parameters error:nil]; };
+    NSString *(^stamp)(void) = ^{
+        MSIDRequestParameters *copy = [parameters copy];
+        return [factory accessTokenFromResponse:response configuration:copy.msidConfiguration].enrollmentId;
+    };
+
+    parameters.brokerEnrollmentClientId = caller;
+    parameters.clientId = @"different-oauth-client";
+    XCTAssertEqualObjects(lookup(), @"broker");
+    XCTAssertEqualObjects(stamp(), @"broker");
+
+    parameters.clientId = caller;
+    parameters.brokerEnrollmentClientId = NSUUID.UUID.UUIDString;
+    XCTAssertNil(lookup());
+    XCTAssertNil(stamp());
+    parameters.brokerEnrollmentClientId = @"";
+    XCTAssertNil(lookup());
+    XCTAssertNil(stamp());
+    parameters.brokerEnrollmentClientId = nil;
+    XCTAssertEqualObjects(lookup(), @"native");
+    XCTAssertEqualObjects(stamp(), @"native");
+    XCTAssertEqualObjects([source jsonDictionaryForKey:@"intune_app_protection_enrollment_id_V1"], nativeMap);
 }
 
 - (void)testAccessTokenFromResponse_whenAADTokenResponse_andIntuneEnrolled_shouldReturnToken
