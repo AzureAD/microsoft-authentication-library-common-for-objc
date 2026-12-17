@@ -23,7 +23,6 @@
 
 #import "MSIDSilentController+Internal.h"
 #import "MSIDAuthenticationScheme.h"
-#import "MSIDAuthenticationSchemeDPoP.h"
 #import "MSIDSilentTokenRequest.h"
 #import "MSIDAccountIdentifier.h"
 #import "MSIDTelemetry+Internal.h"
@@ -32,8 +31,6 @@
 #import "MSIDTokenResult.h"
 #import "MSIDAccount.h"
 #import "MSIDAADRequestErrorHandler.h"
-#import "MSIDOAuth2Constants.h"
-#import "NSDictionary+MSIDExtensions.h"
 #if TARGET_OS_IPHONE
 #import "MSIDBackgroundTaskManager.h"
 #endif
@@ -154,11 +151,11 @@
                                 nil, nil, nil, self.requestParameters.correlationId, nil, YES);
     }
 
-    BOOL terminalDPoPError = [self isTerminalDPoPError:error];
+    BOOL terminalSchemeError = [self.requestParameters.authScheme isTerminalError:error];
     BOOL ageAssuranceMismatch = [error.domain isEqualToString:MSIDOAuthErrorDomain]
         && error.code == MSIDErrorAgeAssuranceTargetMismatch;
     BOOL shouldComplete = result || !self.fallbackController;
-    BOOL terminalError = terminalDPoPError || ageAssuranceMismatch;
+    BOOL terminalError = terminalSchemeError || ageAssuranceMismatch;
     if (shouldComplete || terminalError)
     {
 #if !EXCLUDE_FROM_MSALCPP
@@ -193,26 +190,6 @@
     };
     
     [self.fallbackController acquireToken:completionBlockWrapper];
-}
-
-- (BOOL)isTerminalDPoPError:(NSError *)error
-{
-    if (self.requestParameters.authScheme.authScheme != MSIDAuthSchemeDPoP ||
-        ![error.domain isEqualToString:MSIDErrorDomain])
-    {
-        return NO;
-    }
-
-    if (error.code == MSIDErrorUnsupportedFunctionality)
-    {
-        NSString *protocolError = [error.userInfo msidStringObjectForKey:MSIDOAuthErrorKey];
-        return self.requestParameters.authScheme.requiresBroker ||
-            [protocolError isEqualToString:MSID_DPOP_DISABLED_ERROR] ||
-            [protocolError isEqualToString:MSID_OAUTH2_ERROR_USE_DPOP_NONCE] ||
-            [protocolError isEqualToString:MSID_OAUTH2_ERROR_INVALID_DPOP_PROOF];
-    }
-
-    return error.code == MSIDErrorServerInvalidResponse || error.code == MSIDErrorInvalidInternalParameter;
 }
 
 @end

@@ -55,6 +55,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (BOOL)matchAccessTokenKeyThumbprint:(MSIDAccessToken *)accessToken;
 
+- (BOOL)isTerminalError:(nullable NSError *)error;
+
 #if !EXCLUDE_FROM_MSALCPP
 // Default no-op. Scheme subclasses may override to attach scheme-specific telemetry fields.
 - (void)configureTelemetryEvent:(MSIDTelemetryAPIEvent *)event;

@@ -50,10 +50,14 @@
 #define developmentRequirement "(" requireIsAPPLSignedAnchor ") and ((" coreRequirementAppStore ") or (" coreRequirementExternal ") or (" coreRequirementInternal "))"
 
 #import "MSIDXpcSingleSignOnProvider.h"
+#import "MSIDAuthenticationSchemeDPoP.h"
 #import "MSIDJsonSerializableFactory.h"
 #import "MSIDBrokerCryptoProvider.h"
 #import "MSIDBrokerConstants.h"
+#import "MSIDOAuth2Constants.h"
+#import "MSIDAuthScheme.h"
 #import "NSData+MSIDExtensions.h"
+#import "NSDictionary+MSIDExtensions.h"
 #import "MSIDBrokerOperationTokenResponse.h"
 #import "MSIDRequestContext.h"
 #import "MSIDConstants.h"
@@ -122,6 +126,7 @@ typedef BOOL (^MSIDXpcRequestCompletedBlock)(void);
 - (NSXPCConnection *)directConnectionWithEndpoint:(NSXPCListenerEndpoint *)endpoint;
 - (void)scheduleBlock:(dispatch_block_t)block afterTimeout:(NSTimeInterval)timeout;
 - (void)getXpcService:(id<MSIDXpcProviderCaching>)xpcProviderCache
+requiresCallerKeyDPoP:(BOOL)requiresCallerKeyDPoP
      requestCompleted:(MSIDXpcRequestCompletedBlock)requestCompleted
     withContinueBlock:(NSXPCListenerEndpointCompletionBlock)continueBlock;
 
@@ -232,6 +237,18 @@ NSString *MSIDXpcCanPerformFailureReasonToString(MSIDXpcCanPerformFailureReason 
         brokerReplyTimeout:(NSTimeInterval)brokerReplyTimeout
              continueBlock:(MSIDSSOExtensionRequestDelegateCompletionBlock)continueBlock
 {
+    NSDictionary *tokenRequest = [requestParam msidObjectForKey:@"sso_request_param" ofClass:NSDictionary.class];
+    BOOL isDPoP = MSIDAuthSchemeTypeFromString([tokenRequest msidStringObjectForKey:MSID_OAUTH2_TOKEN_TYPE]) == MSIDAuthSchemeDPoP;
+    NSError *admissionError = nil;
+    if (isDPoP && ![MSIDAuthenticationSchemeDPoP validateEnabledWithCorrelationID:context.correlationId error:&admissionError])
+    {
+        if (continueBlock)
+        {
+            continueBlock(nil, admissionError);
+        }
+        return;
+    }
+
     [self attemptBrokerRequest:requestParam
                parentViewFrame:frame
      assertKindOfResponseClass:aClass
@@ -420,7 +437,12 @@ NSString *MSIDXpcCanPerformFailureReasonToString(MSIDXpcCanPerformFailureReason 
         }];
     };
 
-    NSXPCListenerEndpoint *cachedEndpoint = useCachedEndpoint ? xpcProviderCache.cachedBrokerInstanceEndpoint : nil;
+    NSDictionary *tokenRequest = [requestParam msidObjectForKey:@"sso_request_param" ofClass:NSDictionary.class];
+    NSString *tokenType = [tokenRequest msidStringObjectForKey:MSID_OAUTH2_TOKEN_TYPE];
+    BOOL requiresCallerKeyDPoP = MSIDAuthSchemeTypeFromString(tokenType) == MSIDAuthSchemeDPoP;
+    // Cached endpoints do not carry a verified DPoP capability.
+    BOOL canUseCachedEndpoint = useCachedEndpoint && !requiresCallerKeyDPoP;
+    NSXPCListenerEndpoint *cachedEndpoint = canUseCachedEndpoint ? xpcProviderCache.cachedBrokerInstanceEndpoint : nil;
     if (cachedEndpoint)
     {
         fromCache = YES;
@@ -433,6 +455,7 @@ NSString *MSIDXpcCanPerformFailureReasonToString(MSIDXpcCanPerformFailureReason 
     {
         fromCache = NO;
         [self getXpcService:xpcProviderCache
+       requiresCallerKeyDPoP:requiresCallerKeyDPoP
            requestCompleted:isCompleted
           withContinueBlock:continueBlockInternal];
     }
@@ -683,6 +706,7 @@ NSString *MSIDXpcCanPerformFailureReasonToString(MSIDXpcCanPerformFailureReason 
 }
 
 - (void)getXpcService:(id<MSIDXpcProviderCaching>)xpcProviderCache
+requiresCallerKeyDPoP:(BOOL)requiresCallerKeyDPoP
      requestCompleted:(MSIDXpcRequestCompletedBlock)requestCompleted
     withContinueBlock:(NSXPCListenerEndpointCompletionBlock)continueBlock
 {
@@ -786,7 +810,7 @@ NSString *MSIDXpcCanPerformFailureReasonToString(MSIDXpcCanPerformFailureReason 
         [connection invalidate];
     } afterTimeout:MSIDXpcDispatcherEndpointLookupTimeout];
     
-    [parentXpcService getBrokerInstanceEndpointWithReply:^(NSXPCListenerEndpoint * _Nullable listenerEndpoint, NSDictionary<NSString *, id> * _Nullable __unused params, NSError * _Nullable error) {
+    [parentXpcService getBrokerInstanceEndpointWithReply:^(NSXPCListenerEndpoint * _Nullable listenerEndpoint, NSDictionary<NSString *, id> * _Nullable params, NSError * _Nullable error) {
         markDispatcherReplyReceived();
         if (requestCompleted())
         {
@@ -808,6 +832,20 @@ NSString *MSIDXpcCanPerformFailureReasonToString(MSIDXpcCanPerformFailureReason 
             NSError *xpcUnexpectedError = MSIDXpcCreateTransportError(@"[Entra broker] CLIENT - broker instance endpoint is unavailable", nil);
             if (continueBlock) continueBlock(nil, nil, xpcUnexpectedError);
             [connection invalidate];
+            return;
+        }
+
+        NSString *callerKeyDPoPCapability = [params msidStringObjectForKey:MSID_BROKER_CALLER_KEY_DPOP_CAPABILITY];
+        if (requiresCallerKeyDPoP && ![callerKeyDPoPCapability isEqualToString:@"xpc"])
+        {
+            [connection invalidate];
+            NSError *unsupportedError = MSIDCreateError(MSIDErrorDomain, MSIDErrorUnsupportedFunctionality,
+                                                        @"The XPC broker does not support caller-key DPoP.",
+                                                        nil, nil, nil, nil, @{MSID_BROKER_CALLER_KEY_DPOP_CAPABILITY: @NO}, YES);
+            if (continueBlock)
+            {
+                continueBlock(nil, nil, unsupportedError);
+            }
             return;
         }
 

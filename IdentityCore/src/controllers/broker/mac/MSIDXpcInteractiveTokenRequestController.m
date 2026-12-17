@@ -31,6 +31,8 @@
 #import "MSIDInteractiveTokenRequest+Internal.h"
 #import "MSIDInteractiveTokenRequestParameters.h"
 #import "MSIDXpcProviderCache.h"
+#import "MSIDAuthenticationScheme.h"
+#import "MSIDBrokerConstants.h"
 
 @implementation MSIDXpcInteractiveTokenRequestController
 
@@ -126,6 +128,18 @@
     // If it is MSIDErrorDomain and Broker Xpc returns unexpected error, we should fall back to local controler and unblock user
     if (![error.domain isEqualToString:ASAuthorizationErrorDomain] && ![error.domain isEqualToString:MSIDErrorDomain]) return NO;
     
+    MSIDAuthenticationScheme *authScheme = self.requestParameters.authScheme;
+    if ([authScheme isTerminalError:error])
+    {
+        return NO;
+    }
+
+    if ([error.domain isEqualToString:MSIDErrorDomain] && error.code == MSIDErrorUnsupportedFunctionality)
+    {
+        return authScheme.authScheme == MSIDAuthSchemeDPoP
+            && [error.userInfo[MSID_BROKER_CALLER_KEY_DPOP_CAPABILITY] isEqual:@NO];
+    }
+
     BOOL shouldFallback = NO;
     switch (error.code)
     {
