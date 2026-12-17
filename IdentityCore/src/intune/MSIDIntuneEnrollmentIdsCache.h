@@ -29,12 +29,33 @@
 #define MSID_INTUNE_ENROLLMENT_ID_KEY (MSID_INTUNE_ENROLLMENT_ID MSID_INTUNE_ENROLLMENT_ID_VERSION)
 
 @protocol MSIDRequestContext;
+@class MSIDConfiguration;
 
 NS_ASSUME_NONNULL_BEGIN
 
 @interface MSIDIntuneEnrollmentIdsCache : NSObject
 
 @property (class, strong) MSIDIntuneEnrollmentIdsCache *sharedCache;
+
+/// Broker only. A nil map clears just this client's state. A blank client ID cannot write or clear.
++ (BOOL)setEnrollmentIdsJsonDictionary:(nullable NSDictionary *)jsonDictionary
+                           forClientId:(nullable NSString *)clientId
+                               context:(nullable id<MSIDRequestContext>)context
+                                 error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
++ (nullable NSDictionary *)enrollmentIdsJsonDictionaryForClientId:(nullable NSString *)clientId
+                                                          context:(nullable id<MSIDRequestContext>)context
+                                                            error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
++ (nullable NSString *)enrollmentIdForHomeAccountId:(nullable NSString *)homeAccountId
+                                      legacyUserId:(nullable NSString *)legacyUserId
+                                       forClientId:(nullable NSString *)clientId
+                                           context:(nullable id<MSIDRequestContext>)context
+                                             error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
+- (nullable NSString *)enrollmentIdForHomeAccountId:(nullable NSString *)homeAccountId
+                                       legacyUserId:(nullable NSString *)legacyUserId
+                                      configuration:(MSIDConfiguration *)configuration;
 
 - (instancetype)initWithDataSource:(id<MSIDIntuneCacheDataSource>)dataSource;
 - (instancetype _Nullable)init NS_UNAVAILABLE;

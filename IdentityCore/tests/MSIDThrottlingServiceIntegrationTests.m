@@ -42,6 +42,7 @@
 #import "MSIDClaimsRequest.h"
 #import "MSIDIntuneEnrollmentIdsCache.h"
 #import "MSIDIntuneInMemoryCacheDataSource.h"
+#import "MSIDIntuneUserDefaultsCacheDataSource.h"
 #import "MSIDIntuneMAMResourcesCache.h"
 #import "MSIDTestURLResponse+Util.h"
 #import "MSIDThrottlingServiceMock.h"
@@ -253,8 +254,12 @@
 
     MSIDCache *msidCache = [[MSIDCache alloc] initWithDictionary:enrollmentJsonDict];
     MSIDIntuneInMemoryCacheDataSource *memoryCache = [[MSIDIntuneInMemoryCacheDataSource alloc] initWithCache:msidCache];
-    MSIDIntuneEnrollmentIdsCache *enrollmentIdsCache = [[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:memoryCache];
+    NSString *suite = NSUUID.UUID.UUIDString;
+    NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
+    [self addTeardownBlock:^{ [defaults removePersistentDomainForName:suite]; }];
+    MSIDIntuneEnrollmentIdsCache *enrollmentIdsCache = [[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:[[MSIDIntuneUserDefaultsCacheDataSource alloc] initWithUserDefaults:defaults]];
     [MSIDIntuneEnrollmentIdsCache setSharedCache:enrollmentIdsCache];
+    XCTAssertTrue([enrollmentIdsCache setEnrollmentIdsJsonDictionary:enrollmentJsonDict[MSID_INTUNE_ENROLLMENT_ID_KEY] context:nil error:nil]);
     //intune mem resources cache
     MSIDIntuneMAMResourcesCache *mamResourceCache = [[MSIDIntuneMAMResourcesCache alloc] initWithDataSource:memoryCache];
     [MSIDIntuneMAMResourcesCache setSharedCache:mamResourceCache];

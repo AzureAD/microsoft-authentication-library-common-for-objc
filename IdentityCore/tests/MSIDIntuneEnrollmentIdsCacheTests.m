@@ -68,6 +68,45 @@
 
 #pragma mark - enrollmentIdForUserId
 
+- (void)testInMemoryCacheReplacesPreviousCallerForSameAccount
+{
+    NSArray<NSString *> *clientIds = @[NSUUID.UUID.UUIDString, NSUUID.UUID.UUIDString];
+    NSArray<NSString *> *enrollmentIds = @[@"enrollment-a", @"enrollment-b"];
+    [self addTeardownBlock:^{
+        for (NSString *clientId in clientIds)
+        {
+            [MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:nil forClientId:clientId context:nil error:nil];
+        }
+    }];
+
+    for (NSUInteger i = 0; i < clientIds.count; i++)
+    {
+        NSDictionary *row = @{@"home_account_id": @"account", @"user_id": @"user", @"enrollment_id": enrollmentIds[i]};
+        NSDictionary *map = @{@"enrollment_ids": @[row]};
+        XCTAssertTrue([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:map forClientId:clientIds[i] context:nil error:nil]);
+        XCTAssertEqualObjects([MSIDIntuneEnrollmentIdsCache enrollmentIdsJsonDictionaryForClientId:clientIds[i].lowercaseString context:nil error:nil], map);
+        XCTAssertEqualObjects([MSIDIntuneEnrollmentIdsCache enrollmentIdForHomeAccountId:@"account" legacyUserId:nil forClientId:clientIds[i] context:nil error:nil], enrollmentIds[i]);
+        XCTAssertEqualObjects([MSIDIntuneEnrollmentIdsCache enrollmentIdForHomeAccountId:nil legacyUserId:@"user" forClientId:clientIds[i] context:nil error:nil], enrollmentIds[i]);
+    }
+
+    XCTAssertNil([MSIDIntuneEnrollmentIdsCache enrollmentIdForHomeAccountId:@"account" legacyUserId:@"user" forClientId:clientIds.firstObject context:nil error:nil]);
+    XCTAssertNil([MSIDIntuneEnrollmentIdsCache enrollmentIdsJsonDictionaryForClientId:clientIds.firstObject context:nil error:nil]);
+    XCTAssertTrue([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:nil forClientId:clientIds.firstObject context:nil error:nil]);
+    XCTAssertEqualObjects([MSIDIntuneEnrollmentIdsCache enrollmentIdForHomeAccountId:nil legacyUserId:nil forClientId:clientIds.lastObject context:nil error:nil], enrollmentIds.lastObject);
+    XCTAssertTrue([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:nil forClientId:clientIds.lastObject context:nil error:nil]);
+    XCTAssertNil([MSIDIntuneEnrollmentIdsCache enrollmentIdsJsonDictionaryForClientId:clientIds.lastObject context:nil error:nil]);
+    XCTAssertNil([MSIDIntuneEnrollmentIdsCache enrollmentIdsJsonDictionaryForClientId:clientIds.firstObject context:nil error:nil]);
+}
+
+- (void)testBrokerMapWithoutClientIdCannotReadOrWrite
+{
+    NSError *error = nil;
+    XCTAssertFalse([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:@{@"enrollment_ids": @[]} forClientId:nil context:nil error:&error]);
+    XCTAssertEqual(error.code, MSIDErrorInvalidInternalParameter);
+    XCTAssertFalse([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:nil forClientId:@" " context:nil error:nil]);
+    XCTAssertNil([MSIDIntuneEnrollmentIdsCache enrollmentIdsJsonDictionaryForClientId:nil context:nil error:nil]);
+}
+
 - (void)testEnrollmentIdForUserId_whenUserIdIsNil_shouldReturnNil
 {
     NSString *userId;

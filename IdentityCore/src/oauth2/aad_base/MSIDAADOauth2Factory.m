@@ -172,10 +172,9 @@
         return NO;
     }
     
-    accessToken.enrollmentId = [[MSIDIntuneEnrollmentIdsCache sharedCache] enrollmentIdForHomeAccountId:accessToken.accountIdentifier.homeAccountId
-                                                                                           legacyUserId:accessToken.accountIdentifier.displayableId
-                                                                                                context:nil
-                                                                                                  error:nil];
+    accessToken.enrollmentId = [MSIDIntuneEnrollmentIdsCache.sharedCache enrollmentIdForHomeAccountId:accessToken.accountIdentifier.homeAccountId
+                                                                                         legacyUserId:accessToken.accountIdentifier.displayableId
+                                                                                        configuration:configuration];
     accessToken.applicationIdentifier = configuration.applicationIdentifier;
 
     accessToken.extendedExpiresOn = response.extendedExpiresOnDate;

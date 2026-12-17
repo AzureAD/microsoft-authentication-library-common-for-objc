@@ -54,6 +54,7 @@ NSString *const MSID_NESTED_AUTH_BROKER_REDIRECT_URI_JSON_KEY = @"brk_redirect_u
     configuration.redirectUri = [_redirectUri copyWithZone:zone];
     configuration.target = [_target copyWithZone:zone];
     configuration.clientId = [_clientId copyWithZone:zone];
+    configuration.brokerEnrollmentClientId = self.brokerEnrollmentClientId;
     configuration.resource = [_resource copyWithZone:zone];
     configuration.scopes = [_scopes copyWithZone:zone];
     configuration.applicationIdentifier = [_applicationIdentifier copyWithZone:zone];
