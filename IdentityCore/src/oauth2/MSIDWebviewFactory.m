@@ -40,7 +40,6 @@
 #import "MSIDWebviewInteracting.h"
 #import "MSIDSystemWebViewControllerFactory.h"
 #import "MSIDInteractiveTokenRequestParameters.h"
-#import "MSIDAuthenticationScheme.h"
 
 @implementation MSIDWebviewFactory
 
@@ -192,12 +191,6 @@
     if (allAuthorizeRequestExtraParameters)
     {
         [result addEntriesFromDictionary:allAuthorizeRequestExtraParameters];
-    }
-
-    NSDictionary *schemeParameters = parameters.authScheme.authorizationEndpointParameters;
-    if (schemeParameters.count)
-    {
-        [result addEntriesFromDictionary:schemeParameters];
     }
     
 #if MSAL_JS_AUTOMATION

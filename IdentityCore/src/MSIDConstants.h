@@ -293,9 +293,6 @@ extern NSString * _Nonnull const MSID_FLIGHT_ENABLE_THREAD_STARVATION;
 
 extern NSString * _Nonnull const MSID_FLIGHT_ENABLE_SKIP_BROKER_CACHE;
 
-/// Enables caller-key DPoP local acquisition and normal controller fallback. Default: OFF.
-extern NSString * _Nonnull const MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY;
-
 /// Flight to enable caching and reuse of the Broker XPC instance endpoint returned by the dispatcher.
 /// When enabled, MSIDXpcSingleSignOnProvider caches the NSXPCListenerEndpoint from the dispatcher and
 /// reuses it on subsequent requests, skipping the dispatcher round-trip on cache hits. On stale cache

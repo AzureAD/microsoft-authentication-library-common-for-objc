@@ -28,8 +28,6 @@
 #import "MSIDAuthenticationScheme.h"
 #import "MSIDAccessToken.h"
 #import "MSIDAuthScheme.h"
-#import "MSIDOAuth2Constants.h"
-#import "NSDictionary+MSIDExtensions.h"
 
 @implementation MSIDAuthenticationScheme
 
@@ -70,47 +68,6 @@
 - (BOOL)requiresBroker
 {
     return NO;
-}
-
-- (NSDictionary *)authorizationEndpointParameters
-{
-    return @{};
-}
-
-- (NSDictionary *)protectedTokenEndpointParameters
-{
-    return @{};
-}
-
-- (BOOL)validateExtraTokenRequestParameters:(NSDictionary *)parameters
-                                     error:(NSError * _Nullable __autoreleasing * _Nullable)error
-{
-    NSDictionary *protectedParameters = self.protectedTokenEndpointParameters;
-    for (NSString *key in protectedParameters)
-    {
-        if (!parameters[key])
-        {
-            continue;
-        }
-
-        NSString *expected = protectedParameters[key];
-        NSString *actual = [parameters msidStringObjectForKey:key];
-        BOOL matches = [expected isEqualToString:actual];
-        BOOL isTokenType = [key isEqualToString:MSID_OAUTH2_TOKEN_TYPE];
-        if (isTokenType && actual)
-        {
-            matches = [expected caseInsensitiveCompare:actual] == NSOrderedSame;
-        }
-
-        if (!matches)
-        {
-            MSIDFillAndLogError(error, MSIDErrorInvalidDeveloperParameter,
-                               @"Extra token parameters conflict with the selected authentication scheme.", nil);
-            return NO;
-        }
-    }
-
-    return YES;
 }
 
 - (MSIDCredentialType)credentialType

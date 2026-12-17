@@ -24,7 +24,6 @@
 #if !EXCLUDE_FROM_MSALCPP
 
 #import "MSIDAuthorizationCodeGrantRequest.h"
-#import "MSIDAuthenticationScheme.h"
 
 @implementation MSIDAuthorizationCodeGrantRequest
 
@@ -56,12 +55,6 @@
         if (extraParameters)
         {
             [parameters addEntriesFromDictionary:extraParameters];
-        }
-
-        NSDictionary *protectedParameters = authScheme.protectedTokenEndpointParameters;
-        if (protectedParameters.count)
-        {
-            [parameters addEntriesFromDictionary:protectedParameters];
         }
         
         _parameters = parameters;

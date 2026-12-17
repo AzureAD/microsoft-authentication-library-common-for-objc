@@ -35,7 +35,6 @@
 #import "MSIDJsonResponsePreprocessor.h"
 #import "MSIDAADRequestConfigurator.h"
 #import "MSIDBrokerConstants.h"
-#import "MSIDDIContainer.h"
 
 @implementation MSIDBoundRefreshTokenGrantRequest
 
@@ -73,9 +72,7 @@
 
         NSSet *scopes = parameters[MSID_OAUTH2_SCOPE] ? [NSSet setWithArray:[parameters[MSID_OAUTH2_SCOPE] componentsSeparatedByString:@" "]] : [NSSet set];
 
-        Class wpjUtilClass = [MSIDDIContainer.sharedInstance resolveImplClassForClass:MSIDWorkPlaceJoinUtil.class
-                                                                         orDefault:^Class { return MSIDWorkPlaceJoinUtil.class; }];
-        MSIDWPJKeyPairWithCert *workplacejoinData = [wpjUtilClass getWPJKeysWithTenantId:boundRefreshToken.accountIdentifier.utid context:context];
+        MSIDWPJKeyPairWithCert *workplacejoinData = [MSIDWorkPlaceJoinUtil getWPJKeysWithTenantId:boundRefreshToken.accountIdentifier.utid context:context];
         if (!workplacejoinData)
         {
             MSID_LOG_WITH_CTX(MSIDLogLevelError, context, @"Failed to retrieve WPJ keys for BART redemption using the refresh token's tenantID: %@", boundRefreshToken.accountIdentifier.utid);

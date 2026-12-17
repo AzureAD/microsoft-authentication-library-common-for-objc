@@ -387,11 +387,6 @@
         return NO;
     }
 
-    if (self.authScheme)
-    {
-        return [self.authScheme validateExtraTokenRequestParameters:self.extraTokenRequestParameters error:error];
-    }
-
     return YES;
 }
 

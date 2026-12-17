@@ -55,7 +55,6 @@
 #import "MSIDExecutionFlowConstants.h"
 #import "MSIDAADAuthority.h"
 #import "MSIDAADTenant.h"
-#import "MSIDDIContainer.h"
 
 #if TARGET_OS_OSX && !EXCLUDE_FROM_MSALCPP
 #import "MSIDExternalAADCacheSeeder.h"
@@ -595,9 +594,7 @@ typedef NS_ENUM(NSInteger, MSIDRefreshTokenTypes)
     {
         MSIDBoundRefreshToken *boundRT = (MSIDBoundRefreshToken *)refreshToken;
         // We will always use AADV2 factory to create bound refresh token request
-        Class factoryClass = [MSIDDIContainer.sharedInstance resolveImplClassForClass:MSIDAADV2Oauth2Factory.class
-                                                                          orDefault:^Class { return MSIDAADV2Oauth2Factory.class; }];
-        MSIDAADV2Oauth2Factory *aadv2TokenFactory = [[factoryClass alloc] init];
+        MSIDAADV2Oauth2Factory *aadv2TokenFactory = [[MSIDAADV2Oauth2Factory alloc] init];
         NSError *boundAppRtRequestError;
         tokenRequest = [aadv2TokenFactory boundRefreshTokenRequestWithRequestParameters:self.requestParameters
                                                                            refreshToken:boundRT

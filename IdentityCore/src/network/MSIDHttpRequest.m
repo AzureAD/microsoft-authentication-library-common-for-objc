@@ -39,7 +39,6 @@
 #import "MSIDHttpRequestInterceptorProtocol.h"
 #import "MSIDHttpRequestHeaderValidator.h"
 #import "MSIDHttpRequestHeaderValidating.h"
-#import "MSIDDIContainer.h"
 
 static NSInteger s_retryCount = 1;
 static NSTimeInterval s_retryInterval = 0.5;
@@ -53,9 +52,7 @@ static NSTimeInterval s_requestTimeoutInterval = 300;
 
     if (self)
     {
-        MSIDDIContainer *container = MSIDDIContainer.sharedInstance;
-        _sessionManager = [container resolveClass:MSIDURLSessionManager.class
-                                       orDefault:^MSIDURLSessionManager * { return MSIDURLSessionManager.defaultManager; }];
+        _sessionManager = MSIDURLSessionManager.defaultManager;
         __auto_type responseSerializer = [MSIDHttpResponseSerializer new];
         responseSerializer.preprocessor = [MSIDJsonResponsePreprocessor new];
         _responseSerializer = responseSerializer;
@@ -66,8 +63,7 @@ static NSTimeInterval s_requestTimeoutInterval = 300;
         _retryCounter = s_retryCount;
         _retryInterval = s_retryInterval;
         _requestTimeoutInterval = s_requestTimeoutInterval;
-        _cache = [container resolveClass:NSURLCache.class
-                              orDefault:^NSURLCache * { return NSURLCache.sharedURLCache; }];
+        _cache = [NSURLCache sharedURLCache];
         _shouldCacheResponse = NO;
         _headerValidator = [MSIDHttpRequestHeaderValidator new];
     }
