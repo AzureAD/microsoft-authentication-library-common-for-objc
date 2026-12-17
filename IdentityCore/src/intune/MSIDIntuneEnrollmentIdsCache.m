@@ -45,22 +45,6 @@ static NSString * const MSIDClientEnrollmentEntryKey = @"intune_client_enrollmen
 
 @implementation MSIDIntuneEnrollmentIdsCache
 
-+ (MSIDIntuneInMemoryCacheDataSource *)defaultMemorySource
-{
-    static MSIDIntuneInMemoryCacheDataSource *source;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        source = [MSIDIntuneInMemoryCacheDataSource new];
-    });
-    return source;
-}
-
-- (id<MSIDIntuneCacheDataSource>)memorySource
-{
-    // Explicit Broker operations must stay in memory even when MSAL uses app defaults.
-    return [self.dataSource isKindOfClass:MSIDIntuneInMemoryCacheDataSource.class] ? self.dataSource : MSIDIntuneEnrollmentIdsCache.defaultMemorySource;
-}
-
 + (BOOL)setEnrollmentIdsJsonDictionary:(NSDictionary *)jsonDictionary
                            forClientId:(NSString *)clientId
                                context:(id<MSIDRequestContext>)context
@@ -121,7 +105,7 @@ static NSString * const MSIDClientEnrollmentEntryKey = @"intune_client_enrollmen
     {
         if (!s_sharedCache)
         {
-            s_sharedCache = [[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:self.defaultMemorySource];
+            s_sharedCache = [[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:[MSIDIntuneInMemoryCacheDataSource new]];
         }
         
         return s_sharedCache;
@@ -277,16 +261,20 @@ static NSString * const MSIDClientEnrollmentEntryKey = @"intune_client_enrollmen
             MSIDFillAndLogError(error, MSIDErrorInvalidInternalParameter, @"Cannot update in-memory enrollment IDs without a client ID.", context.correlationId);
             return NO;
         }
-        id<MSIDIntuneCacheDataSource> source = self.memorySource;
-        @synchronized (source)
+        if (![self.dataSource isKindOfClass:MSIDIntuneInMemoryCacheDataSource.class])
+        {
+            MSIDFillAndLogError(error, MSIDErrorInvalidInternalParameter, @"Client-scoped enrollment updates require an in-memory cache.", context.correlationId);
+            return NO;
+        }
+        @synchronized (self.dataSource)
         {
             if (jsonDictionary)
             {
-                [source setJsonDictionary:@{clientId: jsonDictionary} forKey:MSIDClientEnrollmentEntryKey];
+                [self.dataSource setJsonDictionary:@{clientId: jsonDictionary} forKey:MSIDClientEnrollmentEntryKey];
             }
-            else if ([source jsonDictionaryForKey:MSIDClientEnrollmentEntryKey][clientId])
+            else if ([self.dataSource jsonDictionaryForKey:MSIDClientEnrollmentEntryKey][clientId])
             {
-                [source removeObjectForKey:MSIDClientEnrollmentEntryKey];
+                [self.dataSource removeObjectForKey:MSIDClientEnrollmentEntryKey];
             }
         }
     }
@@ -309,7 +297,11 @@ static NSString * const MSIDClientEnrollmentEntryKey = @"intune_client_enrollmen
     if (clientId)
     {
         NSString *owner = clientId.msidNormalizedString;
-        jsonDictionary = owner.length ? [self.memorySource jsonDictionaryForKey:MSIDClientEnrollmentEntryKey][owner] : nil;
+        if (!owner.length || ![self.dataSource isKindOfClass:MSIDIntuneInMemoryCacheDataSource.class])
+        {
+            return nil;
+        }
+        jsonDictionary = [self.dataSource jsonDictionaryForKey:MSIDClientEnrollmentEntryKey][owner];
     }
     else
     {

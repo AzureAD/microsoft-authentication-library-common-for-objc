@@ -251,13 +251,13 @@
     NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
     MSIDIntuneEnrollmentIdsCache *original = MSIDIntuneEnrollmentIdsCache.sharedCache;
     MSIDIntuneUserDefaultsCacheDataSource *source = [[MSIDIntuneUserDefaultsCacheDataSource alloc] initWithUserDefaults:defaults];
-    MSIDIntuneEnrollmentIdsCache.sharedCache = [[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:source];
+    MSIDIntuneEnrollmentIdsCache *defaultsCache = [[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:source];
+    MSIDIntuneEnrollmentIdsCache.sharedCache = [[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:[MSIDIntuneInMemoryCacheDataSource new]];
     [self addTeardownBlock:^{
         MSIDIntuneEnrollmentIdsCache.sharedCache = original;
-        [MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:nil forClientId:caller context:nil error:nil];
         [defaults removePersistentDomainForName:suite];
     }];
-    XCTAssertTrue([MSIDIntuneEnrollmentIdsCache.sharedCache setEnrollmentIdsJsonDictionary:nativeMap context:nil error:nil]);
+    XCTAssertTrue([defaultsCache setEnrollmentIdsJsonDictionary:nativeMap context:nil error:nil]);
     XCTAssertTrue([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:brokerMap forClientId:caller context:nil error:nil]);
 
     MSIDRequestParameters *parameters = [MSIDRequestParameters new];
@@ -282,6 +282,13 @@
     parameters.brokerEnrollmentClientId = @"";
     XCTAssertNil(lookup());
     XCTAssertNil(stamp());
+    MSIDIntuneEnrollmentIdsCache.sharedCache = defaultsCache;
+    parameters.brokerEnrollmentClientId = caller;
+    XCTAssertNil(lookup());
+    XCTAssertNil(stamp());
+    NSError *error = nil;
+    XCTAssertFalse([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:brokerMap forClientId:caller context:nil error:&error]);
+    XCTAssertEqual(error.code, MSIDErrorInvalidInternalParameter);
     parameters.brokerEnrollmentClientId = nil;
     XCTAssertEqualObjects(lookup(), @"native");
     XCTAssertEqualObjects(stamp(), @"native");
