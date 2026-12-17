@@ -738,14 +738,14 @@
     XCTAssertNil(webVC.capturedLoadRequest);
 }
 
-#pragma mark - Sec-MS-AppId kill switch
+#pragma mark - Sec-MS-AppId rollout flag
 
-- (void)testStartWithCompletionHandler_whenDunaKillSwitchDisabled_attachesSecMSAppIdHeader
+- (void)testStartWithCompletionHandler_whenDunaRolloutEnabled_attachesSecMSAppIdHeader
 {
     // Verify the controller uses its snapshotted property even if MSIDFlightManager changes mid-flow.
     MSIDFlightManagerMockProvider *flightProvider = [MSIDFlightManagerMockProvider new];
     flightProvider.boolForKeyContainer = @{
-        MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA: @YES
+        MSID_FLIGHT_ENABLE_MOBILE_ONBOARDING_DUNA: @NO
     };
     MSIDFlightManager.sharedInstance.flightProvider = flightProvider;
 
@@ -757,7 +757,7 @@
            customHeaders:nil
           platfromParams:nil
                  context:nil];
-    webVC.disableMobileOnboardingDuna = NO;
+    webVC.enableMobileOnboardingDuna = YES;
 
     [webVC startWithCompletionHandler:^(__unused NSURL *callbackURL, __unused NSError *error) {}];
 
@@ -766,11 +766,11 @@
                           @"12345678-1234-1234-1234-1234567890ab");
 }
 
-- (void)testStartWithCompletionHandler_whenDunaKillSwitchEnabled_doesNotAttachSecMSAppIdHeader
+- (void)testStartWithCompletionHandler_whenDunaRolloutDisabled_doesNotAttachSecMSAppIdHeader
 {
     MSIDFlightManagerMockProvider *flightProvider = [MSIDFlightManagerMockProvider new];
     flightProvider.boolForKeyContainer = @{
-        MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA: @NO
+        MSID_FLIGHT_ENABLE_MOBILE_ONBOARDING_DUNA: @YES
     };
     MSIDFlightManager.sharedInstance.flightProvider = flightProvider;
 
@@ -782,7 +782,8 @@
            customHeaders:nil
           platfromParams:nil
                  context:nil];
-    webVC.disableMobileOnboardingDuna = YES;
+    // Default enableMobileOnboardingDuna is NO.
+    XCTAssertFalse(webVC.enableMobileOnboardingDuna);
 
     [webVC startWithCompletionHandler:^(__unused NSURL *callbackURL, __unused NSError *error) {}];
 
@@ -800,7 +801,7 @@
            customHeaders:nil
           platfromParams:nil
                  context:nil];
-    webVC.disableMobileOnboardingDuna = NO;
+    webVC.enableMobileOnboardingDuna = YES;
 
     MSIDTestCustomHeaderProvider *provider = [MSIDTestCustomHeaderProvider new];
     provider.headersToReturn = @{ MSID_REFRESH_TOKEN_CREDENTIAL : @"FakeHeaderValue" };

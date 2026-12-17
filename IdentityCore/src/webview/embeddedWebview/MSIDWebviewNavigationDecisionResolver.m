@@ -208,11 +208,7 @@
 
     // Add enrollment-specific parameters.
     allQueryParams[MSID_IN_APP_KEY] = @"true";
-    if (!embeddedWebviewController || embeddedWebviewController.disableMobileOnboardingDuna)
-    {
-        allQueryParams[MSID_OAUTH2_WEBAUTHN_QUERY_PARAM] = @"1";
-    }
-    else
+    if (embeddedWebviewController)
     {
         [self appendBrowserCapabilitiesToParameters:allQueryParams
                           embeddedWebviewController:embeddedWebviewController];
@@ -630,18 +626,25 @@
 - (void)appendBrowserCapabilitiesToParameters:(NSMutableDictionary *)params
                     embeddedWebviewController:(MSIDOAuth2EmbeddedWebviewController *)embeddedWebviewController
 {
-    // Forward webauthn and switch_browser only when they were already declared on the initial /authorize startURL.
-    NSDictionary *startURLParams = [embeddedWebviewController.startURL msidQueryParameters];
-    NSString *webauthn = startURLParams[MSID_OAUTH2_WEBAUTHN_QUERY_PARAM];
-    if (webauthn.length > 0)
+    // Forward browser capabilities only when they were declared on the initial /authorize startURL.
+    // Prefer initialBrowserCapabilities (snapshotted before DUNA switch_browser_resume can replace
+    // startURL with action_uri), falling back to startURL for direct controller initialization.
+    NSDictionary *capabilityParams = embeddedWebviewController.initialBrowserCapabilities
+        ?: [embeddedWebviewController.startURL msidQueryParameters];
+
+    NSString *webauthn = capabilityParams[MSID_OAUTH2_WEBAUTHN_QUERY_PARAM];
+    if ([webauthn isKindOfClass:NSString.class] && webauthn.length > 0)
     {
         params[MSID_OAUTH2_WEBAUTHN_QUERY_PARAM] = webauthn;
     }
 
-    NSString *switchBrowser = startURLParams[MSID_BROWSER_RESPONSE_SWITCH_BROWSER];
-    if (switchBrowser.length > 0)
+    if (embeddedWebviewController.enableMobileOnboardingDuna)
     {
-        params[MSID_BROWSER_RESPONSE_SWITCH_BROWSER] = switchBrowser;
+        NSString *switchBrowser = capabilityParams[MSID_BROWSER_RESPONSE_SWITCH_BROWSER];
+        if ([switchBrowser isKindOfClass:NSString.class] && switchBrowser.length > 0)
+        {
+            params[MSID_BROWSER_RESPONSE_SWITCH_BROWSER] = switchBrowser;
+        }
     }
 }
 

@@ -145,7 +145,7 @@ NSString *const MSID_FLIGHT_DISABLE_ENROLL_ONLY_MOBILE_ONBOARDING = @"disable_en
 
 NSString *const MSID_FLIGHT_DISABLE_WEBCP_ONBOARDING_READINESS = @"disable_webcp_onboarding_readiness";
 
-NSString *const MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA = @"disable_mobile_onboarding_duna";
+NSString *const MSID_FLIGHT_ENABLE_MOBILE_ONBOARDING_DUNA = @"enable_mobile_onboarding_duna";
 
 NSString *const MSID_FLIGHT_ENABLE_MFA_ACTIVATION_HANDOFF = @"enable_mfa_activation_handoff";
 

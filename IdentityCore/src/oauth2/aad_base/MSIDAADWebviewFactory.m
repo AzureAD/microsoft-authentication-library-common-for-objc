@@ -174,8 +174,9 @@
     embeddedWebviewController.externalDecidePolicyForBrowserAction = externalDecidePolicyForBrowserAction;
     embeddedWebviewController.customHeaderProvider = configuration.customHeaderProvider;
     embeddedWebviewController.onboardingBlobBuilder = configuration.onboardingBlobBuilder;
-    embeddedWebviewController.disableMobileOnboardingDuna =
-        [MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA];
+    embeddedWebviewController.initialBrowserCapabilities = configuration.initialBrowserCapabilities;
+    embeddedWebviewController.enableMobileOnboardingDuna =
+        [MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_ENABLE_MOBILE_ONBOARDING_DUNA];
 
     return embeddedWebviewController;
 }

@@ -326,14 +326,15 @@ extern NSString * _Nonnull const MSID_FLIGHT_DISABLE_ENROLL_ONLY_MOBILE_ONBOARDI
 /// Kill switch for the app-hosted WebCP onboarding-readiness WebKit bridge. Default: OFF.
 extern NSString * _Nonnull const MSID_FLIGHT_DISABLE_WEBCP_ONBOARDING_READINESS;
 
-/// Kill switch to disable automatic Sec-MS-AppId header injection and mobile onboarding browser
-/// capability forwarding (webauthn and switch_browser) on Intune enrollment redirects.
+/// Enables automatic Sec-MS-AppId header injection and mobile onboarding switch_browser
+/// capability forwarding on Intune enrollment redirects.
 /// Resolved once per flow before starting MSIDOAuth2EmbeddedWebviewController and stored on its
-/// disableMobileOnboardingDuna property. When ON, automatic Sec-MS-AppId injection is skipped on
-/// the initial authorize request and enrollment redirects revert to hardcoded webauthn=1.
+/// enableMobileOnboardingDuna property. When OFF (default), automatic Sec-MS-AppId injection
+/// and switch_browser forwarding are skipped while webauthn is only forwarded when present in
+/// the initial authorize URL.
 /// Owner: maagubuzo
 /// Default: OFF
-extern NSString * _Nonnull const MSID_FLIGHT_DISABLE_MOBILE_ONBOARDING_DUNA;
+extern NSString * _Nonnull const MSID_FLIGHT_ENABLE_MOBILE_ONBOARDING_DUNA;
 
 /// Enables the compliant iOS extension's MFA activation universal-link handoff.
 /// Default: OFF until ECS enables it.
