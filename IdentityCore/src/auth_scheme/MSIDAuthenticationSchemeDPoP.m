@@ -28,12 +28,34 @@
 #import "MSIDOAuth2Constants.h"
 #import "NSString+MSIDExtensions.h"
 #import "MSIDAccessTokenDPoP.h"
+#import "MSIDFlightManager.h"
 #if !EXCLUDE_FROM_MSALCPP
 #import "MSIDTelemetryAPIEvent.h"
 #import "MSIDTelemetryEventStrings.h"
 #endif
 
+NSString * const MSID_FLIGHT_ENABLE_DPOP = @"enable_dpop";
+NSString * const MSID_DPOP_DISABLED_ERROR = @"dpop_disabled";
+
 @implementation MSIDAuthenticationSchemeDPoP
+
++ (BOOL)validateEnabledWithCorrelationID:(NSUUID *)correlationID
+                                  error:(NSError *__autoreleasing *)error
+{
+    if ([MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_ENABLE_DPOP])
+    {
+        return YES;
+    }
+
+    NSError *disabledError = MSIDCreateError(MSIDErrorDomain, MSIDErrorUnsupportedFunctionality,
+                                              @"Caller-key DPoP is disabled.", MSID_DPOP_DISABLED_ERROR,
+                                              nil, nil, correlationID, nil, YES);
+    if (error)
+    {
+        *error = disabledError;
+    }
+    return NO;
+}
 
 + (void)load
 {

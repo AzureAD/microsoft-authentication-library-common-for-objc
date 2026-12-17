@@ -23,6 +23,7 @@
 
 #import "MSIDSilentController+Internal.h"
 #import "MSIDAuthenticationScheme.h"
+#import "MSIDAuthenticationSchemeDPoP.h"
 #import "MSIDSilentTokenRequest.h"
 #import "MSIDAccountIdentifier.h"
 #import "MSIDTelemetry+Internal.h"
@@ -196,38 +197,22 @@
 
 - (BOOL)isTerminalDPoPError:(NSError *)error
 {
-    if (self.requestParameters.authScheme.authScheme != MSIDAuthSchemeDPoP)
+    if (self.requestParameters.authScheme.authScheme != MSIDAuthSchemeDPoP ||
+        ![error.domain isEqualToString:MSIDErrorDomain])
     {
         return NO;
     }
 
-    if (![error.domain isEqualToString:MSIDErrorDomain])
+    if (error.code == MSIDErrorUnsupportedFunctionality)
     {
-        return NO;
+        NSString *protocolError = [error.userInfo msidStringObjectForKey:MSIDOAuthErrorKey];
+        return self.requestParameters.authScheme.requiresBroker ||
+            [protocolError isEqualToString:MSID_DPOP_DISABLED_ERROR] ||
+            [protocolError isEqualToString:MSID_OAUTH2_ERROR_USE_DPOP_NONCE] ||
+            [protocolError isEqualToString:MSID_OAUTH2_ERROR_INVALID_DPOP_PROOF];
     }
 
-    switch (error.code)
-    {
-        case MSIDErrorServerInvalidResponse:
-        case MSIDErrorInvalidInternalParameter:
-            return YES;
-
-        case MSIDErrorUnsupportedFunctionality:
-        {
-            if (self.requestParameters.authScheme.requiresBroker)
-            {
-                return YES;
-            }
-
-            NSString *protocolError = [error.userInfo msidStringObjectForKey:MSIDOAuthErrorKey];
-            BOOL nonceRequired = [protocolError isEqualToString:MSID_OAUTH2_ERROR_USE_DPOP_NONCE];
-            BOOL invalidProof = [protocolError isEqualToString:MSID_OAUTH2_ERROR_INVALID_DPOP_PROOF];
-            return nonceRequired || invalidProof;
-        }
-
-        default:
-            return NO;
-    }
+    return error.code == MSIDErrorServerInvalidResponse || error.code == MSIDErrorInvalidInternalParameter;
 }
 
 @end
