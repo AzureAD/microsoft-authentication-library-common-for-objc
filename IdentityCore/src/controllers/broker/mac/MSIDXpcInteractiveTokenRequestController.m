@@ -33,6 +33,7 @@
 #import "MSIDXpcProviderCache.h"
 #import "MSIDAuthenticationScheme.h"
 #import "MSIDBrokerConstants.h"
+#import "NSError+MSIDExtensions.h"
 
 @implementation MSIDXpcInteractiveTokenRequestController
 
@@ -129,7 +130,7 @@
     if (![error.domain isEqualToString:ASAuthorizationErrorDomain] && ![error.domain isEqualToString:MSIDErrorDomain]) return NO;
     
     MSIDAuthenticationScheme *authScheme = self.requestParameters.authScheme;
-    if ([authScheme isTerminalError:error])
+    if ([error msidIsTerminalDPoPErrorForAuthScheme:authScheme])
     {
         return NO;
     }

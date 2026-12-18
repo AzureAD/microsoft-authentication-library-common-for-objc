@@ -31,6 +31,7 @@
 #import "MSIDTokenResult.h"
 #import "MSIDAccount.h"
 #import "MSIDAADRequestErrorHandler.h"
+#import "NSError+MSIDExtensions.h"
 #if TARGET_OS_IPHONE
 #import "MSIDBackgroundTaskManager.h"
 #endif
@@ -151,11 +152,11 @@
                                 nil, nil, nil, self.requestParameters.correlationId, nil, YES);
     }
 
-    BOOL terminalSchemeError = [self.requestParameters.authScheme isTerminalError:error];
+    BOOL terminalDPoPError = [error msidIsTerminalDPoPErrorForAuthScheme:self.requestParameters.authScheme];
     BOOL ageAssuranceMismatch = [error.domain isEqualToString:MSIDOAuthErrorDomain]
         && error.code == MSIDErrorAgeAssuranceTargetMismatch;
     BOOL shouldComplete = result || !self.fallbackController;
-    BOOL terminalError = terminalSchemeError || ageAssuranceMismatch;
+    BOOL terminalError = terminalDPoPError || ageAssuranceMismatch;
     if (shouldComplete || terminalError)
     {
 #if !EXCLUDE_FROM_MSALCPP

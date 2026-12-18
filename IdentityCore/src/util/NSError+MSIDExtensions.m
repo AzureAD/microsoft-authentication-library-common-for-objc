@@ -23,6 +23,9 @@
 
 #import "NSError+MSIDExtensions.h"
 #import "MSIDErrorConverter.h"
+#import "MSIDAuthenticationSchemeDPoP.h"
+#import "MSIDOAuth2Constants.h"
+#import "NSDictionary+MSIDExtensions.h"
 
 @implementation NSError (MSIDExtensions)
 
@@ -74,6 +77,26 @@
 - (nullable NSString *)msidSubError
 {
     return self.userInfo[self.msidErrorConverter.subErrorKey];
+}
+
+- (BOOL)msidIsTerminalDPoPErrorForAuthScheme:(MSIDAuthenticationScheme *)authScheme
+{
+    if (authScheme.authScheme != MSIDAuthSchemeDPoP ||
+        ![self.domain isEqualToString:MSIDErrorDomain])
+    {
+        return NO;
+    }
+
+    if (self.code == MSIDErrorUnsupportedFunctionality)
+    {
+        NSString *protocolError = [self.userInfo msidStringObjectForKey:MSIDOAuthErrorKey];
+        return authScheme.requiresBroker ||
+            [protocolError isEqualToString:MSID_DPOP_DISABLED_ERROR] ||
+            [protocolError isEqualToString:MSID_OAUTH2_ERROR_USE_DPOP_NONCE] ||
+            [protocolError isEqualToString:MSID_OAUTH2_ERROR_INVALID_DPOP_PROOF];
+    }
+
+    return self.code == MSIDErrorServerInvalidResponse || self.code == MSIDErrorInvalidInternalParameter;
 }
 
 - (nullable NSDictionary *)msidGetStatusCodeUserInfoFromUnderlyingErrorCode

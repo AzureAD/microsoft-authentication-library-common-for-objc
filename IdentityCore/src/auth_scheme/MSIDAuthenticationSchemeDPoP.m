@@ -28,7 +28,6 @@
 #import "MSIDOAuth2Constants.h"
 #import "NSString+MSIDExtensions.h"
 #import "MSIDAccessTokenDPoP.h"
-#import "NSDictionary+MSIDExtensions.h"
 #import "MSIDFlightManager.h"
 #if !EXCLUDE_FROM_MSALCPP
 #import "MSIDTelemetryAPIEvent.h"
@@ -129,25 +128,6 @@ NSString * const MSID_DPOP_DISABLED_ERROR = @"dpop_disabled";
 {
     BOOL matchesType = MSIDAuthSchemeTypeFromString(accessToken.tokenType) == MSIDAuthSchemeDPoP;
     return matchesType && [super matchAccessTokenKeyThumbprint:accessToken];
-}
-
-- (BOOL)isTerminalError:(NSError *)error
-{
-    if (![error.domain isEqualToString:MSIDErrorDomain])
-    {
-        return NO;
-    }
-
-    if (error.code == MSIDErrorUnsupportedFunctionality)
-    {
-        NSString *protocolError = [error.userInfo msidStringObjectForKey:MSIDOAuthErrorKey];
-        return self.requiresBroker ||
-            [protocolError isEqualToString:MSID_DPOP_DISABLED_ERROR] ||
-            [protocolError isEqualToString:MSID_OAUTH2_ERROR_USE_DPOP_NONCE] ||
-            [protocolError isEqualToString:MSID_OAUTH2_ERROR_INVALID_DPOP_PROOF];
-    }
-
-    return error.code == MSIDErrorServerInvalidResponse || error.code == MSIDErrorInvalidInternalParameter;
 }
 
 @end

@@ -91,11 +91,6 @@
     return YES;
 }
 
-- (BOOL)isTerminalError:(__unused NSError *)error
-{
-    return NO;
-}
-
 #if !EXCLUDE_FROM_MSALCPP
 - (void)configureTelemetryEvent:(__unused MSIDTelemetryAPIEvent *)event
 {
