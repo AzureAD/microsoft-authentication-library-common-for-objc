@@ -26,4 +26,6 @@
 
 @interface MSIDAADAuthorityMetadataResponseSerializer : MSIDHttpResponseSerializer
 
+@property (nonatomic) NSURL *discoveryEndpoint;
+
 @end

@@ -401,6 +401,97 @@
 #pragma mark -
 #pragma mark Process Metadata tests
 
+- (void)testProcessMetadata_whenDeveloperKnown_shouldKeepAliasesAndPreferredHostsLocal
+{
+    for (NSNumber *prepopulate in @[@NO, @YES])
+    {
+        MSIDAadAuthorityCache *cache = [MSIDAadAuthorityCache new];
+        __auto_type authority = [[MSIDAADAuthority alloc] initWithURL:[NSURL URLWithString:@"https://custom.example:8443/common"] context:nil error:nil];
+        authority.isDeveloperKnown = YES;
+        __auto_type trustedRecord = [MSIDAadAuthorityCacheRecord new];
+        trustedRecord.networkHost = @"login.microsoftonline.com";
+        trustedRecord.cacheHost = @"login.windows.net";
+        trustedRecord.validated = YES;
+        if (prepopulate.boolValue)
+        {
+            [cache setObject:trustedRecord forKey:@"login.microsoftonline.com"];
+        }
+        NSSet *clouds = [NSSet setWithObject:@"login.microsoftonline.com"];
+        cache.allCloudNetworkEnvironments = clouds;
+        NSArray *metadata = @[@{
+            @"preferred_network": @"other.example",
+            @"preferred_cache": @"login.windows.net",
+            @"aliases": @[@"custom.example:8443", @"LOGIN.MICROSOFTONLINE.COM", @"other.example"]
+        }];
+        XCTestExpectation *expectation = [self expectationWithDescription:@"Host-local discovery"];
+        [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority
+             discoveryEndpoint:[NSURL URLWithString:@"https://custom.example:8443/common/discovery/instance"]
+                       context:nil completion:^(BOOL result, NSError *error)
+        {
+            XCTAssertTrue(result);
+            XCTAssertNil(error);
+            MSIDAadAuthorityCacheRecord *record = [cache objectForKey:authority.environment];
+            XCTAssertTrue(record.requiresDeveloperKnownAuthority);
+            XCTAssertEqualObjects([cache networkUrlForAuthority:authority context:nil], authority.url);
+            XCTAssertEqualObjects([cache cacheUrlForAuthority:authority context:nil], authority.url);
+            XCTAssertEqualObjects([cache cacheAliasesForEnvironment:authority.environment], @[authority.environment]);
+            XCTAssertNil([cache objectForKey:@"other.example"]);
+            XCTAssertNil([cache objectForKey:@"login.windows.net"]);
+            XCTAssertNil([cache objectForKey:@"LOGIN.MICROSOFTONLINE.COM"]);
+            XCTAssertEqualObjects([cache objectForKey:@"login.microsoftonline.com"], prepopulate.boolValue ? trustedRecord : nil);
+            XCTAssertEqualObjects(cache.allCloudNetworkEnvironments, clouds);
+            [expectation fulfill];
+        }];
+        [self waitForExpectationsWithTimeout:1 handler:nil];
+    }
+}
+
+- (void)testProcessMetadata_whenSourceCannotVouchForAuthority_shouldRejectWithoutChangingCache
+{
+    for (NSString *source in @[@"https://other.example/discovery",
+                               @"http://login.microsoftonline.com/discovery",
+                               @"https://login.microsoftonline.com:8443/discovery"])
+    {
+        MSIDAadAuthorityCache *cache = [MSIDAadAuthorityCache new];
+        __auto_type authority = [[MSIDAADAuthority alloc] initWithURL:[NSURL URLWithString:@"https://custom.example/common"] context:nil error:nil];
+        authority.isDeveloperKnown = YES;
+        XCTestExpectation *expectation = [self expectationWithDescription:@"Reject untrusted discovery"];
+        [cache processMetadata:nil openIdConfigEndpoint:nil authority:authority discoveryEndpoint:[NSURL URLWithString:source]
+                       context:nil completion:^(BOOL result, NSError *error)
+        {
+            XCTAssertFalse(result);
+            XCTAssertEqual(error.code, MSIDErrorAuthorityValidation);
+            XCTAssertNil([cache objectForKey:authority.environment]);
+            XCTAssertNil(cache.allCloudNetworkEnvironments);
+            [expectation fulfill];
+        }];
+        [self waitForExpectationsWithTimeout:1 handler:nil];
+    }
+}
+
+- (void)testProcessMetadata_whenTrustedSourceValidatesLocalRecord_shouldUpgradeProvenance
+{
+    MSIDAadAuthorityCache *cache = [MSIDAadAuthorityCache new];
+    __auto_type authority = [[MSIDAADAuthority alloc] initWithURL:[NSURL URLWithString:@"https://custom.example/common"] context:nil error:nil];
+    __auto_type localRecord = [MSIDAadAuthorityCacheRecord new];
+    localRecord.requiresDeveloperKnownAuthority = YES;
+    [cache setObject:localRecord forKey:authority.environment];
+    XCTestExpectation *expectation = [self expectationWithDescription:@"Trusted discovery replaces local record"];
+    [cache processMetadata:nil openIdConfigEndpoint:nil authority:authority
+         discoveryEndpoint:[NSURL URLWithString:@"https://login.microsoftonline.us/common/discovery/instance"]
+                   context:nil completion:^(BOOL result, NSError *error)
+    {
+        XCTAssertTrue(result);
+        XCTAssertNil(error);
+        MSIDAadAuthorityCacheRecord *record = [cache objectForKey:authority.environment];
+        XCTAssertTrue(record.validated);
+        XCTAssertFalse(record.requiresDeveloperKnownAuthority);
+        XCTAssertEqualObjects(record.networkHost, authority.environment);
+        [expectation fulfill];
+    }];
+    [self waitForExpectationsWithTimeout:1 handler:nil];
+}
+
 - (void)testProcessMetadata_whenNilMetadata_shouldCreateDefaultEntry
 {
     MSIDAadAuthorityCache *cache = [[MSIDAadAuthorityCache alloc] init];
@@ -409,7 +500,7 @@
     NSString *expectedHost = @"fakeauthority.com";
     
     XCTestExpectation *expectation = [self expectationWithDescription:@"Process Metadata."];
-    [cache processMetadata:nil openIdConfigEndpoint:nil authority:authority context:nil completion:^(BOOL result, NSError *error)
+    [cache processMetadata:nil openIdConfigEndpoint:nil authority:authority discoveryEndpoint:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] context:nil completion:^(BOOL result, NSError *error)
      {
          XCTAssertTrue(result);
          XCTAssertNil(error);
@@ -439,7 +530,7 @@
                               @"aliases" : expectedAliases } ];
     
     XCTestExpectation *expectation = [self expectationWithDescription:@"Process Metadata."];
-    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority context:nil completion:^(BOOL result, NSError *error)
+    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority discoveryEndpoint:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] context:nil completion:^(BOOL result, NSError *error)
      {
          XCTAssertTrue(result);
          XCTAssertNil(error);
@@ -478,7 +569,7 @@
                               @"aliases" : @[ expectedHost ] } ];
 
     XCTestExpectation *expectation = [self expectationWithDescription:@"Process Metadata."];
-    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority context:nil completion:^(BOOL result, NSError *error)
+    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority discoveryEndpoint:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] context:nil completion:^(BOOL result, NSError *error)
      {
          XCTAssertTrue(result);
          XCTAssertNil(error);
@@ -507,7 +598,7 @@
                               @"aliases" : @[ expectedHost ] } ];
     
     XCTestExpectation *expectation = [self expectationWithDescription:@"Process Metadata."];
-    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority context:nil completion:^(BOOL result, NSError *error)
+    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority discoveryEndpoint:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] context:nil completion:^(BOOL result, NSError *error)
      {
          XCTAssertTrue(result);
          XCTAssertNil(error);
@@ -539,7 +630,7 @@
                               @"aliases" : expectedAliases } ];
 
     XCTestExpectation *expectation = [self expectationWithDescription:@"Process Metadata."];
-    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority context:nil completion:^(BOOL result, NSError *error)
+    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority discoveryEndpoint:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] context:nil completion:^(BOOL result, NSError *error)
      {
          XCTAssertFalse(result);
          // Verify the correct error code is returned and no records were added to the cache
@@ -566,7 +657,7 @@
                               @"aliases" : expectedAliases } ];
 
     XCTestExpectation *expectation = [self expectationWithDescription:@"Process Metadata."];
-    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority context:nil completion:^(BOOL result, NSError *error)
+    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority discoveryEndpoint:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] context:nil completion:^(BOOL result, NSError *error)
      {
          XCTAssertFalse(result);
          // Verify the correct error code is returned and no records were added to the cache
@@ -591,7 +682,7 @@
                               @"aliases" : @1 } ];
 
     XCTestExpectation *expectation = [self expectationWithDescription:@"Process Metadata."];
-    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority context:nil completion:^(BOOL result, NSError *error)
+    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority discoveryEndpoint:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] context:nil completion:^(BOOL result, NSError *error)
      {
          XCTAssertFalse(result);
          // Verify the correct error code is returned and no records were added to the cache
@@ -618,7 +709,7 @@
                               @"aliases" : expectedAliases } ];
 
     XCTestExpectation *expectation = [self expectationWithDescription:@"Process Metadata."];
-    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority context:nil completion:^(BOOL result, NSError *error)
+    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority discoveryEndpoint:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] context:nil completion:^(BOOL result, NSError *error)
      {
          XCTAssertFalse(result);
          // Verify the correct error code is returned and no records were added to the cache
@@ -645,7 +736,7 @@
                               @"aliases" : expectedAliases } ];
 
     XCTestExpectation *expectation = [self expectationWithDescription:@"Process Metadata."];
-    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority context:nil completion:^(BOOL result, NSError *error)
+    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority discoveryEndpoint:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] context:nil completion:^(BOOL result, NSError *error)
      {
          XCTAssertFalse(result);
          // Verify the correct error code is returned and no records were added to the cache
@@ -672,7 +763,7 @@
                               @"aliases" : expectedAliases } ];
 
     XCTestExpectation *expectation = [self expectationWithDescription:@"Process Metadata."];
-    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority context:nil completion:^(BOOL result, NSError *error)
+    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority discoveryEndpoint:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] context:nil completion:^(BOOL result, NSError *error)
      {
          XCTAssertFalse(result);
          // Verify the correct error code is returned and no records were added to the cache
@@ -699,7 +790,7 @@
                               @"aliases" : expectedAliases } ];
 
     XCTestExpectation *expectation = [self expectationWithDescription:@"Process Metadata."];
-    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority context:nil completion:^(BOOL result, NSError *error)
+    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority discoveryEndpoint:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] context:nil completion:^(BOOL result, NSError *error)
      {
          XCTAssertFalse(result);
          // Verify the correct error code is returned and no records were added to the cache
@@ -726,7 +817,7 @@
                               @"aliases" : expectedAliases } ];
     
     XCTestExpectation *expectation = [self expectationWithDescription:@"Process Metadata."];
-    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority context:nil completion:^(BOOL result, NSError *error)
+    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority discoveryEndpoint:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] context:nil completion:^(BOOL result, NSError *error)
      {
          XCTAssertFalse(result);
          // Verify the correct error code is returned and no records were added to the cache
@@ -753,7 +844,7 @@
                               @"aliases" : expectedAliases } ];
     
     XCTestExpectation *expectation = [self expectationWithDescription:@"Process Metadata."];
-    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority context:nil completion:^(BOOL result, NSError *error)
+    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority discoveryEndpoint:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] context:nil completion:^(BOOL result, NSError *error)
      {
          XCTAssertFalse(result);
          // Verify the correct error code is returned and no records were added to the cache
@@ -780,7 +871,7 @@
                               @"aliases" : expectedAliases } ];
 
     XCTestExpectation *expectation = [self expectationWithDescription:@"Process Metadata."];
-    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority context:nil completion:^(BOOL result, NSError *error)
+    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority discoveryEndpoint:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] context:nil completion:^(BOOL result, NSError *error)
      {
          XCTAssertFalse(result);
          // Verify the correct error code is returned and no records were added to the cache
@@ -807,7 +898,7 @@
                               @"aliases" : expectedAliases } ];
     
     XCTestExpectation *expectation = [self expectationWithDescription:@"Process Metadata."];
-    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority context:nil completion:^(__unused BOOL result, __unused NSError *error)
+    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority discoveryEndpoint:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] context:nil completion:^(__unused BOOL result, __unused NSError *error)
      {
          XCTAssertFalse([NSThread isMainThread]);
          
@@ -834,7 +925,7 @@
     dispatch_queue_global_t bgQueue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
     dispatch_async(bgQueue, ^{
         const char *l1 = dispatch_queue_get_label(DISPATCH_CURRENT_QUEUE_LABEL);
-        [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority context:nil completion:^(__unused BOOL result, __unused NSError *error)
+        [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority discoveryEndpoint:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] context:nil completion:^(__unused BOOL result, __unused NSError *error)
          {
              const char *l2 = dispatch_queue_get_label(DISPATCH_CURRENT_QUEUE_LABEL);
              XCTAssertEqual(l1, l2);
@@ -867,7 +958,7 @@
     __auto_type authority = [[MSIDAADAuthority alloc] initWithURL:authorityUrl context:nil error:nil];
     
     XCTestExpectation *expectation = [self expectationWithDescription:@"Process Metadata."];
-    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority context:nil completion:^(__unused BOOL result, __unused NSError *error)
+    [cache processMetadata:metadata openIdConfigEndpoint:nil authority:authority discoveryEndpoint:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] context:nil completion:^(__unused BOOL result, __unused NSError *error)
      {
         NSSet *expectedEnvironments = [[NSSet alloc] initWithArray:@[@"cloudA", @"cloudB"]];
         XCTAssertTrue([cache.allCloudNetworkEnvironments isEqualToSet:expectedEnvironments]);

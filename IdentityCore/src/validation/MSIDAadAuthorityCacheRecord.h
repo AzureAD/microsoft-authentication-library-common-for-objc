@@ -28,5 +28,7 @@
 @property (nonatomic) NSString *networkHost;
 @property (nonatomic) NSString *cacheHost;
 @property (nonatomic) NSArray<NSString *> *aliases;
+// Host-local discovery cannot establish trust for callers that did not configure this authority.
+@property (nonatomic) BOOL requiresDeveloperKnownAuthority;
 
 @end

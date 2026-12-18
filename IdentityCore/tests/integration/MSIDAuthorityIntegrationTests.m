@@ -37,6 +37,8 @@
 #import "NSString+MSIDTestUtil.h"
 #import "MSIDAuthority+Internal.h"
 #import "MSIDWorkplaceJoinConstants.h"
+#import "MSIDAadAuthorityCacheRecord.h"
+#import "MSIDAADAuthorityMetadataRequest.h"
 
 @interface MSIDAuthorityIntegrationTests : XCTestCase
 
@@ -234,10 +236,143 @@
 
 #pragma mark - discoverAuthority, AAD
 
+- (void)testDiscoverAuthority_whenDeveloperKnown_shouldNotPublishCrossHostAliases
+{
+    for (NSNumber *validate in @[@YES, @NO])
+    {
+        [[MSIDAadAuthorityCache sharedInstance] removeAllObjects];
+        __auto_type authority = [@"https://custom.example/common" aadAuthority];
+        authority.isDeveloperKnown = YES;
+        [self addDiscoveryResponseForAuthority:authority source:@"custom.example" status:200 body:@{
+            @"tenant_discovery_endpoint": @"https://custom.example/common/.well-known/openid-configuration",
+            @"metadata": @[@{
+                @"preferred_network": @"custom.example",
+                @"preferred_cache": @"login.windows.net",
+                @"aliases": @[@"custom.example", @"login.microsoftonline.com", @"other.example"]
+            }]
+        }];
+        for (NSUInteger requestIndex = 0; requestIndex < 2; requestIndex++)
+        {
+            XCTestExpectation *expectation = [self expectationWithDescription:@"Resolve developer-known authority"];
+            [authority resolveAndValidate:validate.boolValue userPrincipalName:nil context:nil completionBlock:^(NSURL *endpoint, BOOL validated, NSError *error)
+            {
+                XCTAssertNil(error);
+                XCTAssertTrue(validated);
+                XCTAssertEqualObjects(endpoint.host, @"custom.example");
+                XCTAssertNil([[MSIDAadAuthorityCache sharedInstance] objectForKey:@"login.microsoftonline.com"]);
+                XCTAssertNil([[MSIDAadAuthorityCache sharedInstance] objectForKey:@"other.example"]);
+                XCTAssertEqualObjects([authority networkUrlWithContext:nil].host, @"custom.example");
+                XCTAssertEqualObjects([[MSIDAadAuthorityCache sharedInstance] cacheEnvironmentForEnvironment:@"custom.example" context:nil], @"custom.example");
+                [expectation fulfill];
+            }];
+            [self waitForExpectationsWithTimeout:1 handler:nil];
+        }
+        XCTAssertTrue([MSIDTestURLSession noResponsesLeft]);
+    }
+}
+
+- (void)testDiscoverAuthority_whenLocalRecordExists_shouldStillValidateUnknownAuthorityWithMicrosoft
+{
+    __auto_type cache = [MSIDAadAuthorityCache sharedInstance];
+    __auto_type localRecord = [MSIDAadAuthorityCacheRecord new];
+    localRecord.validated = YES;
+    localRecord.requiresDeveloperKnownAuthority = YES;
+    localRecord.networkHost = @"custom.example";
+    localRecord.cacheHost = @"custom.example";
+    [cache setObject:localRecord forKey:@"custom.example"];
+    __auto_type authority = [@"https://custom.example/common" aadAuthority];
+    [self addDiscoveryResponseForAuthority:authority source:@"login.microsoftonline.com" status:400 body:@{
+        @"error": @"invalid_instance", @"error_description": @"Unknown instance."
+    }];
+    XCTestExpectation *expectation = [self expectationWithDescription:@"Validate independently of developer-local cache"];
+    [authority resolveAndValidate:YES userPrincipalName:nil context:nil completionBlock:^(NSURL *endpoint, BOOL validated, NSError *error)
+    {
+        XCTAssertNil(endpoint);
+        XCTAssertFalse(validated);
+        XCTAssertEqual(error.code, MSIDErrorAuthorityValidation);
+        [expectation fulfill];
+    }];
+    [self waitForExpectationsWithTimeout:1 handler:nil];
+    XCTAssertTrue([MSIDTestURLSession noResponsesLeft]);
+}
+
+- (void)testDiscoverAuthority_whenErrorStatusContainsMetadata_shouldNotCacheAndRespectValidation
+{
+    for (NSNumber *status in @[@400, @401])
+    {
+        for (NSNumber *validate in @[@YES, @NO])
+        {
+            __auto_type authority = [@"https://login.microsoftonline.com/common" aadAuthority];
+            [self addDiscoveryResponseForAuthority:authority source:@"login.microsoftonline.com" status:status.integerValue body:@{
+                @"tenant_discovery_endpoint": @"https://login.microsoftonline.com/common/.well-known/openid-configuration",
+                @"metadata": @[@{
+                    @"preferred_network": @"example.com", @"preferred_cache": @"example.com",
+                    @"aliases": @[@"login.microsoftonline.com"]
+                }]
+            }];
+            XCTestExpectation *expectation = [self expectationWithDescription:@"Reject metadata on HTTP failure"];
+            [authority resolveAndValidate:validate.boolValue userPrincipalName:nil context:nil completionBlock:^(NSURL *endpoint, BOOL validated, NSError *error)
+            {
+                XCTAssertFalse(validated);
+                if (validate.boolValue)
+                {
+                    XCTAssertNil(endpoint);
+                    XCTAssertEqual(error.code, MSIDErrorAuthorityValidation);
+                }
+                else
+                {
+                    XCTAssertNil(error);
+                    XCTAssertEqualObjects(endpoint.host, @"login.microsoftonline.com");
+                }
+                XCTAssertNil([[MSIDAadAuthorityCache sharedInstance] objectForKey:authority.environment]);
+                [expectation fulfill];
+            }];
+            [self waitForExpectationsWithTimeout:1 handler:nil];
+            XCTAssertTrue([MSIDTestURLSession noResponsesLeft]);
+        }
+    }
+}
+
+- (void)testDiscoveryRequest_whenCachedAliasExists_shouldUseOriginalDiscoveryEndpoint
+{
+    __auto_type record = [MSIDAadAuthorityCacheRecord new];
+    record.networkHost = @"alias.example";
+    [[MSIDAadAuthorityCache sharedInstance] setObject:record forKey:@"login.microsoftonline.com"];
+    NSURL *endpoint = [NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"];
+    __auto_type request = [[MSIDAADAuthorityMetadataRequest alloc] initWithEndpoint:endpoint
+                                                                       authority:[NSURL URLWithString:@"https://login.microsoftonline.com/common"] context:nil];
+    XCTAssertEqualObjects(request.urlRequest.URL, endpoint);
+}
+
+- (void)testDiscoverAuthority_whenSovereignDiscoveryVouchesForCustomAlias_shouldPreserveMapping
+{
+    __auto_type authority = [@"https://login.microsoftonline.us/common" aadAuthority];
+    [self addDiscoveryResponseForAuthority:authority source:@"login.microsoftonline.us" status:200 body:@{
+        @"tenant_discovery_endpoint": @"https://login.microsoftonline.us/common/.well-known/openid-configuration",
+        @"metadata": @[@{
+            @"preferred_network": @"login.microsoftonline.us", @"preferred_cache": @"login.microsoftonline.us",
+            @"aliases": @[@"login.microsoftonline.us", @"custom.example"]
+        }]
+    }];
+    XCTestExpectation *expectation = [self expectationWithDescription:@"Trusted sovereign aliases"];
+    [authority resolveAndValidate:YES userPrincipalName:nil context:nil completionBlock:^(__unused NSURL *endpoint, BOOL validated, NSError *error)
+    {
+        XCTAssertTrue(validated);
+        XCTAssertNil(error);
+        MSIDAadAuthorityCacheRecord *record = [[MSIDAadAuthorityCache sharedInstance] objectForKey:@"custom.example"];
+        XCTAssertNotNil(record);
+        XCTAssertFalse(record.requiresDeveloperKnownAuthority);
+        XCTAssertEqualObjects(record.networkHost, @"login.microsoftonline.us");
+        [expectation fulfill];
+    }];
+    [self waitForExpectationsWithTimeout:1 handler:nil];
+    XCTAssertTrue([MSIDTestURLSession noResponsesLeft]);
+}
+
 - (void)testDiscoverAuthority_whenAuthorityIsAADValidateYesAuthroityIsKnown_shouldReturnErrorNil
 {
     __auto_type authority = [@"https://login.microsoftonline.com/common/qwe" aadAuthority];
-    __auto_type httpResponse = [[NSHTTPURLResponse alloc] initWithURL:[NSURL new] statusCode:200 HTTPVersion:nil headerFields:nil];
+    __auto_type httpResponse = [[NSHTTPURLResponse alloc] initWithURL:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] statusCode:200 HTTPVersion:nil headerFields:nil];
     __auto_type requestUrl = [@"https://login.microsoftonline.com/common/discovery/instance?api-version=1.1&authorization_endpoint=https%3A%2F%2Flogin.microsoftonline.com%2Fcommon%2Foauth2%2Fauthorize&" msidUrl];
     MSIDTestURLResponse *response = [MSIDTestURLResponse request:requestUrl
                                                          reponse:httpResponse];
@@ -276,7 +411,7 @@
 - (void)testDiscoverAuthority_whenAuthorityIsAADValidateYesAuthroityIsNotKnown_shouldReturnErrorNil
 {
     __auto_type authority = [@"https://example.com/common/qwe" aadAuthority];
-    __auto_type httpResponse = [[NSHTTPURLResponse alloc] initWithURL:[NSURL new] statusCode:200 HTTPVersion:nil headerFields:nil];
+    __auto_type httpResponse = [[NSHTTPURLResponse alloc] initWithURL:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] statusCode:200 HTTPVersion:nil headerFields:nil];
     __auto_type requestUrl = [@"https://login.microsoftonline.com/common/discovery/instance?api-version=1.1&authorization_endpoint=https%3A%2F%2Fexample.com%2Fcommon%2Foauth2%2Fauthorize&" msidUrl];
     MSIDTestURLResponse *response = [MSIDTestURLResponse request:requestUrl
                                                          reponse:httpResponse];
@@ -316,7 +451,7 @@
 {
     __auto_type authorityUrl = [@"https://login.microsoftonline.com/common/qwe" msidUrl];
     __auto_type authority = [[MSIDAADAuthority alloc] initWithURL:authorityUrl context:nil error:nil];
-    __auto_type httpResponse = [[NSHTTPURLResponse alloc] initWithURL:[NSURL new] statusCode:200 HTTPVersion:nil headerFields:nil];
+    __auto_type httpResponse = [[NSHTTPURLResponse alloc] initWithURL:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] statusCode:200 HTTPVersion:nil headerFields:nil];
     __auto_type requestUrl = [@"https://login.microsoftonline.com/common/discovery/instance?&api-version=1.1&authorization_endpoint=https%3A%2F%2Flogin.microsoftonline.com%2Fcommon%2Foauth2%2Fauthorize" msidUrl];
     MSIDTestURLResponse *response = [MSIDTestURLResponse request:requestUrl
                                                          reponse:httpResponse];
@@ -390,7 +525,7 @@
 
     [self waitForExpectationsWithTimeout:1 handler:nil];
 
-    __auto_type httpResponse = [[NSHTTPURLResponse alloc] initWithURL:[NSURL new] statusCode:200 HTTPVersion:nil headerFields:nil];
+    __auto_type httpResponse = [[NSHTTPURLResponse alloc] initWithURL:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] statusCode:200 HTTPVersion:nil headerFields:nil];
     MSIDTestURLResponse *response = [MSIDTestURLResponse request:requestUrl
                                                          reponse:httpResponse];
     response->_requestHeaders = headers;
@@ -426,7 +561,7 @@
 {
     __auto_type authorityUrl = [@"https://example.com/common/qwe" msidUrl];
     __auto_type authority = [[MSIDAADAuthority alloc] initWithURL:authorityUrl context:nil error:nil];
-    __auto_type httpResponse = [[NSHTTPURLResponse alloc] initWithURL:[NSURL new] statusCode:400 HTTPVersion:nil headerFields:nil];
+    __auto_type httpResponse = [[NSHTTPURLResponse alloc] initWithURL:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] statusCode:400 HTTPVersion:nil headerFields:nil];
     __auto_type requestUrl = [@"https://login.microsoftonline.com/common/discovery/instance?api-version=1.1&authorization_endpoint=https%3A%2F%2Fexample.com%2Fcommon%2Foauth2%2Fauthorize" msidUrl];
     MSIDTestURLResponse *response = [MSIDTestURLResponse request:requestUrl
                                                          reponse:httpResponse];
@@ -456,7 +591,7 @@
 {
     __auto_type authorityUrl = [@"https://example.com/common/qwe" msidUrl];
     __auto_type authority = [[MSIDAADAuthority alloc] initWithURL:authorityUrl context:nil error:nil];
-    __auto_type httpResponse = [[NSHTTPURLResponse alloc] initWithURL:[NSURL new] statusCode:400 HTTPVersion:nil headerFields:nil];
+    __auto_type httpResponse = [[NSHTTPURLResponse alloc] initWithURL:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] statusCode:400 HTTPVersion:nil headerFields:nil];
     __auto_type requestUrl = [@"https://login.microsoftonline.com/common/discovery/instance?api-version=1.1&authorization_endpoint=https%3A%2F%2Fexample.com%2Fcommon%2Foauth2%2Fauthorize&" msidUrl];
     MSIDTestURLResponse *response = [MSIDTestURLResponse request:requestUrl
                                                          reponse:httpResponse];
@@ -501,7 +636,7 @@
 
     __auto_type authorityUrl = [@"https://example.com/common/qwe" msidUrl];
     __auto_type authority = [[MSIDAADAuthority alloc] initWithURL:authorityUrl context:nil error:nil];
-    __auto_type httpResponse = [[NSHTTPURLResponse alloc] initWithURL:[NSURL new] statusCode:200 HTTPVersion:nil headerFields:nil];
+    __auto_type httpResponse = [[NSHTTPURLResponse alloc] initWithURL:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] statusCode:200 HTTPVersion:nil headerFields:nil];
     __auto_type requestUrl = [@"https://login.microsoftonline.com/common/discovery/instance?api-version=1.1&authorization_endpoint=https%3A%2F%2Fexample.com%2Fcommon%2Foauth2%2Fv2.0%2Fauthorize&" msidUrl];
     MSIDTestURLResponse *response = [MSIDTestURLResponse request:requestUrl
                                                          reponse:httpResponse];
@@ -881,11 +1016,32 @@
 
 #pragma mark - Private
 
+- (void)addDiscoveryResponseForAuthority:(MSIDAuthority *)authority
+                                  source:(NSString *)source
+                                  status:(NSInteger)status
+                                    body:(NSDictionary *)body
+{
+    NSURL *endpoint = [MSIDAADNetworkConfiguration.defaultConfiguration.endpointProvider aadAuthorityDiscoveryEndpointWithHost:source];
+    __auto_type request = [[MSIDAADAuthorityMetadataRequest alloc] initWithEndpoint:endpoint authority:authority.url context:nil];
+    NSMutableArray *queryItems = [NSMutableArray new];
+    for (NSString *key in request.parameters)
+    {
+        [queryItems addObject:[NSURLQueryItem queryItemWithName:key value:request.parameters[key]]];
+    }
+    NSURLComponents *components = [NSURLComponents componentsWithURL:endpoint resolvingAgainstBaseURL:NO];
+    components.queryItems = queryItems;
+    NSHTTPURLResponse *httpResponse = [[NSHTTPURLResponse alloc] initWithURL:endpoint statusCode:status HTTPVersion:nil headerFields:nil];
+    MSIDTestURLResponse *response = [MSIDTestURLResponse request:components.URL reponse:httpResponse];
+    response->_requestHeaders = [request.urlRequest.allHTTPHeaderFields mutableCopy];
+    [response setResponseJSON:body];
+    [MSIDTestURLSession addResponse:response];
+}
+
 - (MSIDAADAuthority *)loadAuthorityWithOpenIdConfigurationEndpoint:(NSURL *)openIdConfigurationEndpoint
 {
     __auto_type authorityUrl = [@"https://example.com/common/qwe" msidUrl];
     __auto_type authority = [[MSIDAADAuthority alloc] initWithURL:authorityUrl context:nil error:nil];
-    __auto_type httpResponse = [[NSHTTPURLResponse alloc] initWithURL:[NSURL new] statusCode:200 HTTPVersion:nil headerFields:nil];
+    __auto_type httpResponse = [[NSHTTPURLResponse alloc] initWithURL:[NSURL URLWithString:@"https://login.microsoftonline.com/common/discovery/instance"] statusCode:200 HTTPVersion:nil headerFields:nil];
     __auto_type requestUrl = [@"https://login.microsoftonline.com/common/discovery/instance?&api-version=1.1&authorization_endpoint=https%3A%2F%2Fexample.com%2Fcommon%2Foauth2%2Fauthorize" msidUrl];
     MSIDTestURLResponse *response = [MSIDTestURLResponse request:requestUrl
                                                          reponse:httpResponse];

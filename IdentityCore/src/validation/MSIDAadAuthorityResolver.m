@@ -70,7 +70,7 @@ static dispatch_queue_t s_aadValidationQueue;
     NSParameterAssert([authority isKindOfClass:MSIDAADAuthority.self]);
     
     MSIDAadAuthorityCacheRecord *record = [self.aadCache objectForKey:authority.environment];
-    if (record)
+    if (record && (!record.requiresDeveloperKnownAuthority || authority.isDeveloperKnown))
     {
         [self handleRecord:record authority:authority completionBlock:completionBlock];
         return;
@@ -118,7 +118,7 @@ static dispatch_queue_t s_aadValidationQueue;
     // Before we make the request, check the cache again, as these requests happen on a serial queue
     // and it's possible we were waiting on a request that got the information we're looking for.
     MSIDAadAuthorityCacheRecord *record = [self.aadCache objectForKey:authority.environment];
-    if (record)
+    if (record && (!record.requiresDeveloperKnownAuthority || authority.isDeveloperKnown))
     {
         [self handleRecord:record authority:authority completionBlock:completionBlock];
         return;
@@ -137,7 +137,8 @@ static dispatch_queue_t s_aadValidationQueue;
      {
          if (error)
          {
-             if ([error.msidOauthError isEqualToString:@"invalid_instance"])
+             if ([error.msidOauthError isEqualToString:@"invalid_instance"]
+                 && [MSIDAADNetworkConfiguration.defaultConfiguration isTrustedAADDiscoveryURL:endpoint])
              {
                  [self.aadCache addInvalidRecord:authority oauthError:error context:context];
              }
@@ -152,6 +153,7 @@ static dispatch_queue_t s_aadValidationQueue;
          [self.aadCache processMetadata:response.metadata
                    openIdConfigEndpoint:response.openIdConfigurationEndpoint
                               authority:authority
+                      discoveryEndpoint:response.discoveryEndpoint
                                 context:context
                              completion:^(BOOL result, NSError *processError)
          {

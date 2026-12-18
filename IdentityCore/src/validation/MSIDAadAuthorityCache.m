@@ -30,6 +30,7 @@
 #import "MSIDError.h"
 #import "MSIDAADAuthority.h"
 #import "MSIDAadAuthorityCacheRecord.h"
+#import "MSIDAADNetworkConfiguration.h"
 
 #define CHECK_CLASS_TYPE(_CHK, _CLS, _ERROR) \
     if (![_CHK isKindOfClass:[_CLS class]]) { \
@@ -56,6 +57,7 @@
 - (void)processMetadata:(NSArray<NSDictionary *> *)metadata
    openIdConfigEndpoint:(NSURL *)openIdConfigEndpoint
               authority:(MSIDAADAuthority *)authority
+      discoveryEndpoint:(NSURL *)discoveryEndpoint
                 context:(id<MSIDRequestContext>)context
              completion:(void (^)(BOOL result, NSError *error))completion
 {
@@ -69,6 +71,7 @@
             [self processMetadata:metadata
              openIdConfigEndpoint:openIdConfigEndpoint
                         authority:authority
+                discoveryEndpoint:discoveryEndpoint
                           context:context
                        completion:completion];
         });
@@ -79,6 +82,7 @@
     BOOL result = [self processImpl:metadata
                           authority:authority
                openIdConfigEndpoint:openIdConfigEndpoint
+                  discoveryEndpoint:discoveryEndpoint
                             context:context
                               error:&error];
     completion(result, error);
@@ -106,9 +110,42 @@ static BOOL VerifyHostString(NSString *host, NSString *label, BOOL isAliases, id
 - (BOOL)processImpl:(NSArray<NSDictionary *> *)metadata
           authority:(MSIDAADAuthority *)authority
 openIdConfigEndpoint:(NSURL *)openIdConfigEndpoint
+  discoveryEndpoint:(NSURL *)discoveryEndpoint
             context:(id<MSIDRequestContext>)context
               error:(NSError * __autoreleasing *)error
 {
+    if (![MSIDAADNetworkConfiguration.defaultConfiguration isTrustedAADDiscoveryURL:discoveryEndpoint])
+    {
+        if (!authority.isDeveloperKnown
+            || ![discoveryEndpoint.scheme.lowercaseString isEqualToString:@"https"]
+            || ![discoveryEndpoint.msidHostWithPortIfNecessary.lowercaseString isEqualToString:authority.environment]
+            || discoveryEndpoint.user || discoveryEndpoint.password)
+        {
+            if (error)
+            {
+                *error = MSIDCreateError(MSIDErrorDomain, MSIDErrorAuthorityValidation,
+                                        @"Authority discovery source cannot publish metadata for this authority.",
+                                        nil, nil, nil, context.correlationId, nil, YES);
+            }
+            return NO;
+        }
+
+        // Developer trust is host-local, not permission to publish aliases for other authorities.
+        MSID_LOG_WITH_CTX(MSIDLogLevelInfo, context, @"Restricting developer-known discovery metadata to the requested authority.");
+        MSIDAadAuthorityCacheRecord *existingRecord = [self objectForKey:authority.environment];
+        if (!existingRecord || existingRecord.requiresDeveloperKnownAuthority)
+        {
+            __auto_type record = [MSIDAadAuthorityCacheRecord new];
+            record.validated = YES;
+            record.requiresDeveloperKnownAuthority = YES;
+            record.networkHost = authority.environment;
+            record.cacheHost = authority.environment;
+            record.aliases = @[authority.environment];
+            [self setObject:record forKey:authority.environment];
+        }
+        return YES;
+    }
+
     if (metadata != nil)
     {
         CHECK_CLASS_TYPE(metadata, NSArray, @"JSON metadata from authority validation is not an array");
@@ -167,7 +204,7 @@ openIdConfigEndpoint:(NSURL *)openIdConfigEndpoint
         __auto_type aliases = record.aliases;
         for (NSString *alias in aliases)
         {
-            [self setObject:record forKey:alias];
+            [self setObject:record forKey:alias.lowercaseString];
         }
         
         MSID_LOG_WITH_CTX(MSIDLogLevelInfo, context, @"networkHost: %@, cacheHost: %@, aliases: %@", record.networkHost, record.cacheHost, [aliases componentsJoinedByString:@", "]);
@@ -176,7 +213,8 @@ openIdConfigEndpoint:(NSURL *)openIdConfigEndpoint
     // In case the authority we were looking for wasn't in the metadata
     NSString *environment = authority.environment;
     
-    if (![self objectForKey:environment])
+    MSIDAadAuthorityCacheRecord *existingRecord = [self objectForKey:environment];
+    if (!existingRecord || existingRecord.requiresDeveloperKnownAuthority)
     {
         __auto_type record = [MSIDAadAuthorityCacheRecord new];
         record.validated = YES;

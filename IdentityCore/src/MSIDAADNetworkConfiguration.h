@@ -38,6 +38,8 @@
 
 - (BOOL)isAADPublicCloud:(nonnull NSString *)host;
 
+- (BOOL)isTrustedAADDiscoveryURL:(nullable NSURL *)url;
+
 - (nonnull NSSet<NSString *> *)trustedHosts;
 
 @end
