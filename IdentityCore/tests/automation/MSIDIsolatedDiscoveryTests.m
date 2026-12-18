@@ -22,11 +22,13 @@
 // THE SOFTWARE.
 
 #import <XCTest/XCTest.h>
+#import "ui_tests_lib/MSIDClientCredentialHelper.h"
 #import "ui_tests_lib/lab_api/MSIDAutomationOperationAPIRequestHandler.h"
 #import "ui_tests_lib/lab_api/MSIDTestAutomationAccountConfigurationRequest.h"
 
 @interface MSIDAutomationOperationAPIRequestHandler (TestSeams)
 - (NSURLSessionConfiguration *)discoverySessionConfiguration;
+- (Class)discoveryCredentialHelper;
 @end
 
 @interface MSIDDiscoverySessionDelegate : NSObject <NSURLSessionTaskDelegate>
@@ -36,6 +38,22 @@ static NSString * const MSIDFixtureClient = @"00000000-0000-0000-0000-0000000000
 static NSString * const MSIDFixtureResource = @"api://00000000-0000-0000-0000-000000000002";
 static NSString * const MSIDFixtureStarted = @"MSIDFixtureStarted";
 static NSString * const MSIDFixtureStopped = @"MSIDFixtureStopped";
+
+static BOOL MSIDUseUnsignedFixture(void)
+{
+    return [NSProcessInfo.processInfo.environment[@"MSID_DISCOVERY_UNSIGNED_FIXTURE"] isEqual:@"1"];
+}
+
+@interface MSIDUnsignedFixtureCredentialHelper : MSIDClientCredentialHelper
+@end
+
+@implementation MSIDUnsignedFixtureCredentialHelper
++ (NSString *)clientCertificateAssertionForAudience:(NSString *)audience clientId:(NSString *)clientID
+                                    certificateData:(NSData *)certificate password:(NSString *)password memoryOnly:(BOOL)memoryOnly
+{
+    return memoryOnly && [certificate isEqual:[@"fixture" dataUsingEncoding:NSUTF8StringEncoding]] ? @"unsigned-fixture" : nil;
+}
+@end
 
 static NSDictionary *MSIDFixtureProjection(NSString *authority, NSString *operation)
 {
@@ -113,8 +131,9 @@ static NSDictionary *MSIDFixtureClaims(NSString *assertion)
             ![self.request valueForHTTPHeaderField:@"Authorization"] && parameters.count == 5 &&
             [parameters[@"grant_type"] isEqual:@"client_credentials"] && [parameters[@"resource"] isEqual:MSIDFixtureResource] &&
             [parameters[@"client_assertion_type"] isEqual:@"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"] &&
-            [parameters[@"client_id"] isEqual:MSIDFixtureClient] && [claims[@"iss"] isEqual:MSIDFixtureClient] &&
-            [claims[@"aud"] isEqual:url.absoluteString];
+            [parameters[@"client_id"] isEqual:MSIDFixtureClient] &&
+            (MSIDUseUnsignedFixture() ? [parameters[@"client_assertion"] isEqual:@"unsigned-fixture"] :
+             ([claims[@"iss"] isEqual:MSIDFixtureClient] && [claims[@"aud"] isEqual:url.absoluteString]));
         XCTAssertTrue(valid, @"Unexpected authority request shape");
         if ([url.path hasPrefix:@"/hold/"])
         {
@@ -151,8 +170,32 @@ static NSDictionary *MSIDFixtureClaims(NSString *assertion)
     {
         url = [NSURL URLWithString:@"https://other.example/"];
     }
-    NSHTTPURLResponse *http = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:status HTTPVersion:@"HTTP/1.1" headerFields:nil];
-    [self.client URLProtocol:self didReceiveResponse:http cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+    NSString *scenario = self.request.URL.pathComponents[1];
+    NSDictionary *transportCodes = @{@"timeout":@(NSURLErrorTimedOut), @"dns":@(NSURLErrorCannotFindHost),
+        @"connect":@(NSURLErrorCannotConnectToHost), @"offline":@(NSURLErrorNotConnectedToInternet),
+        @"lost":@(NSURLErrorNetworkConnectionLost), @"tls":@(NSURLErrorServerCertificateUntrusted),
+        @"cancelled":@(NSURLErrorCancelled), @"unknown-code":@403, @"unknown-domain":@(NSURLErrorTimedOut)};
+    if (transportCodes[scenario])
+    {
+        NSString *domain = [scenario isEqual:@"unknown-domain"] ? @"fixture-response-detail" : NSURLErrorDomain;
+        NSError *privateError = [NSError errorWithDomain:@"fixture-response-detail" code:200 userInfo:nil];
+        NSError *error = [NSError errorWithDomain:domain code:[transportCodes[scenario] integerValue]
+            userInfo:@{NSLocalizedDescriptionKey:@"fixture-response-detail", NSURLErrorFailingURLErrorKey:url, NSUnderlyingErrorKey:privateError}];
+        [self.client URLProtocol:self didFailWithError:error];
+        return;
+    }
+    if ([scenario hasPrefix:@"http-"])
+    {
+        status = [[scenario substringFromIndex:5] integerValue];
+    }
+    if ([scenario isEqual:@"no-body"])
+    {
+        body = @"";
+    }
+    NSURLResponse *reply = [scenario isEqual:@"non-http"] ?
+        [[NSURLResponse alloc] initWithURL:url MIMEType:nil expectedContentLength:0 textEncodingName:nil] :
+        [[NSHTTPURLResponse alloc] initWithURL:url statusCode:status HTTPVersion:@"HTTP/1.1" headerFields:@{@"X-Fixture":@"fixture-response-detail"}];
+    [self.client URLProtocol:self didReceiveResponse:reply cacheStoragePolicy:NSURLCacheStorageNotAllowed];
     [self.client URLProtocol:self didLoadData:[body dataUsingEncoding:NSUTF8StringEncoding]];
     [self.client URLProtocolDidFinishLoading:self];
 }
@@ -162,6 +205,11 @@ static NSDictionary *MSIDFixtureClaims(NSString *assertion)
 @end
 
 @implementation MSIDFixtureOperation
+- (Class)discoveryCredentialHelper
+{
+    return MSIDUseUnsignedFixture() ? MSIDUnsignedFixtureCredentialHelper.class : [super discoveryCredentialHelper];
+}
+
 - (NSURLSessionConfiguration *)discoverySessionConfiguration
 {
     NSURLSessionConfiguration *config = [super discoverySessionConfiguration];
@@ -209,6 +257,10 @@ static NSDictionary *MSIDFixtureClaims(NSString *assertion)
 @implementation MSIDIsolatedDiscoveryTests
 - (NSString *)encodedFixtureCertificate
 {
+    if (MSIDUseUnsignedFixture())
+    {
+        return [[@"fixture" dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
+    }
     NSURL *fixture = [[NSBundle bundleForClass:self.class] URLForResource:@"fixture" withExtension:@"p12"];
     NSData *data = [NSData dataWithContentsOfURL:fixture];
     XCTAssertTrue(data.length > 0);
@@ -263,7 +315,10 @@ static NSDictionary *MSIDFixtureClaims(NSString *assertion)
             XCTAssertEqual(error.userInfo.count, 0u);
             if (!success)
             {
-                XCTAssertEqualObjects(error.domain, @"MSIDAutomationDiscovery");
+                XCTAssertEqualObjects(error.domain, MSIDAutomationDiscoveryErrorDomain);
+                NSDictionary *failures = @{@"operation":@403, @"operationResponse":@(MSIDAutomationDiscoveryErrorResponseURLMismatch),
+                                           @"authorityResponse":@(MSIDAutomationDiscoveryErrorResponseURLMismatch)};
+                XCTAssertEqual(error.code, [failures[scenario] ?: @(MSIDAutomationDiscoveryErrorInvalidResponseShape) integerValue]);
             }
             [done fulfill];
         }];
@@ -275,6 +330,41 @@ static NSDictionary *MSIDFixtureClaims(NSString *assertion)
         }
         XCTAssertEqual(query.requests, tokenRejected ? 0u : 1u);
         XCTAssertEqual(query.decodes, decoded ? 1u : 0u);
+    }
+}
+
+- (void)testDiagnostics_onEitherLegReturnOnlyAllowlistedCodes
+{
+    NSDictionary *expected = @{@"timeout":@(MSIDAutomationDiscoveryErrorTimedOut), @"dns":@(MSIDAutomationDiscoveryErrorDNS),
+        @"connect":@(MSIDAutomationDiscoveryErrorCannotConnect), @"offline":@(MSIDAutomationDiscoveryErrorOffline),
+        @"lost":@(MSIDAutomationDiscoveryErrorConnectionLost), @"tls":@(MSIDAutomationDiscoveryErrorTLS),
+        @"cancelled":@(MSIDAutomationDiscoveryErrorCancelled), @"unknown-code":@(MSIDAutomationDiscoveryErrorUnverified),
+        @"unknown-domain":@(MSIDAutomationDiscoveryErrorUnverified), @"non-http":@(MSIDAutomationDiscoveryErrorUnverified),
+        @"no-body":@(MSIDAutomationDiscoveryErrorEmptyBody), @"http-99":@(MSIDAutomationDiscoveryErrorUnverified),
+        @"http-100":@100, @"http-201":@201, @"http-302":@302,
+        @"http-401":@401, @"http-599":@599, @"http-600":@(MSIDAutomationDiscoveryErrorUnverified)};
+    for (NSString *scenario in expected)
+    {
+        for (NSNumber *atAuthority in @[@YES, @NO])
+        {
+            NSString *authority = [@"https://authority.invalid/" stringByAppendingString:atAuthority.boolValue ? scenario : @"tenant"];
+            NSString *api = [@"https://operation.invalid/" stringByAppendingString:atAuthority.boolValue ? @"never-query" : scenario];
+            MSIDFixtureOperation *operation = [self operationWithProjection:MSIDFixtureProjection(authority, api)];
+            MSIDFixtureQuery *query = [MSIDFixtureQuery new];
+            XCTestExpectation *done = [self expectationWithDescription:scenario];
+            done.assertForOverFulfill = YES;
+            [operation executeIsolatedDiscoveryRequest:query responseHandler:query completionHandler:^(id marker, NSError *error)
+            {
+                XCTAssertNil(marker);
+                XCTAssertEqualObjects(error.domain, MSIDAutomationDiscoveryErrorDomain);
+                XCTAssertEqual(error.code, [expected[scenario] integerValue], @"%@", scenario);
+                XCTAssertEqual(error.userInfo.count, 0u);
+                [done fulfill];
+            }];
+            [self waitForExpectations:@[done] timeout:10];
+            XCTAssertEqual(query.requests, atAuthority.boolValue ? 0u : 1u);
+            XCTAssertEqual(query.decodes, 0u);
+        }
     }
 }
 
@@ -367,6 +457,11 @@ static NSDictionary *MSIDFixtureClaims(NSString *assertion)
         [operation executeIsolatedDiscoveryRequest:query responseHandler:query completionHandler:^(id marker, NSError *error)
         {
             XCTAssertTrue(valid ? marker == (__bridge id)kCFBooleanTrue && !error : !marker && error);
+            if (!valid)
+            {
+                XCTAssertEqual(error.code, MSIDAutomationDiscoveryErrorRequestValidation);
+                XCTAssertEqual(error.userInfo.count, 0u);
+            }
             [done fulfill];
         }];
         [self waitForExpectations:@[done] timeout:10];
@@ -390,7 +485,7 @@ static NSDictionary *MSIDFixtureClaims(NSString *assertion)
         {
             replies++;
             XCTAssertNil(marker);
-            XCTAssertNotNil(error);
+            XCTAssertEqual(error.code, [scenario isEqual:@"certificate"] ? MSIDAutomationDiscoveryErrorUnverified : MSIDAutomationDiscoveryErrorRequestValidation);
             XCTAssertEqual(error.userInfo.count, 0u);
         }];
         XCTAssertNil(cancel);
@@ -414,7 +509,7 @@ static NSDictionary *MSIDFixtureClaims(NSString *assertion)
         dispatch_block_t cancel = [operation executeIsolatedDiscoveryRequest:query responseHandler:query completionHandler:^(id marker, NSError *error)
         {
             XCTAssertNil(marker);
-            XCTAssertNotNil(error);
+            XCTAssertEqual(error.code, MSIDAutomationDiscoveryErrorCancelled);
             XCTAssertEqual(error.userInfo.count, 0u);
             [done fulfill];
         }];

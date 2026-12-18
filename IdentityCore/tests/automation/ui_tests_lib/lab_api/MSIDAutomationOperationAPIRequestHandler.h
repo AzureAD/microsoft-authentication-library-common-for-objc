@@ -38,10 +38,34 @@
 
 @end
 
+#if TARGET_OS_OSX
+#define MSID_AUTOMATION_ISOLATED_DISCOVERY_API_VERSION 1
+#define MSID_AUTOMATION_ISOLATED_DISCOVERY_DIAGNOSTICS_VERSION 1
+
+FOUNDATION_EXPORT NSErrorDomain const MSIDAutomationDiscoveryErrorDomain;
+
+// userInfo is empty. Codes 100...599 (except 200) are exact HTTP statuses;
+// all unrecognized codes and the original generic code 1 are unverified.
+typedef NS_ERROR_ENUM(MSIDAutomationDiscoveryErrorDomain, MSIDAutomationDiscoveryErrorCode)
+{
+    MSIDAutomationDiscoveryErrorUnverified = 1,
+    MSIDAutomationDiscoveryErrorRequestValidation = 2,
+    MSIDAutomationDiscoveryErrorCancelled = 3,
+    MSIDAutomationDiscoveryErrorTimedOut = 4,
+    MSIDAutomationDiscoveryErrorDNS = 5,
+    MSIDAutomationDiscoveryErrorCannotConnect = 6,
+    MSIDAutomationDiscoveryErrorOffline = 7,
+    MSIDAutomationDiscoveryErrorConnectionLost = 8,
+    MSIDAutomationDiscoveryErrorTLS = 9,
+    MSIDAutomationDiscoveryErrorResponseURLMismatch = 10,
+    MSIDAutomationDiscoveryErrorEmptyBody = 11,
+    MSIDAutomationDiscoveryErrorInvalidResponseShape = 12
+};
+#endif
+
 @interface MSIDAutomationOperationAPIRequestHandler : NSObject
 
 #if TARGET_OS_OSX
-#define MSID_AUTOMATION_ISOLATED_DISCOVERY_API_VERSION 1
 // Shape/preflight only, not a provenance check. Pass only the four Operation fields
 // projected from the protected iOS automation configuration, never a branch or UI override.
 + (BOOL)permitsIsolatedDiscoveryConfiguration:(NSDictionary *)configuration;

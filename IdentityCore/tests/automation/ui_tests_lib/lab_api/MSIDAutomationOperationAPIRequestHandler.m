@@ -38,6 +38,8 @@ static NSURLRequest *MSIDOperationRequestWithToken(NSURL *url, NSString *method,
 
 #if TARGET_OS_OSX
 
+NSErrorDomain const MSIDAutomationDiscoveryErrorDomain = @"MSIDAutomationDiscovery";
+
 static BOOL MSIDDiscoveryUUID(id value)
 {
     return [value isKindOfClass:NSString.class] && [value length] == 36 &&
@@ -96,10 +98,56 @@ static NSDictionary *MSIDDiscoveryProjection(NSDictionary *configuration)
     return nil;
 }
 
-static BOOL MSIDDiscoveryResponseOK(NSURL *endpoint, NSURLResponse *response, NSError *error)
+static NSError *MSIDDiscoveryFailure(NSInteger code)
 {
-    return !error && [response isKindOfClass:NSHTTPURLResponse.class] &&
-        ((NSHTTPURLResponse *)response).statusCode == 200 && [response.URL.absoluteString isEqual:endpoint.absoluteString];
+    return [NSError errorWithDomain:MSIDAutomationDiscoveryErrorDomain code:code userInfo:nil];
+}
+
+static MSIDAutomationDiscoveryErrorCode MSIDDiscoveryTransportFailure(NSError *error)
+{
+    if ([error.domain isEqual:NSURLErrorDomain])
+    {
+        switch (error.code)
+        {
+            case NSURLErrorCancelled: return MSIDAutomationDiscoveryErrorCancelled;
+            case NSURLErrorTimedOut: return MSIDAutomationDiscoveryErrorTimedOut;
+            case NSURLErrorDNSLookupFailed:
+            case NSURLErrorCannotFindHost: return MSIDAutomationDiscoveryErrorDNS;
+            case NSURLErrorCannotConnectToHost: return MSIDAutomationDiscoveryErrorCannotConnect;
+            case NSURLErrorNotConnectedToInternet: return MSIDAutomationDiscoveryErrorOffline;
+            case NSURLErrorNetworkConnectionLost: return MSIDAutomationDiscoveryErrorConnectionLost;
+            case NSURLErrorSecureConnectionFailed:
+            case NSURLErrorServerCertificateHasBadDate:
+            case NSURLErrorServerCertificateUntrusted:
+            case NSURLErrorServerCertificateHasUnknownRoot:
+            case NSURLErrorServerCertificateNotYetValid:
+            case NSURLErrorClientCertificateRejected:
+            case NSURLErrorClientCertificateRequired: return MSIDAutomationDiscoveryErrorTLS;
+        }
+    }
+    return MSIDAutomationDiscoveryErrorUnverified;
+}
+
+static NSInteger MSIDDiscoveryResponseFailureCode(NSURL *endpoint, NSURLResponse *response, NSError *error, NSData *body)
+{
+    if (error)
+    {
+        return MSIDDiscoveryTransportFailure(error);
+    }
+    if (![response isKindOfClass:NSHTTPURLResponse.class])
+    {
+        return MSIDAutomationDiscoveryErrorUnverified;
+    }
+    if (![response.URL.absoluteString isEqual:endpoint.absoluteString])
+    {
+        return MSIDAutomationDiscoveryErrorResponseURLMismatch;
+    }
+    NSInteger status = ((NSHTTPURLResponse *)response).statusCode;
+    if (status != 200)
+    {
+        return status >= 100 && status <= 599 ? status : MSIDAutomationDiscoveryErrorUnverified;
+    }
+    return body.length ? 0 : MSIDAutomationDiscoveryErrorEmptyBody;
 }
 
 static NSString *MSIDDiscoveryBearer(NSData *data)
@@ -223,11 +271,15 @@ static NSString *MSIDDiscoveryBearer(NSData *data)
     return config;
 }
 
+- (Class)discoveryCredentialHelper
+{
+    return MSIDClientCredentialHelper.class;
+}
+
 - (dispatch_block_t)executeIsolatedDiscoveryRequest:(MSIDAutomationBaseApiRequest *)request
                                    responseHandler:(id<MSIDAutomationOperationAPIResponseHandler>)response
                                  completionHandler:(void (^)(id, NSError *))completion
 {
-    NSError *failure = [NSError errorWithDomain:@"MSIDAutomationDiscovery" code:1 userInfo:nil];
     NSDictionary *api = self.discoveryProjection;
     if (!completion)
     {
@@ -237,7 +289,7 @@ static NSString *MSIDDiscoveryBearer(NSData *data)
         ![request.httpMethod isEqual:@"GET"] || self.apiCacheHandler || self.functionAppURL || !response ||
         ![self.encodedCertificate isKindOfClass:NSString.class] || ![self.certificatePassword isKindOfClass:NSString.class])
     {
-        completion(nil, failure);
+        completion(nil, MSIDDiscoveryFailure(MSIDAutomationDiscoveryErrorRequestValidation));
         return nil;
     }
     NSString *operationBase = api[@"operation_api_path"];
@@ -246,22 +298,22 @@ static NSString *MSIDDiscoveryBearer(NSData *data)
     NSData *certificate = [[NSData alloc] initWithBase64EncodedString:self.encodedCertificate options:0];
     if (!queryURL || !tokenURL || !certificate.length)
     {
-        completion(nil, failure);
+        completion(nil, MSIDDiscoveryFailure(MSIDAutomationDiscoveryErrorRequestValidation));
         return nil;
     }
-    NSURLRequest *tokenRequest = [MSIDClientCredentialHelper discoveryTokenRequestForEndpoint:tokenURL
+    NSURLRequest *tokenRequest = [[self discoveryCredentialHelper] discoveryTokenRequestForEndpoint:tokenURL
         resource:api[@"operation_api_resource"] clientId:api[@"operation_api_client_id"] certificate:certificate
         certificatePassword:self.certificatePassword];
     if (![tokenRequest.URL.absoluteString isEqual:tokenURL.absoluteString] || ![tokenRequest.HTTPMethod isEqual:@"POST"])
     {
-        completion(nil, failure);
+        completion(nil, MSIDDiscoveryFailure(tokenRequest ? MSIDAutomationDiscoveryErrorRequestValidation : MSIDAutomationDiscoveryErrorUnverified));
         return nil;
     }
     // Serialize callbacks and cancellation with the caller's stage transitions.
     __block NSURLSession *session = [NSURLSession sessionWithConfiguration:[self discoverySessionConfiguration]
                                                                   delegate:[MSIDDiscoverySessionDelegate new] delegateQueue:NSOperationQueue.mainQueue];
     __block void (^pending)(id, NSError *) = completion;
-    void (^finish)(id, NSError *) = ^(id result, NSError *error)
+    void (^finish)(id, NSInteger) = ^(id result, NSInteger failureCode)
     {
         if (!pending)
         {
@@ -271,7 +323,7 @@ static NSString *MSIDDiscoveryBearer(NSData *data)
         pending = nil;
         [session invalidateAndCancel];
         session = nil;
-        reply(result, error ? failure : nil);
+        reply(result, failureCode ? MSIDDiscoveryFailure(failureCode) : nil);
     };
     [[session dataTaskWithRequest:tokenRequest completionHandler:^(NSData *data, NSURLResponse *reply, NSError *error)
     {
@@ -279,10 +331,11 @@ static NSString *MSIDDiscoveryBearer(NSData *data)
         {
             return;
         }
-        NSString *token = MSIDDiscoveryResponseOK(tokenURL, reply, error) ? MSIDDiscoveryBearer(data) : nil;
+        NSInteger failureCode = MSIDDiscoveryResponseFailureCode(tokenURL, reply, error, data);
+        NSString *token = failureCode ? nil : MSIDDiscoveryBearer(data);
         if (!token)
         {
-            finish(nil, failure);
+            finish(nil, failureCode ?: MSIDAutomationDiscoveryErrorInvalidResponseShape);
             return;
         }
 
@@ -290,7 +343,7 @@ static NSString *MSIDDiscoveryBearer(NSData *data)
         NSURL *requested = [request msidDiscoveryURLWithAPIPath:operationBase];
         if (![requested.absoluteString isEqual:queryURL.absoluteString] || ![request.httpMethod isEqual:@"GET"])
         {
-            finish(nil, failure);
+            finish(nil, MSIDAutomationDiscoveryErrorRequestValidation);
             return;
         }
         NSURLRequest *query = MSIDOperationRequestWithToken(queryURL, @"GET", token);
@@ -300,12 +353,18 @@ static NSString *MSIDDiscoveryBearer(NSData *data)
             {
                 return;
             }
-            id marker = MSIDDiscoveryResponseOK(queryURL, queryReply, queryError) && body.length ? [response responseFromData:body error:nil] : nil;
+            NSInteger queryFailureCode = MSIDDiscoveryResponseFailureCode(queryURL, queryReply, queryError, body);
+            if (queryFailureCode)
+            {
+                finish(nil, queryFailureCode);
+                return;
+            }
+            id marker = [response responseFromData:body error:nil];
             BOOL valid = marker == (__bridge id)kCFBooleanTrue || marker == (__bridge id)kCFBooleanFalse;
-            finish(valid ? marker : nil, valid ? nil : failure);
+            finish(valid ? marker : nil, valid ? 0 : MSIDAutomationDiscoveryErrorInvalidResponseShape);
         }] resume];
     }] resume];
-    return ^{ finish(nil, failure); };
+    return ^{ finish(nil, MSIDAutomationDiscoveryErrorCancelled); };
 }
 #endif
 

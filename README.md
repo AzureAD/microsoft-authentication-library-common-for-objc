@@ -16,6 +16,8 @@ We encourage users of ADAL and MSAL to file issues against the library that they
 
 The certificate assertion goes to the configured authority's `/oauth2/token`; only the resulting bearer goes to the configured Operation `/User` query. Both use a redirect-denying ephemeral session. Memory-only PKCS#12 import requires a macOS 15+ SDK and runtime. Start and cancel on the main thread. Run `python3 IdentityCore/tests/automation/verify_isolated_discovery.py` for the network-denied transport tests with a generated passwordless fixture identity.
 
+For offline diagnostics without signing, pass `--unsigned`. On failure the isolated API returns only `MSIDAutomationDiscoveryErrorDomain` and a numeric code: an `MSIDAutomationDiscoveryErrorCode` or the exact non-200 HTTP status (100–599). The same codes apply at either request stage. Treat an unknown code or domain as unverified; do not log error descriptions or response data.
+
 ## Contributing
 
 This project welcomes contributions and suggestions.  Most contributions require you to agree to a

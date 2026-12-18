@@ -24,6 +24,7 @@
 
 """Run only the discovery fixtures, without the regular test target's NSURLSession override."""
 
+import argparse
 import os
 from pathlib import Path
 import plistlib
@@ -35,7 +36,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def verify(work):
+def verify(work, unsigned):
     env = dict(PATH="/usr/bin:/bin", HOME=str(work), TMPDIR=str(work), LLVM_PROFILE_FILE="/dev/null")
 
     def run(stage, args):
@@ -65,22 +66,24 @@ def verify(work):
     bundle = work / "CommonDiscovery.xctest"
     contents = bundle / "Contents"
     (contents / "MacOS").mkdir(parents=True)
-    resources = contents / "Resources"
-    resources.mkdir()
-    # One disposable, self-signed identity. It is not registered with any service.
-    # Native passwordless import expects a NULL PKCS#12 password, not the
-    # two-byte empty password encoded by `openssl pkcs12 -passout pass:`.
-    run("fixture_p12", ["/usr/bin/ruby", "-ropenssl", "-e", """
-        key = OpenSSL::PKey::RSA.new(2048)
-        cert = OpenSSL::X509::Certificate.new
-        cert.version = 2
-        cert.serial = 1
-        cert.subject = cert.issuer = OpenSSL::X509::Name.parse("/CN=offline-fixture")
-        cert.public_key = key.public_key
-        cert.not_before, cert.not_after = Time.now - 60, Time.now + 3600
-        cert.sign(key, OpenSSL::Digest::SHA256.new)
-        File.binwrite(ARGV.fetch(0), OpenSSL::PKCS12.create(nil, "fixture", key, cert).to_der)
-    """, resources / "fixture.p12"])
+    if unsigned:
+        env["MSID_DISCOVERY_UNSIGNED_FIXTURE"] = "1"
+    else:
+        resources = contents / "Resources"
+        resources.mkdir()
+        # Disposable fixture identity; native passwordless import expects NULL,
+        # not the two-byte empty password encoded by `openssl pkcs12 -passout pass:`.
+        run("fixture_p12", ["/usr/bin/ruby", "-ropenssl", "-e", """
+            key = OpenSSL::PKey::RSA.new(2048)
+            cert = OpenSSL::X509::Certificate.new
+            cert.version = 2
+            cert.serial = 1
+            cert.subject = cert.issuer = OpenSSL::X509::Name.parse("/CN=offline-fixture")
+            cert.public_key = key.public_key
+            cert.not_before, cert.not_after = Time.now - 60, Time.now + 3600
+            cert.sign(key, OpenSSL::Digest::SHA256.new)
+            File.binwrite(ARGV.fetch(0), OpenSSL::PKCS12.create(nil, "fixture", key, cert).to_der)
+        """, resources / "fixture.p12"])
     binary = contents / "MacOS/CommonDiscovery"
     (contents / "Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable=binary.name,
         CFBundleIdentifier="com.microsoft.fixture.common-discovery", CFBundlePackageType="BNDL",
@@ -96,12 +99,15 @@ def verify(work):
                  *deps, "-lresolv", "-lsqlite3", "-lc++", "-L", dev / "Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/macosx",
                  "-Wl,-rpath," + str(frameworks), "-o", binary])
     output = run("tests", ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny network*)", dev / "usr/bin/xctest", bundle])
-    if b"Executed 9 tests, with 0 failures" not in output or b"fixture-response-detail" in output:
+    if b"Executed 10 tests, with 0 failures" not in output or b"fixture-response-detail" in output:
         raise SystemExit("fixture=failed stage=evidence")
-    print("isolated_transport_tests=9 diagnostic_canary=not_emitted")
+    print("isolated_transport_tests=10 diagnostic_canary=not_emitted signer=" + ("unsigned" if unsigned else "fixture_p12"))
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--unsigned", action="store_true", help="use a test-only assertion; do not generate or sign with a key")
+    args = parser.parse_args()
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="msid-discovery.") as private:
-        verify(Path(private).resolve())
+        verify(Path(private).resolve(), args.unsigned)
