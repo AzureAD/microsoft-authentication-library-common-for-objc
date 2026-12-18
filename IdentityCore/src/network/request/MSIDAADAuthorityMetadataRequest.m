@@ -53,7 +53,14 @@
         __auto_type requestConfigurator = [MSIDAADRequestConfigurator new];
         [requestConfigurator configure:self];
         
-        _responseSerializer = [MSIDAADAuthorityMetadataResponseSerializer new];
+        // Discovery establishes aliases; it must not itself be routed using cached aliases.
+        NSMutableURLRequest *discoveryRequest = [self.urlRequest mutableCopy];
+        discoveryRequest.URL = endpoint;
+        _urlRequest = discoveryRequest;
+
+        __auto_type responseSerializer = [MSIDAADAuthorityMetadataResponseSerializer new];
+        responseSerializer.discoveryEndpoint = endpoint;
+        _responseSerializer = responseSerializer;
         _shouldCacheResponse = YES;
     }
     

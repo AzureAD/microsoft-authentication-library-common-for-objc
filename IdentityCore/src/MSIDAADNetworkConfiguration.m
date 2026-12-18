@@ -87,4 +87,12 @@ static NSSet<NSString *> *s_trustedHostList;
     return s_trustedHostList;
 }
 
+- (BOOL)isTrustedAADDiscoveryURL:(NSURL *)url
+{
+    return [url.scheme.lowercaseString isEqualToString:@"https"]
+        && (!url.port || url.port.integerValue == 443)
+        && !url.user && !url.password
+        && [self isAADPublicCloud:url.host.lowercaseString];
+}
+
 @end

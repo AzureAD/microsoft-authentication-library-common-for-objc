@@ -24,6 +24,7 @@
 #import "MSIDAADAuthorityMetadataResponseSerializer.h"
 #import "MSIDAADAuthorityMetadataResponse.h"
 #import "MSIDAADJsonResponsePreprocessor.h"
+#import "MSIDAADNetworkConfiguration.h"
 
 @implementation MSIDAADAuthorityMetadataResponseSerializer
 
@@ -42,6 +43,25 @@
                         context:(id <MSIDRequestContext>)context
                           error:(NSError *__autoreleasing*)error
 {
+    NSURL *responseURL = httpResponse.URL;
+    BOOL sameOrigin = [responseURL.host.lowercaseString isEqualToString:self.discoveryEndpoint.host.lowercaseString]
+        && (responseURL.port.integerValue ?: 443) == (self.discoveryEndpoint.port.integerValue ?: 443);
+    BOOL trustedRedirect = [MSIDAADNetworkConfiguration.defaultConfiguration isTrustedAADDiscoveryURL:self.discoveryEndpoint]
+        && [MSIDAADNetworkConfiguration.defaultConfiguration isTrustedAADDiscoveryURL:responseURL];
+    if (![responseURL.scheme.lowercaseString isEqualToString:@"https"]
+        || ![self.discoveryEndpoint.scheme.lowercaseString isEqualToString:@"https"]
+        || responseURL.user || responseURL.password
+        || (!sameOrigin && !trustedRedirect))
+    {
+        if (error)
+        {
+            *error = MSIDCreateError(MSIDErrorDomain, MSIDErrorAuthorityValidation,
+                                    @"Authority discovery response has an unexpected origin.",
+                                    nil, nil, nil, context.correlationId, nil, YES);
+        }
+        return nil;
+    }
+
     NSError *jsonError;
     NSDictionary *jsonObject = [super responseObjectForResponse:httpResponse data:data context:context error:&jsonError];
     
@@ -76,7 +96,19 @@
         return nil;
     }
     
+    if (httpResponse.statusCode != 200)
+    {
+        if (error)
+        {
+            *error = MSIDCreateError(MSIDErrorDomain, MSIDErrorAuthorityValidation,
+                                    @"Authority discovery requires an HTTP 200 response.",
+                                    nil, nil, nil, context.correlationId, nil, YES);
+        }
+        return nil;
+    }
+
     __auto_type reponse = [MSIDAADAuthorityMetadataResponse new];
+    reponse.discoveryEndpoint = responseURL;
     
     if (![jsonObject msidAssertType:NSArray.class ofKey:@"metadata" required:NO error:error]) return nil;
     reponse.metadata = jsonObject[@"metadata"];

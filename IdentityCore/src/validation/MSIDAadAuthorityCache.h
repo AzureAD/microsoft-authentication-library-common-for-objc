@@ -56,9 +56,11 @@
  */
 - (NSArray<NSURL *> *)cacheAliasesForAuthority:(MSIDAADAuthority *)authority;
 
+// discoveryEndpoint must be the HTTP response URL, not an endpoint claimed in the metadata.
 - (void)processMetadata:(NSArray<NSDictionary *> *)metadata
    openIdConfigEndpoint:(NSURL *)openIdConfigEndpoint
               authority:(MSIDAADAuthority *)authority
+      discoveryEndpoint:(NSURL *)discoveryEndpoint
                 context:(id<MSIDRequestContext>)context
              completion:(void (^)(BOOL result, NSError *error))completion;
 

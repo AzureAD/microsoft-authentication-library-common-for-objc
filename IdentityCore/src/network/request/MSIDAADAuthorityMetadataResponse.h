@@ -27,5 +27,6 @@
 
 @property (nonatomic, nullable) NSURL *openIdConfigurationEndpoint;
 @property (nonatomic, nullable) NSArray<NSDictionary *> *metadata;
+@property (nonatomic, nullable) NSURL *discoveryEndpoint;
 
 @end
