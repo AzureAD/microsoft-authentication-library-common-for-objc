@@ -45,12 +45,21 @@
 #import "MSIDTestParametersProvider.h"
 #import "MSIDInteractiveTokenRequestParameters.h"
 #import "MSIDOAuth2Constants.h"
+#import "MSIDConstants.h"
+#import "MSIDFlightManager.h"
+#import "MSIDFlightManagerMockProvider.h"
 
 @interface MSIDWebviewFactoryTests : XCTestCase
 
 @end
 
 @implementation MSIDWebviewFactoryTests
+
+- (void)tearDown
+{
+    MSIDFlightManager.sharedInstance.flightProvider = nil;
+    [super tearDown];
+}
 
 #pragma mark - Webview (startURL)
 - (void)testAuthorizationParametersFromRequestParameters_whenValidParams_shouldReturnExpectedAuthorizeParameters
@@ -457,5 +466,56 @@
     XCTAssertNil(response);
     XCTAssertNotNil(error);
 }
+
+#if !MSID_EXCLUDE_WEBKIT
+- (void)testEmbeddedWebviewFromConfiguration_snapshotsEnableMobileOnboardingDunaPerFlow
+{
+    MSIDWebviewFactory *factory = [MSIDWebviewFactory new];
+    MSIDBaseWebRequestConfiguration *config = [[MSIDBaseWebRequestConfiguration alloc]
+        initWithStartURL:[NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=test-client&webauthn=1&switch_browser=1"]
+          endRedirectUri:@"msauth://redirect"
+                   state:@"state"
+      ignoreInvalidState:NO];
+
+    MSIDFlightManagerMockProvider *flightProvider = [MSIDFlightManagerMockProvider new];
+    flightProvider.boolForKeyContainer = @{
+        MSID_FLIGHT_ENABLE_MOBILE_ONBOARDING_DUNA: @NO
+    };
+    MSIDFlightManager.sharedInstance.flightProvider = flightProvider;
+
+    MSIDOAuth2EmbeddedWebviewController *firstFlowController = (MSIDOAuth2EmbeddedWebviewController *)[factory embeddedWebviewFromConfiguration:config
+                                                                                                                                  customWebview:nil
+                                                                                                           externalDecidePolicyForBrowserAction:nil
+                                                                                                                                        context:nil];
+    XCTAssertTrue([firstFlowController isKindOfClass:MSIDOAuth2EmbeddedWebviewController.class]);
+    XCTAssertFalse(firstFlowController.enableMobileOnboardingDuna);
+    XCTAssertEqualObjects(firstFlowController.initialBrowserCapabilities[MSID_OAUTH2_WEBAUTHN_QUERY_PARAM], @"1");
+    XCTAssertEqualObjects(firstFlowController.initialBrowserCapabilities[MSID_BROWSER_RESPONSE_SWITCH_BROWSER], @"1");
+
+    flightProvider.boolForKeyContainer = @{
+        MSID_FLIGHT_ENABLE_MOBILE_ONBOARDING_DUNA: @YES
+    };
+
+    // Mid-flow ECS change must not affect the first controller, while the next flow resolves the new value.
+    XCTAssertFalse(firstFlowController.enableMobileOnboardingDuna);
+
+    // Simulate DUNA switch_browser_resume replacing startURL with action_uri; initial capabilities must survive.
+    config.startURL = [NSURL URLWithString:@"https://login.microsoftonline.com/resume"];
+
+    MSIDOAuth2EmbeddedWebviewController *secondFlowController = (MSIDOAuth2EmbeddedWebviewController *)[factory embeddedWebviewFromConfiguration:config
+                                                                                                                                   customWebview:nil
+                                                                                                            externalDecidePolicyForBrowserAction:nil
+                                                                                                                                         context:nil];
+    XCTAssertTrue(secondFlowController.enableMobileOnboardingDuna);
+    XCTAssertEqualObjects(secondFlowController.initialBrowserCapabilities[MSID_OAUTH2_WEBAUTHN_QUERY_PARAM], @"1");
+    XCTAssertEqualObjects(secondFlowController.initialBrowserCapabilities[MSID_BROWSER_RESPONSE_SWITCH_BROWSER], @"1");
+
+    flightProvider.boolForKeyContainer = @{
+        MSID_FLIGHT_ENABLE_MOBILE_ONBOARDING_DUNA: @NO
+    };
+
+    XCTAssertTrue(secondFlowController.enableMobileOnboardingDuna);
+}
+#endif
 
 @end

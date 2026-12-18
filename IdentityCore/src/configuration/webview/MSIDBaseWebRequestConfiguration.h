@@ -45,6 +45,11 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic) NSURL *startURL;
 @property (nonatomic) NSString *endRedirectUrl;
 
+// Snapshot of browser capability query parameters (webauthn, switch_browser) captured once
+// from the initial authorize startURL so they remain available even if startURL is later
+// replaced (for example, by MSIDSwitchBrowserResumeOperation during DUNA resume).
+@property (nonatomic, readonly, copy) NSDictionary<NSString *, NSString *> *initialBrowserCapabilities;
+
 // Embedded webview
 @property (nonatomic, readwrite) NSDictionary<NSString *, NSString *> *customHeaders;
 @property (nonatomic) id<MSIDCustomHeaderProviding> customHeaderProvider; // provide extra headers for subsequent requests rather than the intial request
