@@ -133,6 +133,7 @@ static dispatch_queue_t s_aadValidationQueue;
     __auto_type endpoint = [MSIDAADNetworkConfiguration.defaultConfiguration.endpointProvider aadAuthorityDiscoveryEndpointWithHost:trustedHost];
     
     __auto_type *request = [[MSIDAADAuthorityMetadataRequest alloc] initWithEndpoint:endpoint authority:authority.url context: context];
+    NSString *discoveryHost = request.urlRequest.URL.msidHostWithPortIfNecessary;
     [request sendWithBlock:^(MSIDAADAuthorityMetadataResponse *response, NSError *error)
      {
          if (error)
@@ -150,6 +151,7 @@ static dispatch_queue_t s_aadValidationQueue;
          }
          
          [self.aadCache processMetadata:response.metadata
+                          discoveryHost:discoveryHost
                    openIdConfigEndpoint:response.openIdConfigurationEndpoint
                               authority:authority
                                 context:context

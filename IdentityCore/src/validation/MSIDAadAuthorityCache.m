@@ -30,6 +30,7 @@
 #import "MSIDError.h"
 #import "MSIDAADAuthority.h"
 #import "MSIDAadAuthorityCacheRecord.h"
+#import "MSIDAADNetworkConfiguration.h"
 
 #define CHECK_CLASS_TYPE(_CHK, _CLS, _ERROR) \
     if (![_CHK isKindOfClass:[_CLS class]]) { \
@@ -54,6 +55,7 @@
 }
 
 - (void)processMetadata:(NSArray<NSDictionary *> *)metadata
+          discoveryHost:(NSString *)discoveryHost
    openIdConfigEndpoint:(NSURL *)openIdConfigEndpoint
               authority:(MSIDAADAuthority *)authority
                 context:(id<MSIDRequestContext>)context
@@ -67,6 +69,7 @@
         // If it is main thread, move heavy parsing operation to background queue.
         dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
             [self processMetadata:metadata
+                     discoveryHost:discoveryHost
              openIdConfigEndpoint:openIdConfigEndpoint
                         authority:authority
                           context:context
@@ -75,8 +78,9 @@
         return;
     }
     
-    NSError *error;
+    NSError *error = nil;
     BOOL result = [self processImpl:metadata
+                      discoveryHost:discoveryHost
                           authority:authority
                openIdConfigEndpoint:openIdConfigEndpoint
                             context:context
@@ -104,11 +108,20 @@ static BOOL VerifyHostString(NSString *host, NSString *label, BOOL isAliases, id
 #define VERIFY_HOST_STRING(_HOST, _LABEL, _ISALIASES) if (!VerifyHostString(_HOST, _LABEL, _ISALIASES, context, error)) { return NO; }
 
 - (BOOL)processImpl:(NSArray<NSDictionary *> *)metadata
+      discoveryHost:(NSString *)discoveryHost
           authority:(MSIDAADAuthority *)authority
 openIdConfigEndpoint:(NSURL *)openIdConfigEndpoint
             context:(id<MSIDRequestContext>)context
               error:(NSError * __autoreleasing *)error
 {
+    BOOL isTrustedDiscoveryHost = [MSIDAADNetworkConfiguration.defaultConfiguration isAADPublicCloud:discoveryHost.lowercaseString];
+    if (!isTrustedDiscoveryHost)
+    {
+        // Developer trust in one authority does not authorize it to define aliases for others.
+        MSID_LOG_WITH_CTX(MSIDLogLevelInfo, context, @"Ignoring shared metadata from a non-AAD discovery host");
+        metadata = nil;
+    }
+
     if (metadata != nil)
     {
         CHECK_CLASS_TYPE(metadata, NSArray, @"JSON metadata from authority validation is not an array");
@@ -160,7 +173,10 @@ openIdConfigEndpoint:(NSURL *)openIdConfigEndpoint
         }
     }
     
-    _allCloudNetworkEnvironments = cloudNetworkEnvironments;
+    if (isTrustedDiscoveryHost)
+    {
+        _allCloudNetworkEnvironments = cloudNetworkEnvironments;
+    }
     
     for (MSIDAadAuthorityCacheRecord *record in recordsToAdd)
     {
