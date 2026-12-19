@@ -36,10 +36,29 @@ static MSIDIntuneEnrollmentIdsCache *s_sharedCache;
 @interface MSIDIntuneEnrollmentIdsCache()
 
 @property (nonatomic) id<MSIDIntuneCacheDataSource> dataSource;
+@property (nonatomic, copy) NSString *cacheKey;
 
 @end
 
 @implementation MSIDIntuneEnrollmentIdsCache
+
++ (instancetype)inMemoryCacheForClientId:(NSString *)clientId
+{
+    NSString *normalizedId = clientId.msidNormalizedString;
+    if (!normalizedId.length)
+    {
+        return nil;
+    }
+
+    static MSIDIntuneInMemoryCacheDataSource *memory;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        memory = [MSIDIntuneInMemoryCacheDataSource new];
+    });
+    MSIDIntuneEnrollmentIdsCache *cache = [[self alloc] initWithDataSource:memory];
+    cache.cacheKey = [NSString stringWithFormat:@"%@:%@", MSID_INTUNE_ENROLLMENT_ID_KEY, normalizedId];
+    return cache;
+}
 
 - (instancetype)initWithDataSource:(id<MSIDIntuneCacheDataSource>)dataSource
 {
@@ -47,6 +66,7 @@ static MSIDIntuneEnrollmentIdsCache *s_sharedCache;
     if (self)
     {
         _dataSource = dataSource;
+        _cacheKey = MSID_INTUNE_ENROLLMENT_ID_KEY;
     }
     return self;
 }
@@ -81,7 +101,7 @@ static MSIDIntuneEnrollmentIdsCache *s_sharedCache;
 {
     if (!userObjectId || !tenantId) return nil;
     
-    NSDictionary *jsonDictionary = [self.dataSource jsonDictionaryForKey:MSID_INTUNE_ENROLLMENT_ID_KEY];
+    NSDictionary *jsonDictionary = [self.dataSource jsonDictionaryForKey:self.cacheKey];
     if (![self isValid:jsonDictionary context:context error:error]) return nil;
     
     NSArray *enrollIds = [jsonDictionary objectForKey:MSID_INTUNE_ENROLLMENT_ID_ARRAY];
@@ -195,7 +215,7 @@ static MSIDIntuneEnrollmentIdsCache *s_sharedCache;
 - (NSArray *)fetchAllEnrollmentIdsWithContext:(id<MSIDRequestContext>)context
                                          error:(NSError *__autoreleasing*)error
 {
-    NSDictionary *jsonDictionary = [self.dataSource jsonDictionaryForKey:MSID_INTUNE_ENROLLMENT_ID_KEY];
+    NSDictionary *jsonDictionary = [self.dataSource jsonDictionaryForKey:self.cacheKey];
     if (![self isValid:jsonDictionary context:context error:error]) return nil;
     
     NSArray *enrollIds = [jsonDictionary objectForKey:MSID_INTUNE_ENROLLMENT_ID_ARRAY];
@@ -209,14 +229,14 @@ static MSIDIntuneEnrollmentIdsCache *s_sharedCache;
 {
     if (![self isValid:jsonDictionary context:context error:error]) return NO;
     
-    [self.dataSource setJsonDictionary:jsonDictionary forKey:MSID_INTUNE_ENROLLMENT_ID_KEY];
+    [self.dataSource setJsonDictionary:jsonDictionary forKey:self.cacheKey];
     return YES;
 }
 
 - (NSDictionary *)enrollmentIdsJsonDictionaryWithContext:(id<MSIDRequestContext>)context
                                                    error:(NSError *__autoreleasing*)error
 {
-    __auto_type jsonDictionary = [self.dataSource jsonDictionaryForKey:MSID_INTUNE_ENROLLMENT_ID_KEY];
+    __auto_type jsonDictionary = [self.dataSource jsonDictionaryForKey:self.cacheKey];
     if (![self isValid:jsonDictionary context:context error:error]) return nil;
     
     return jsonDictionary;
@@ -224,7 +244,7 @@ static MSIDIntuneEnrollmentIdsCache *s_sharedCache;
 
 - (void)clear
 {
-    [self.dataSource removeObjectForKey:MSID_INTUNE_ENROLLMENT_ID_KEY];
+    [self.dataSource removeObjectForKey:self.cacheKey];
 }
 
 #pragma mark - Private

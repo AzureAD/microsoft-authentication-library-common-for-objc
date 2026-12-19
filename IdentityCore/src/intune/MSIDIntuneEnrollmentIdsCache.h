@@ -36,6 +36,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (class, strong) MSIDIntuneEnrollmentIdsCache *sharedCache;
 
+/// Reads, writes, and clears only this client's in-memory enrollment map. A blank client ID has no cache.
++ (nullable instancetype)inMemoryCacheForClientId:(nullable NSString *)clientId;
+
 - (instancetype)initWithDataSource:(id<MSIDIntuneCacheDataSource>)dataSource;
 - (instancetype _Nullable)init NS_UNAVAILABLE;
 + (instancetype _Nullable)new NS_UNAVAILABLE;

@@ -68,6 +68,38 @@
 
 #pragma mark - enrollmentIdForUserId
 
+- (void)testInMemoryCacheForClientId_isolatesSameAccountAndClearsOnlyThatClient
+{
+    NSArray<NSString *> *clientIds = @[NSUUID.UUID.UUIDString, NSUUID.UUID.UUIDString];
+    NSArray<NSString *> *enrollmentIds = @[@"enrollment-a", @"enrollment-b"];
+    [self addTeardownBlock:^{
+        for (NSString *clientId in clientIds)
+        {
+            [[MSIDIntuneEnrollmentIdsCache inMemoryCacheForClientId:clientId] clear];
+        }
+    }];
+
+    dispatch_apply(clientIds.count, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^(size_t index) {
+        MSIDIntuneEnrollmentIdsCache *cache = [MSIDIntuneEnrollmentIdsCache inMemoryCacheForClientId:clientIds[index]];
+        NSDictionary *row = @{@"home_account_id": @"account", @"user_id": @"user", @"enrollment_id": enrollmentIds[index]};
+        XCTAssertTrue([cache setEnrollmentIdsJsonDictionary:@{@"enrollment_ids": @[row]} context:nil error:nil]);
+    });
+
+    for (NSUInteger i = 0; i < clientIds.count; i++)
+    {
+        MSIDIntuneEnrollmentIdsCache *cache = [MSIDIntuneEnrollmentIdsCache inMemoryCacheForClientId:clientIds[i].lowercaseString];
+        XCTAssertEqualObjects([cache enrollmentIdForHomeAccountId:@"account" legacyUserId:nil context:nil error:nil], enrollmentIds[i]);
+        XCTAssertEqualObjects([cache enrollmentIdForHomeAccountId:nil legacyUserId:@"user" context:nil error:nil], enrollmentIds[i]);
+    }
+
+    MSIDIntuneEnrollmentIdsCache *first = [MSIDIntuneEnrollmentIdsCache inMemoryCacheForClientId:clientIds.firstObject];
+    [first clear];
+    XCTAssertNil([first enrollmentIdForHomeAccountId:nil legacyUserId:nil context:nil error:nil]);
+    MSIDIntuneEnrollmentIdsCache *second = [MSIDIntuneEnrollmentIdsCache inMemoryCacheForClientId:clientIds.lastObject];
+    XCTAssertEqualObjects([second enrollmentIdForHomeAccountId:nil legacyUserId:nil context:nil error:nil], enrollmentIds.lastObject);
+    XCTAssertNil([MSIDIntuneEnrollmentIdsCache inMemoryCacheForClientId:@" "]);
+}
+
 - (void)testEnrollmentIdForUserId_whenUserIdIsNil_shouldReturnNil
 {
     NSString *userId;
