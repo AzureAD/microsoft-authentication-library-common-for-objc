@@ -27,7 +27,7 @@ public class Authentication {
     private static let paramsQueue = DispatchQueue(label:"AuthParams")
     private static var paramCache = [:] as [String : AuthParameters]
     
-    private class AuthParameters {
+    internal class AuthParameters {
         let authority : String
         let resource : String
         
@@ -60,18 +60,19 @@ public class Authentication {
         throw KeyVaultError.BearerChallengeMissingRequiredParameter
     }
     
-    private class func getAuthParams(_ server:URL, _ completion: @escaping (Result<AuthParameters>) -> Void) {
-        print("Getting auth configuration for \(server)")
-        URLSession.shared.dataTask(with: server) { (data, response, error) in
+    internal class func getAuthParams(_ server:URL, isolatedSession: URLSession? = nil, _ completion: @escaping (Result<AuthParameters>) -> Void) {
+        if isolatedSession == nil {
+            print("Getting auth configuration for \(server)")
+        }
+        (isolatedSession ?? URLSession.shared).dataTask(with: server) { (_, response, error) in
             if let error = error {
                 completion(.Failure(error))
                 return
             }
             
-            let response = response as! HTTPURLResponse
-            let headers = response.allHeaderFields
-            
-            guard let authHeader = headers["Www-Authenticate"] as? String else {
+            guard let response = response as? HTTPURLResponse,
+                  isolatedSession == nil || (response.statusCode == 401 && response.url?.absoluteString == server.absoluteString),
+                  let authHeader = response.value(forHTTPHeaderField: "WWW-Authenticate") else {
                 // fail
                 completion(.Failure(KeyVaultError.NoAuthHeader))
                 return
@@ -87,7 +88,9 @@ public class Authentication {
                 let authority = try getValue(bearer, ["authorization_uri", "authorization"])
                 let resource = try getValue(bearer, ["resource", "resource_id"])
                 let params = AuthParameters(String(authority), String(resource))
-                paramCache[server.host!] = params
+                if isolatedSession == nil {
+                    paramsQueue.sync { paramCache[server.host!] = params }
+                }
                 
                 completion(.Success(params))
             } catch (let err) {

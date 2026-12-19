@@ -36,6 +36,25 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[3]
 
 
+def verify_catalog(work):
+    base = Path(__file__).resolve().parent
+    lib = base / "ui_tests_lib"
+    sources = [lib / "keyvault" / (name + ".swift") for name in
+               ("Result", "AuthHeader", "KeyVaultError", "Authentication", "Secret", "Network")]
+    sources.append(lib / "MSIDAutomationCatalogDiscovery.swift")
+    env = dict(PATH="/usr/bin:/bin", HOME=str(work), TMPDIR=str(work))
+    offline = ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny network*)"]
+    options = ["-swift-version", "5", "-import-objc-header", lib / "MSIDAutomation-Bridging-Header.h"]
+    subprocess.run([*offline, "/usr/bin/swiftc", "-typecheck", *options, *sources, lib / "KeyvaultAuthentication.swift"],
+                   env=env, cwd=work, stdin=subprocess.DEVNULL, check=True, timeout=120)
+    fixtures = b"\n".join(source.read_bytes() for source in [*sources, base / "MSIDCatalogDiscoveryFixtures.swift"])
+    result = subprocess.run([*offline, "/usr/bin/swift", *options, "-"], input=fixtures, env=env, cwd=work,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+    if result.returncode or result.stdout.strip() != b"catalog_fixture_scenarios=28":
+        raise SystemExit("fixture=failed stage=catalog")
+    print(result.stdout.decode().strip())
+
+
 def verify(work, unsigned):
     env = dict(PATH="/usr/bin:/bin", HOME=str(work), TMPDIR=str(work), LLVM_PROFILE_FILE="/dev/null")
 
@@ -106,8 +125,13 @@ def verify(work, unsigned):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--unsigned", action="store_true", help="use a test-only assertion; do not generate or sign with a key")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--unsigned", action="store_true", help="use a test-only assertion; do not generate or sign with a key")
+    mode.add_argument("--catalog-only", action="store_true", help="type-check and interpret offline Key Vault fixtures; no product build or signing")
     args = parser.parse_args()
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="msid-discovery.") as private:
-        verify(Path(private).resolve(), args.unsigned)
+        if args.catalog_only:
+            verify_catalog(Path(private).resolve())
+        else:
+            verify(Path(private).resolve(), args.unsigned)

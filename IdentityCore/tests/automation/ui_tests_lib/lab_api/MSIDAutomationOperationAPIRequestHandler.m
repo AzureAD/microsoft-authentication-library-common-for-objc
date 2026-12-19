@@ -150,48 +150,6 @@ static NSInteger MSIDDiscoveryResponseFailureCode(NSURL *endpoint, NSURLResponse
     return body.length ? 0 : MSIDAutomationDiscoveryErrorEmptyBody;
 }
 
-static NSString *MSIDDiscoveryBearer(NSData *data)
-{
-    id json = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    if (![json isKindOfClass:NSDictionary.class] || json[@"error"] || ![json[@"token_type"] isKindOfClass:NSString.class] ||
-        [json[@"token_type"] caseInsensitiveCompare:@"Bearer"] != NSOrderedSame)
-    {
-        return nil;
-    }
-    NSString *token = json[@"access_token"];
-    if (![token isKindOfClass:NSString.class] ||
-        [token rangeOfString:@"\\A[A-Za-z0-9._~+/\\-]+=*\\z" options:NSRegularExpressionSearch].location == NSNotFound)
-    {
-        return nil;
-    }
-    return token;
-}
-
-@interface MSIDDiscoverySessionDelegate : NSObject <NSURLSessionTaskDelegate>
-@end
-
-@implementation MSIDDiscoverySessionDelegate
-- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
-    willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
-             completionHandler:(void (^)(NSURLRequest *))completion
-{
-    completion(nil);
-}
-
-- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
-    didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
-      completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential *))completion
-{
-    [self URLSession:session didReceiveChallenge:challenge completionHandler:completion];
-}
-
-- (void)URLSession:(NSURLSession *)session didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
-      completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential *))completion
-{
-    BOOL serverTrust = [challenge.protectionSpace.authenticationMethod isEqual:NSURLAuthenticationMethodServerTrust];
-    completion(serverTrust ? NSURLSessionAuthChallengePerformDefaultHandling : NSURLSessionAuthChallengeCancelAuthenticationChallenge, nil);
-}
-@end
 #endif
 
 @interface MSIDAutomationOperationAPIRequestHandler()
@@ -261,14 +219,7 @@ static NSString *MSIDDiscoveryBearer(NSData *data)
 
 - (NSURLSessionConfiguration *)discoverySessionConfiguration
 {
-    NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
-    config.URLCache = nil;
-    config.URLCredentialStorage = nil;
-    config.HTTPCookieStorage = nil;
-    config.HTTPShouldSetCookies = NO;
-    config.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
-    config.timeoutIntervalForResource = 35;
-    return config;
+    return [MSIDClientCredentialHelper discoverySessionConfiguration];
 }
 
 - (Class)discoveryCredentialHelper
@@ -310,8 +261,7 @@ static NSString *MSIDDiscoveryBearer(NSData *data)
         return nil;
     }
     // Serialize callbacks and cancellation with the caller's stage transitions.
-    __block NSURLSession *session = [NSURLSession sessionWithConfiguration:[self discoverySessionConfiguration]
-                                                                  delegate:[MSIDDiscoverySessionDelegate new] delegateQueue:NSOperationQueue.mainQueue];
+    __block NSURLSession *session = [MSIDClientCredentialHelper discoverySessionWithConfiguration:[self discoverySessionConfiguration]];
     __block void (^pending)(id, NSError *) = completion;
     void (^finish)(id, NSInteger) = ^(id result, NSInteger failureCode)
     {
@@ -332,7 +282,7 @@ static NSString *MSIDDiscoveryBearer(NSData *data)
             return;
         }
         NSInteger failureCode = MSIDDiscoveryResponseFailureCode(tokenURL, reply, error, data);
-        NSString *token = failureCode ? nil : MSIDDiscoveryBearer(data);
+        NSString *token = failureCode ? nil : [MSIDClientCredentialHelper discoveryBearerFromData:data];
         if (!token)
         {
             finish(nil, failureCode ?: MSIDAutomationDiscoveryErrorInvalidResponseShape);

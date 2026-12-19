@@ -26,12 +26,15 @@
 @interface MSIDClientCredentialHelper : NSObject
 
 #if TARGET_OS_OSX
++ (NSURLSessionConfiguration *)discoverySessionConfiguration NS_SWIFT_NAME(discoveryConfiguration());
++ (NSURLSession *)discoverySessionWithConfiguration:(NSURLSessionConfiguration *)configuration NS_SWIFT_NAME(discoverySession(configuration:));
++ (NSString *)discoveryBearerFromData:(NSData *)data NS_SWIFT_NAME(discoveryBearer(from:));
 // Builds, but never sends or caches, the request for the prevalidated authority endpoint.
 + (NSURLRequest *)discoveryTokenRequestForEndpoint:(NSURL *)endpoint
                                           resource:(NSString *)resource
                                           clientId:(NSString *)clientId
                                        certificate:(NSData *)certificate
-                               certificatePassword:(NSString *)password;
+                               certificatePassword:(NSString *)password NS_SWIFT_NAME(discoveryTokenRequest(endpoint:resource:clientId:certificate:password:));
 #endif
 
 + (void)getAccessTokenForAuthority:(NSString *)authority

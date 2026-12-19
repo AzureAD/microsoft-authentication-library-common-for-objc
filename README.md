@@ -18,6 +18,10 @@ The certificate assertion goes to the configured authority's `/oauth2/token`; on
 
 For offline diagnostics without signing, pass `--unsigned`. On failure the isolated API returns only `MSIDAutomationDiscoveryErrorDomain` and a numeric code: an `MSIDAutomationDiscoveryErrorCode` or the exact non-200 HTTP status (100–599). The same codes apply at either request stage. Treat an unknown code or domain as unverified; do not log error descriptions or response data.
 
+**Key Vault catalog discovery (macOS 15+ test automation only).** `MSIDKeyVaultAccountProvider` can probe the fixed `cloud` bucket without selecting an account or resolving a password. Before releasing the certificate, the caller must verify that `keyvault_accounts_url` came from the owner-controlled catalog projection; `permitsCloudCatalogDiscoveryURL:` checks syntax and platform support, not provenance. Use a dedicated process with an enforced deadline. The whole catalog is protected and can contain inline passwords.
+
+The probe makes up to three requests: an unauthenticated catalog GET, a certificate assertion POST to the validated public Entra tenant token endpoint for `https://vault.azure.net`, and one bearer GET to the same catalog URL. It has no application retry, redirect, password lookup, or Operation fallback. Completion on main returns `@YES` for a home-member candidate, `@NO` for a valid bucket without one, or a fixed `MSIDAutomationCatalogDiscoveryErrorCode` with no error details. A marker does not approve an identity for PSSO. The session is invalidated on completion; a caller timeout is not cancellation. Run `python3 IdentityCore/tests/automation/verify_isolated_discovery.py --catalog-only` for network-denied Swift fixtures without an Xcode product build or signing.
+
 ## Contributing
 
 This project welcomes contributions and suggestions.  Most contributions require you to agree to a

@@ -34,6 +34,34 @@
 #import "MSIDKeyOperationUtil.h"
 #import <CommonCrypto/CommonDigest.h>
 
+#if TARGET_OS_OSX
+@interface MSIDDiscoverySessionDelegate : NSObject <NSURLSessionTaskDelegate>
+@end
+
+@implementation MSIDDiscoverySessionDelegate
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+    willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
+             completionHandler:(void (^)(NSURLRequest *))completion
+{
+    completion(nil);
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+    didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
+      completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential *))completion
+{
+    [self URLSession:session didReceiveChallenge:challenge completionHandler:completion];
+}
+
+- (void)URLSession:(NSURLSession *)session didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
+      completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential *))completion
+{
+    BOOL serverTrust = [challenge.protectionSpace.authenticationMethod isEqual:NSURLAuthenticationMethodServerTrust];
+    completion(serverTrust ? NSURLSessionAuthChallengePerformDefaultHandling : NSURLSessionAuthChallengeCancelAuthenticationChallenge, nil);
+}
+@end
+#endif
+
 @implementation MSIDClientCredentialHelper
 
 + (NSMutableDictionary<MSIDLegacyTokenCacheKey *, MSIDAccessToken *> *)accessTokenCache
@@ -172,6 +200,40 @@
 }
 
 #if TARGET_OS_OSX
++ (NSURLSessionConfiguration *)discoverySessionConfiguration
+{
+    NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    config.URLCache = nil;
+    config.URLCredentialStorage = nil;
+    config.HTTPCookieStorage = nil;
+    config.HTTPShouldSetCookies = NO;
+    config.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+    config.timeoutIntervalForResource = 35;
+    return config;
+}
+
++ (NSURLSession *)discoverySessionWithConfiguration:(NSURLSessionConfiguration *)configuration
+{
+    return [NSURLSession sessionWithConfiguration:configuration delegate:[MSIDDiscoverySessionDelegate new] delegateQueue:NSOperationQueue.mainQueue];
+}
+
++ (NSString *)discoveryBearerFromData:(NSData *)data
+{
+    id json = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (![json isKindOfClass:NSDictionary.class] || json[@"error"] || ![json[@"token_type"] isKindOfClass:NSString.class] ||
+        [json[@"token_type"] caseInsensitiveCompare:@"Bearer"] != NSOrderedSame)
+    {
+        return nil;
+    }
+    NSString *token = json[@"access_token"];
+    if (![token isKindOfClass:NSString.class] ||
+        [token rangeOfString:@"\\A[A-Za-z0-9._~+/\\-]+=*\\z" options:NSRegularExpressionSearch].location == NSNotFound)
+    {
+        return nil;
+    }
+    return token;
+}
+
 + (NSURLRequest *)discoveryTokenRequestForEndpoint:(NSURL *)endpoint
                                           resource:(NSString *)resource
                                           clientId:(NSString *)clientId

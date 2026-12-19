@@ -34,6 +34,10 @@
 @class Secret;
 #endif
 
+#if TARGET_OS_OSX
+NSErrorDomain const MSIDAutomationCatalogDiscoveryErrorDomain = @"MSIDAutomationCatalogDiscovery";
+#endif
+
 @interface MSIDKeyVaultAccountProvider ()
 
 @property (nonatomic, copy) NSString *keyVaultURL;
@@ -44,6 +48,33 @@
 @end
 
 @implementation MSIDKeyVaultAccountProvider
+
+#if TARGET_OS_OSX
++ (BOOL)permitsCloudCatalogDiscoveryURL:(NSString *)catalogURL
+{
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+    if (@available(macOS 15.0, *))
+    {
+        return [catalogURL isKindOfClass:NSString.class] && [KeyvaultAuthentication permitsCatalogURL:catalogURL];
+    }
+#endif
+    return NO;
+}
+
++ (void)discoverCloudMemberWithCatalogURL:(NSString *)catalogURL
+                       encodedCertificate:(NSString *)certificate
+                        completionHandler:(void (^)(NSNumber *, NSError *))completion
+{
+    if (![self permitsCloudCatalogDiscoveryURL:catalogURL] || ![certificate isKindOfClass:NSString.class])
+    {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            completion(nil, [NSError errorWithDomain:MSIDAutomationCatalogDiscoveryErrorDomain code:MSIDAutomationCatalogDiscoveryErrorCodeInput userInfo:nil]);
+        });
+        return;
+    }
+    [KeyvaultAuthentication discoverCloudMemberAt:catalogURL encodedCertificate:certificate completion:completion];
+}
+#endif
 
 - (instancetype)initWithKeyVaultURL:(NSString *)keyVaultURL
                  credentialProvider:(MSIDKeyVaultCredentialProvider *)credentialProvider

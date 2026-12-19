@@ -28,12 +28,35 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+#if TARGET_OS_OSX
+#define MSID_AUTOMATION_CATALOG_DISCOVERY_API_VERSION 1
+FOUNDATION_EXPORT NSErrorDomain const MSIDAutomationCatalogDiscoveryErrorDomain;
+typedef NS_ENUM(NSInteger, MSIDAutomationCatalogDiscoveryErrorCode)
+{
+    MSIDAutomationCatalogDiscoveryErrorCodeInput = 1,
+    MSIDAutomationCatalogDiscoveryErrorCodeChallenge = 2,
+    MSIDAutomationCatalogDiscoveryErrorCodeAuthorityToken = 3,
+    MSIDAutomationCatalogDiscoveryErrorCodeFetch = 4,
+    MSIDAutomationCatalogDiscoveryErrorCodeShape = 5
+};
+#endif
+
 /// Provides test accounts loaded from a JSON stored in Azure Key Vault.
 /// Supports automatic caching and multiple authentication methods via credential provider.
 /// 
 /// Account types should match the MSIDTestAccountType values from MSIDTestAutomationAccountConfigurationRequest
 /// (e.g., "cloud", "msa", "federated", "guest", "b2c", "onprem").
 @interface MSIDKeyVaultAccountProvider : NSObject
+
+#if TARGET_OS_OSX
+// Shape check only: the caller must establish the provenance of the catalog projection.
++ (BOOL)permitsCloudCatalogDiscoveryURL:(NSString *)catalogURL;
+// One dedicated test process/attempt. The catalog can contain inline credentials.
+// Returns only cloud home-member availability (@YES/@NO) or a fixed error on main.
++ (void)discoverCloudMemberWithCatalogURL:(NSString *)catalogURL
+                       encodedCertificate:(NSString *)certificate
+                        completionHandler:(void (^)(NSNumber * _Nullable marker, NSError * _Nullable error))completion;
+#endif
 
 /// Whether accounts have been cached
 @property (nonatomic, readonly) BOOL hasCachedAccounts;

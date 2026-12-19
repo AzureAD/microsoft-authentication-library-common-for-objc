@@ -98,6 +98,8 @@ class Network {
         let value : String
         let attributes : SecretAttributes
     }
+
+    struct InvalidSecretValue: Error {}
     
     private class func processSecretJson(_ data: Data) -> Result<SecretValue> {
         do {
@@ -109,12 +111,14 @@ class Network {
         }
     }
     
-    private class func getSecret(_ url:URL, _ token: String, _ completion:@escaping (Result<Secret>) -> Void) {
+    internal class func getSecret(_ url:URL, _ token: String, isolatedSession: URLSession? = nil, _ completion:@escaping (Result<Secret>) -> Void) {
         var req = URLRequest(url: url)
         req.addValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         
-        print("Getting \(url.lastPathComponent) secret from \(url.host!)")
-        URLSession.shared.dataTask(with: req) { (data, response, error) in
+        if isolatedSession == nil {
+            print("Getting \(url.lastPathComponent) secret from \(url.host!)")
+        }
+        (isolatedSession ?? URLSession.shared).dataTask(with: req) { (data, response, error) in
             // Using sync here allows the operation to occur on our current thread without
             // requiring further thread switching
             if let error = error {
@@ -122,16 +126,31 @@ class Network {
                 return
             }
             
-            let result = processSecretJson(data!)
+            if isolatedSession != nil {
+                guard let response = response as? HTTPURLResponse, response.statusCode == 200,
+                      response.url?.absoluteString == url.absoluteString else {
+                    completion(.Failure(KeyVaultError.InvalidUrl))
+                    return
+                }
+            }
+            guard let data = data else {
+                completion(.Failure(InvalidSecretValue()))
+                return
+            }
+            let result = processSecretJson(data)
             switch result {
             case .Success(let value) : completion(.Success(Secret(url, value.value, value.attributes.created, value.attributes.updated)))
-            case .Failure(let error) : completion(.Failure(error))
+            case .Failure(let error) : completion(.Failure(isolatedSession == nil ? error : InvalidSecretValue()))
             }
         }.resume()
     }
     
+    internal class func secretURL(_ id: String) -> URL? {
+        return URL(string: "\(id)?api-version=\(apiVersion)")
+    }
+
     internal class func getSecret(_ id: String, _ completion:@escaping (Result<Secret>) -> Void) {
-        let url = URL(string: "\(id)?api-version=\(apiVersion)")!
+        let url = secretURL(id)!
         Authentication.getToken(url) { (result) in
             switch result {
             case .Success(let token) : getSecret(url, token, completion)

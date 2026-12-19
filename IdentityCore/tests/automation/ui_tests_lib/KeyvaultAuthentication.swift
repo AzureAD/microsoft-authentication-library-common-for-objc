@@ -28,7 +28,7 @@ public class KeyvaultAuthentication : NSObject {
     private var certificateContents : String
     private var certificateData : Data
     private var certificatePassword : String
-    private let clientId = "f62c5ae3-bf3a-4af5-afa8-a68b800396e9"
+    private static let clientId = "f62c5ae3-bf3a-4af5-afa8-a68b800396e9"
 
     @objc public init?(certContents: String, certPassword: String) {
 
@@ -51,7 +51,7 @@ public class KeyvaultAuthentication : NSObject {
 
         Authentication.authCallback = { (authority, resource, callback) in
 
-            MSIDClientCredentialHelper.getAccessToken(forAuthority: authority, resource: resource, clientId: self.clientId, certificate: self.certificateData, certificatePassword: self.certificatePassword, completionHandler: { (optionalAccessToken, error) in
+            MSIDClientCredentialHelper.getAccessToken(forAuthority: authority, resource: resource, clientId: KeyvaultAuthentication.clientId, certificate: self.certificateData, certificatePassword: self.certificatePassword, completionHandler: { (optionalAccessToken, error) in
 
                 guard let accessToken = optionalAccessToken else {
                     print("Got an error, can't continue \(String(describing: error))")
@@ -68,5 +68,30 @@ public class KeyvaultAuthentication : NSObject {
 
         }
     }
-    
+
+#if os(macOS)
+    @objc(permitsCatalogURL:)
+    public static func permitsCatalogURL(_ value: String) -> Bool {
+        return MSIDAutomationCatalogDiscovery(value) != nil
+    }
+
+    @objc(discoverCloudMemberAt:encodedCertificate:completion:)
+    public static func discoverCloudMember(at catalog: String, encodedCertificate: String,
+                                          completion: @escaping (NSNumber?, NSError?) -> Void) {
+        func deliver(_ marker: Bool?, _ stage: MSIDAutomationCatalogDiscoveryErrorCode?) {
+            let error = stage.map { NSError(domain: MSIDAutomationCatalogDiscoveryErrorDomain, code: $0.rawValue, userInfo: nil) }
+            DispatchQueue.main.async { completion(marker.map { NSNumber(value: $0) }, error) }
+        }
+        guard #available(macOS 15.0, *), let discovery = MSIDAutomationCatalogDiscovery(catalog),
+              let certificate = Data(base64Encoded: encodedCertificate), !certificate.isEmpty else {
+            deliver(nil, .input)
+            return
+        }
+        let session: URLSession = MSIDClientCredentialHelper.discoverySession(configuration: MSIDClientCredentialHelper.discoveryConfiguration())
+        discovery.probe(session: session, makeTokenRequest: { endpoint, resource in
+            MSIDClientCredentialHelper.discoveryTokenRequest(endpoint: endpoint, resource: resource, clientId: clientId,
+                                                            certificate: certificate, password: "")
+        }, parseBearer: { MSIDClientCredentialHelper.discoveryBearer(from: $0) }, completion: deliver)
+    }
+#endif
 }

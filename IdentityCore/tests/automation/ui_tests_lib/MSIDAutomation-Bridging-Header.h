@@ -26,5 +26,8 @@
 #define MSIDAutomation_Bridging_Header_h
 
 #import "MSIDClientCredentialHelper.h"
+#if TARGET_OS_OSX
+#import "MSIDKeyVaultAccountProvider.h"
+#endif
 
 #endif /* MSIDAutomation_Bridging_Header_h */
