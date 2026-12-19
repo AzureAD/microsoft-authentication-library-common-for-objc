@@ -55,13 +55,18 @@
     [MSIDJsonSerializableFactory registerClass:self forClassType:MSIDAuthSchemeParamFromType(MSIDAuthSchemePop)];
 }
 
++ (MSIDAuthScheme)authSchemeType
+{
+    return MSIDAuthSchemePop;
+}
+
 - (instancetype)initWithSchemeParameters:(NSDictionary *)schemeParameters
 {
     self = [super initWithSchemeParameters:schemeParameters];
     
     if (self)
     {
-        if (_authScheme != MSIDAuthSchemePop)
+        if (_authScheme != self.class.authSchemeType)
         {
             MSID_LOG_WITH_CTX(MSIDLogLevelError, nil, @"Wrong token_type string");
             return nil;
@@ -81,24 +86,11 @@
             return nil;
         }
         
-        NSString *kidJwk = [_req_cnf msidBase64UrlDecode];
-        if ([NSString msidIsStringNilOrBlank:kidJwk])
+        NSDictionary *kidDict = [[_req_cnf msidBase64UrlDecode] msidJson];
+        _kid = [kidDict msidStringObjectForKey:MSID_KID_CACHE_KEY];
+        if (!_kid)
         {
-            MSID_LOG_WITH_CTX(MSIDLogLevelError, nil, @"Failed to read req_cnf");
-            return nil;
-        }
-        NSData *kidData = [kidJwk dataUsingEncoding:NSUTF8StringEncoding];
-        if (!kidData || ([kidData length] == 0))
-        {
-            MSID_LOG_WITH_CTX(MSIDLogLevelError, nil, @"Failed to read req_cnf");
-            return nil;
-        }
-        NSError *kidReadingError = nil;
-        NSDictionary *kidDict = [NSJSONSerialization JSONObjectWithData:kidData options:0 error:&kidReadingError];
-        _kid = [kidDict objectForKey:MSID_KID_CACHE_KEY];
-        if (![kidDict msidObjectForKey:MSID_KID_CACHE_KEY ofClass:[NSString class]] )
-        {
-            MSID_LOG_WITH_CTX(MSIDLogLevelError, nil, @"Failed to generate kid from req_cnf, error: %@", MSID_PII_LOG_MASKABLE(kidReadingError));
+            MSID_LOG_WITH_CTX(MSIDLogLevelError, nil, @"Failed to read kid from req_cnf.");
             return nil;
         }
     }
@@ -201,7 +193,7 @@
 - (NSDictionary *)jsonDictionary
 {
     NSMutableDictionary *json = [NSMutableDictionary new];
-    if (self.authScheme != MSIDAuthSchemePop)
+    if (self.authScheme != self.class.authSchemeType)
     {
         MSID_LOG_WITH_CTX(MSIDLogLevelError, nil, @"Failed to create json for %@: invalid auth_scheme.", self.class);
         return nil;

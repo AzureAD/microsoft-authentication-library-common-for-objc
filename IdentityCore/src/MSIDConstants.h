@@ -84,6 +84,7 @@ typedef NS_ENUM(NSInteger, MSIDAuthScheme)
     MSIDAuthSchemeBearer,
     MSIDAuthSchemePop,
     MSIDAuthSchemeSshCert,
+    MSIDAuthSchemeDPoP,
 };
 
 typedef NS_ENUM(NSInteger, MSIDHeaderType)

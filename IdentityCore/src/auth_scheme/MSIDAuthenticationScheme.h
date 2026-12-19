@@ -46,6 +46,7 @@ NS_ASSUME_NONNULL_BEGIN
 // Subset of schemeParameters that may be sent to the OAuth 2.0 '/token' endpoint. Defaults to
 // schemeParameters. Subclasses override to drop client-internal markers that are not wire parameters.
 @property (nonatomic, readonly) NSDictionary *tokenEndpointParameters;
+@property (nonatomic, readonly) BOOL requiresBroker;
 @property (nonatomic, readonly) MSIDCredentialType credentialType;
 @property (nonatomic, nullable, readonly) NSString *tokenType;
 @property (nonatomic, readonly) MSIDAccessToken *accessToken;

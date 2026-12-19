@@ -22,6 +22,7 @@
 // THE SOFTWARE.
 
 #import "MSIDAuthScheme.h"
+#import "MSIDOAuth2Constants.h"
 
 NSString * MSIDAuthSchemeParamFromType(MSIDAuthScheme type)
 {
@@ -32,6 +33,8 @@ NSString * MSIDAuthSchemeParamFromType(MSIDAuthScheme type)
             return @"Bearer";
         case MSIDAuthSchemeSshCert:
             return @"ssh-cert";
+        case MSIDAuthSchemeDPoP:
+            return MSID_OAUTH2_DPOP;
         default:
             return @"Bearer";
     }
@@ -50,6 +53,10 @@ MSIDAuthScheme MSIDAuthSchemeTypeFromString(NSString *authSchemeString)
     else if ([authSchemeString isEqualToString:@"ssh-cert"])
     {
         return MSIDAuthSchemeSshCert;
+    }
+    else if ([authSchemeString.lowercaseString isEqualToString:MSID_OAUTH2_DPOP.lowercaseString])
+    {
+        return MSIDAuthSchemeDPoP;
     }
 
     return MSIDAuthSchemeBearer;

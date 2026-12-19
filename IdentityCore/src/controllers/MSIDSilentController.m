@@ -22,6 +22,8 @@
 // THE SOFTWARE.
 
 #import "MSIDSilentController+Internal.h"
+#import "MSIDAuthenticationScheme.h"
+#import "MSIDAuthenticationSchemeDPoP.h"
 #import "MSIDSilentTokenRequest.h"
 #import "MSIDAccountIdentifier.h"
 #import "MSIDTelemetry+Internal.h"
@@ -30,6 +32,8 @@
 #import "MSIDTokenResult.h"
 #import "MSIDAccount.h"
 #import "MSIDAADRequestErrorHandler.h"
+#import "MSIDOAuth2Constants.h"
+#import "NSDictionary+MSIDExtensions.h"
 #if TARGET_OS_IPHONE
 #import "MSIDBackgroundTaskManager.h"
 #endif
@@ -142,9 +146,20 @@
         return;
     }
     
+    if (!result && !error &&
+        self.requestParameters.authScheme.authScheme == MSIDAuthSchemeDPoP)
+    {
+        error = MSIDCreateError(MSIDErrorDomain, MSIDErrorInteractionRequired,
+                                @"No cached caller-key DPoP token is available. User interaction is required if silent Broker acquisition cannot complete.",
+                                nil, nil, nil, self.requestParameters.correlationId, nil, YES);
+    }
+
+    BOOL terminalDPoPError = [self isTerminalDPoPError:error];
     BOOL ageAssuranceMismatch = [error.domain isEqualToString:MSIDOAuthErrorDomain]
         && error.code == MSIDErrorAgeAssuranceTargetMismatch;
-    if (result || !self.fallbackController || ageAssuranceMismatch)
+    BOOL shouldComplete = result || !self.fallbackController;
+    BOOL terminalError = terminalDPoPError || ageAssuranceMismatch;
+    if (shouldComplete || terminalError)
     {
 #if !EXCLUDE_FROM_MSALCPP
         MSIDTelemetryAPIEvent *telemetryEvent = [self telemetryAPIEvent];
@@ -178,6 +193,26 @@
     };
     
     [self.fallbackController acquireToken:completionBlockWrapper];
+}
+
+- (BOOL)isTerminalDPoPError:(NSError *)error
+{
+    if (self.requestParameters.authScheme.authScheme != MSIDAuthSchemeDPoP ||
+        ![error.domain isEqualToString:MSIDErrorDomain])
+    {
+        return NO;
+    }
+
+    if (error.code == MSIDErrorUnsupportedFunctionality)
+    {
+        NSString *protocolError = [error.userInfo msidStringObjectForKey:MSIDOAuthErrorKey];
+        return self.requestParameters.authScheme.requiresBroker ||
+            [protocolError isEqualToString:MSID_DPOP_DISABLED_ERROR] ||
+            [protocolError isEqualToString:MSID_OAUTH2_ERROR_USE_DPOP_NONCE] ||
+            [protocolError isEqualToString:MSID_OAUTH2_ERROR_INVALID_DPOP_PROOF];
+    }
+
+    return error.code == MSIDErrorServerInvalidResponse || error.code == MSIDErrorInvalidInternalParameter;
 }
 
 @end

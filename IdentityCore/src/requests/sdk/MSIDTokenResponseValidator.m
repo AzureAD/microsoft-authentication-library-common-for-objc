@@ -60,6 +60,7 @@
     {
         if (error)
         {
+            NSError *issuerError = verificationError;
             // Propagate clientData from /token response header into the error userInfo
             // so callers can surface STS diagnostic information even on failure responses.
             if (tokenResponse.clientData && verificationError)
@@ -71,6 +72,16 @@
                                                     userInfo:userInfo];
             }
 
+            NSString *protocolError = issuerError.userInfo[MSIDOAuthErrorKey];
+            BOOL requiresCallerProof = [protocolError isEqualToString:MSID_OAUTH2_ERROR_USE_DPOP_NONCE] ||
+                [protocolError isEqualToString:MSID_OAUTH2_ERROR_INVALID_DPOP_PROOF];
+            if (configuration.authScheme.authScheme == MSIDAuthSchemeDPoP && requiresCallerProof)
+            {
+                verificationError = MSIDCreateError(MSIDErrorDomain, MSIDErrorUnsupportedFunctionality,
+                                                     @"Caller-key DPoP token-endpoint proofs are not supported.",
+                                                     protocolError, nil, issuerError,
+                                                     correlationID, verificationError.userInfo, YES);
+            }
             *error = verificationError;
         }
 
@@ -97,6 +108,20 @@
                                              error:(NSError *__autoreleasing*)error
 
 {
+    if (configuration.authScheme.authScheme == MSIDAuthSchemeDPoP)
+    {
+        BOOL matchesType = MSIDAuthSchemeTypeFromString(tokenResponse.tokenType) == MSIDAuthSchemeDPoP;
+        NSString *expectedKey = configuration.authScheme.accessToken.kid;
+        // A malformed confirmation parses as nil; only allow genuinely omitted confirmation.
+        BOOL matchesKey = [tokenResponse.requestConf isEqualToString:expectedKey] ||
+            (!tokenResponse.requestConf && !tokenResponse.additionalServerInfo[MSID_OAUTH2_REQUEST_CONFIRMATION]);
+        if (!matchesType || [NSString msidIsStringNilOrBlank:expectedKey] || !matchesKey)
+        {
+            MSIDFillAndLogError(error, MSIDErrorServerInvalidResponse, @"DPoP response type or key association is invalid.", correlationID);
+            return nil;
+        }
+    }
+
     MSIDAccessToken *accessToken = [factory accessTokenFromResponse:tokenResponse configuration:configuration];
     MSIDRefreshToken *refreshToken = [factory refreshTokenFromResponse:tokenResponse configuration:configuration];
     

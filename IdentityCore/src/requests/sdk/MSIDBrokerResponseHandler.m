@@ -39,6 +39,7 @@
 #import "MSIDDeviceInfo.h"
 #import "NSMutableDictionary+MSIDExtensions.h"
 #import "MSIDAuthenticationSchemePop.h"
+#import "MSIDAuthenticationSchemeDPoP.h"
 #import "MSIDAuthenticationScheme.h"
 #import "MSIDAuthScheme.h"
 #import "MSIDFlightManager.h"
@@ -146,6 +147,11 @@
     }
     
     MSIDAuthenticationScheme *authScheme = [self authSchemeFromResumeState:resumeState];
+    if (!authScheme)
+    {
+        MSIDFillAndLogError(error, MSIDErrorInvalidInternalParameter, @"Invalid saved authentication scheme.", correlationId);
+        return nil;
+    }
     
     // Get redirect uri from resume state
     NSString *redirectUri = resumeState[MSID_OAUTH2_REDIRECT_URI];
@@ -217,12 +223,21 @@
 - (MSIDAuthenticationScheme *)authSchemeFromResumeState:(NSDictionary *)resumeState
 {
     NSMutableDictionary *schemeParams = [NSMutableDictionary new];
-    NSString *tokenType = resumeState[MSID_OAUTH2_TOKEN_TYPE];
+    NSString *tokenType = [resumeState msidStringObjectForKey:MSID_OAUTH2_TOKEN_TYPE];
+    if (resumeState[MSID_OAUTH2_TOKEN_TYPE] && !tokenType)
+    {
+        MSID_LOG_WITH_CTX(MSIDLogLevelError, nil, @"Invalid saved token_type: expected a string.");
+        return nil;
+    }
     NSString *requestConf = resumeState[MSID_OAUTH2_REQUEST_CONFIRMATION];
     NSString *externalKeyPop = resumeState[MSID_OAUTH2_EXTERNAL_KEY_POP];
     [schemeParams msidSetNonEmptyString:tokenType forKey:MSID_OAUTH2_TOKEN_TYPE];
     [schemeParams msidSetNonEmptyString:requestConf forKey:MSID_OAUTH2_REQUEST_CONFIRMATION];
     [schemeParams msidSetNonEmptyString:externalKeyPop forKey:MSID_OAUTH2_EXTERNAL_KEY_POP];
+    if (MSIDAuthSchemeTypeFromString(tokenType) == MSIDAuthSchemeDPoP)
+    {
+        return [[MSIDAuthenticationSchemeDPoP alloc] initWithSchemeParameters:schemeParams];
+    }
     if (![NSString msidIsStringNilOrBlank:tokenType] && MSIDAuthSchemeTypeFromString(tokenType) == MSIDAuthSchemePop)
     {
         return [[MSIDAuthenticationSchemePop alloc] initWithSchemeParameters:schemeParams];
