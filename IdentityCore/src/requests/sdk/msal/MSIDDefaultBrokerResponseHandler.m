@@ -130,11 +130,12 @@
             
             if (brokerResponse)
             {
-                //If Broker responds with different auth scheme, switch auth scheme to default Bearer.
+                // Preserve caller-key DPoP validation while retaining legacy optional Bearer credentials.
                 NSString *tokenType = [brokerResponse.tokenResponse.tokenType lowercaseString];
                 NSString *tokenTypeFromAuthScheme = [MSIDAuthSchemeParamFromType(authScheme.authScheme) lowercaseString];
                 
-                if (![tokenType isEqualToString:tokenTypeFromAuthScheme])
+                if (authScheme.authScheme != MSIDAuthSchemeDPoP &&
+                    ![tokenType isEqualToString:tokenTypeFromAuthScheme])
                 {
                     authScheme = [MSIDAuthenticationScheme new];
                 }

@@ -384,8 +384,9 @@ typedef NS_ENUM(NSInteger, MSIDRefreshTokenTypes)
             return;
         }
 
-        if ([error.domain isEqualToString:MSIDOAuthErrorDomain]
-            && error.code == MSIDErrorAgeAssuranceTargetMismatch)
+        if ([error msidIsTerminalDPoPErrorForAuthScheme:self.requestParameters.authScheme]
+            || ([error.domain isEqualToString:MSIDOAuthErrorDomain]
+                && error.code == MSIDErrorAgeAssuranceTargetMismatch))
         {
             completionBlock(nil, error);
             return;

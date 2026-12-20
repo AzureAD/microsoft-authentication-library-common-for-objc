@@ -423,6 +423,7 @@
     parameters->_claimsRequest = [_claimsRequest copyWithZone:zone];
     parameters->_ageAssuranceTargetIdentifiers = [_ageAssuranceTargetIdentifiers copyWithZone:zone];
     parameters->_clientCapabilities = [_clientCapabilities copyWithZone:zone];
+    parameters->_authScheme = [_authScheme copyWithZone:zone];
     parameters->_msidConfiguration = [_msidConfiguration copyWithZone:zone];
     parameters->_keychainAccessGroup = [_keychainAccessGroup copyWithZone:zone];
     parameters->_platformSequence = [_platformSequence copyWithZone:zone];
