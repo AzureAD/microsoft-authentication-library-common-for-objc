@@ -42,6 +42,7 @@
 #import "MSIDSwitchBrowserResponse.h"
 #import "MSIDSwitchBrowserResumeResponse.h"
 #import "MSIDFlightManager.h"
+#import "MSIDConstants.h"
 #import "MSIDAccountIdentifier.h"
 
 #if !EXCLUDE_FROM_MSALCPP
@@ -173,6 +174,9 @@
     embeddedWebviewController.externalDecidePolicyForBrowserAction = externalDecidePolicyForBrowserAction;
     embeddedWebviewController.customHeaderProvider = configuration.customHeaderProvider;
     embeddedWebviewController.onboardingBlobBuilder = configuration.onboardingBlobBuilder;
+    embeddedWebviewController.initialBrowserCapabilities = configuration.initialBrowserCapabilities;
+    embeddedWebviewController.enableMobileOnboardingDuna =
+        [MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_ENABLE_MOBILE_ONBOARDING_DUNA];
 
     return embeddedWebviewController;
 }

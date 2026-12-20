@@ -95,6 +95,17 @@ typedef NSURLRequest *(^MSIDExternalDecidePolicyForBrowserActionBlock)(MSIDOAuth
 @property (nonatomic, readonly) BOOL onboardingDeviceRegistrationStarted;
 @property (nonatomic, readonly) BOOL onboardingRemediationStarted;
 
+// Host-supplied per-flow rollout flag for mobile onboarding DUNA behavior
+// (automatic Sec-MS-AppId header injection and Intune enrollment switch_browser forwarding).
+// Hosts should resolve and set this once before starting the controller and avoid
+// mutating it mid-flow so both steps observe a consistent snapshot. Defaults to NO.
+@property (nonatomic) BOOL enableMobileOnboardingDuna;
+
+// Snapshot of browser capability query parameters (webauthn, switch_browser) captured from
+// the initial authorize URL and preserved across DUNA switch_browser_resume. When nil
+// (e.g. direct initialization), consumers fall back to querying startURL directly.
+@property (nonatomic, copy) NSDictionary<NSString *, NSString *> *initialBrowserCapabilities;
+
 #if MSAL_JS_AUTOMATION
 @property (nonatomic) NSString *clientAutomationScript;
 #endif

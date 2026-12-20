@@ -87,16 +87,29 @@
         return NO;
     }
 
-    if (self.code == MSIDErrorUnsupportedFunctionality)
+    switch (self.code)
     {
-        NSString *protocolError = [self.userInfo msidStringObjectForKey:MSIDOAuthErrorKey];
-        return authScheme.requiresBroker ||
-            [protocolError isEqualToString:MSID_DPOP_DISABLED_ERROR] ||
-            [protocolError isEqualToString:MSID_OAUTH2_ERROR_USE_DPOP_NONCE] ||
-            [protocolError isEqualToString:MSID_OAUTH2_ERROR_INVALID_DPOP_PROOF];
-    }
+        case MSIDErrorServerInvalidResponse:
+        case MSIDErrorInvalidInternalParameter:
+            return YES;
 
-    return self.code == MSIDErrorServerInvalidResponse || self.code == MSIDErrorInvalidInternalParameter;
+        case MSIDErrorUnsupportedFunctionality:
+        {
+            if (authScheme.requiresBroker)
+            {
+                return YES;
+            }
+
+            NSString *protocolError = [self.userInfo msidStringObjectForKey:MSIDOAuthErrorKey];
+            BOOL dpopDisabled = [protocolError isEqualToString:MSID_DPOP_DISABLED_ERROR];
+            BOOL nonceRequired = [protocolError isEqualToString:MSID_OAUTH2_ERROR_USE_DPOP_NONCE];
+            BOOL invalidProof = [protocolError isEqualToString:MSID_OAUTH2_ERROR_INVALID_DPOP_PROOF];
+            return dpopDisabled || nonceRequired || invalidProof;
+        }
+
+        default:
+            return NO;
+    }
 }
 
 - (nullable NSDictionary *)msidGetStatusCodeUserInfoFromUnderlyingErrorCode

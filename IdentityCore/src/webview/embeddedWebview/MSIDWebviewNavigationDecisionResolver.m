@@ -208,7 +208,11 @@
 
     // Add enrollment-specific parameters.
     allQueryParams[MSID_IN_APP_KEY] = @"true";
-    allQueryParams[@"webauthn"] = @"1";
+    if (embeddedWebviewController)
+    {
+        [self appendBrowserCapabilitiesToParameters:allQueryParams
+                          embeddedWebviewController:embeddedWebviewController];
+    }
     
     // Re-attach intuneDeviceId from keychain if it was captured during a prior
     // profile download complete redirect and is not already present in the URL.
@@ -617,6 +621,31 @@
     [request setValue:context.correlationId.UUIDString forHTTPHeaderField:MSID_OAUTH2_CORRELATION_ID_REQUEST_VALUE];
 
     return request;
+}
+
+- (void)appendBrowserCapabilitiesToParameters:(NSMutableDictionary *)params
+                    embeddedWebviewController:(MSIDOAuth2EmbeddedWebviewController *)embeddedWebviewController
+{
+    // Forward browser capabilities only when they were declared on the initial /authorize startURL.
+    // Prefer initialBrowserCapabilities (snapshotted before DUNA switch_browser_resume can replace
+    // startURL with action_uri), falling back to startURL for direct controller initialization.
+    NSDictionary *capabilityParams = embeddedWebviewController.initialBrowserCapabilities
+        ?: [embeddedWebviewController.startURL msidQueryParameters];
+
+    NSString *webauthn = capabilityParams[MSID_OAUTH2_WEBAUTHN_QUERY_PARAM];
+    if ([webauthn isKindOfClass:NSString.class] && webauthn.length > 0)
+    {
+        params[MSID_OAUTH2_WEBAUTHN_QUERY_PARAM] = webauthn;
+    }
+
+    if (embeddedWebviewController.enableMobileOnboardingDuna)
+    {
+        NSString *switchBrowser = capabilityParams[MSID_BROWSER_RESPONSE_SWITCH_BROWSER];
+        if ([switchBrowser isKindOfClass:NSString.class] && switchBrowser.length > 0)
+        {
+            params[MSID_BROWSER_RESPONSE_SWITCH_BROWSER] = switchBrowser;
+        }
+    }
 }
 
 
