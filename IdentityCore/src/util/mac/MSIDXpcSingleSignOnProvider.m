@@ -144,6 +144,7 @@ requiresCallerKeyDPoP:(BOOL)requiresCallerKeyDPoP
              parentViewFrame:(NSRect)frame
    assertKindOfResponseClass:(Class)aClass
             xpcProviderCache:(id<MSIDXpcProviderCaching>)xpcProviderCache
+       requiresCallerKeyDPoP:(BOOL)requiresCallerKeyDPoP
            useCachedEndpoint:(BOOL)useCachedEndpoint
           brokerReplyTimeout:(NSTimeInterval)brokerReplyTimeout
                      context:(id<MSIDRequestContext>)context
@@ -253,6 +254,7 @@ NSString *MSIDXpcCanPerformFailureReasonToString(MSIDXpcCanPerformFailureReason 
                parentViewFrame:frame
      assertKindOfResponseClass:aClass
               xpcProviderCache:xpcProviderCache
+         requiresCallerKeyDPoP:isDPoP
              useCachedEndpoint:[self isXpcInstanceCacheEnabled]
             brokerReplyTimeout:brokerReplyTimeout
                        context:context
@@ -279,6 +281,7 @@ NSString *MSIDXpcCanPerformFailureReasonToString(MSIDXpcCanPerformFailureReason 
              parentViewFrame:(NSRect)frame
    assertKindOfResponseClass:(Class)aClass
             xpcProviderCache:(id<MSIDXpcProviderCaching>)xpcProviderCache
+       requiresCallerKeyDPoP:(BOOL)requiresCallerKeyDPoP
            useCachedEndpoint:(BOOL)useCachedEndpoint
           brokerReplyTimeout:(NSTimeInterval)brokerReplyTimeout
                      context:(id<MSIDRequestContext>)context
@@ -373,6 +376,7 @@ NSString *MSIDXpcCanPerformFailureReasonToString(MSIDXpcCanPerformFailureReason 
                                  parentViewFrame:frame
                        assertKindOfResponseClass:aClass
                                 xpcProviderCache:xpcProviderCache
+                           requiresCallerKeyDPoP:requiresCallerKeyDPoP
                                useCachedEndpoint:NO
                               brokerReplyTimeout:brokerReplyTimeout
                                          context:context
@@ -437,9 +441,6 @@ NSString *MSIDXpcCanPerformFailureReasonToString(MSIDXpcCanPerformFailureReason 
         }];
     };
 
-    NSDictionary *tokenRequest = [requestParam msidObjectForKey:@"sso_request_param" ofClass:NSDictionary.class];
-    NSString *tokenType = [tokenRequest msidStringObjectForKey:MSID_OAUTH2_TOKEN_TYPE];
-    BOOL requiresCallerKeyDPoP = MSIDAuthSchemeTypeFromString(tokenType) == MSIDAuthSchemeDPoP;
     // Cached endpoints do not carry a verified DPoP capability.
     BOOL canUseCachedEndpoint = useCachedEndpoint && !requiresCallerKeyDPoP;
     NSXPCListenerEndpoint *cachedEndpoint = canUseCachedEndpoint ? xpcProviderCache.cachedBrokerInstanceEndpoint : nil;

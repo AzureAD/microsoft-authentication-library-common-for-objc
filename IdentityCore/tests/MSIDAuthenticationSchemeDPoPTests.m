@@ -85,6 +85,7 @@
 #import "MSIDCacheKey.h"
 #import "MSIDCacheItemJsonSerializer.h"
 #import "MSIDRequestParameters.h"
+#import "NSError+MSIDExtensions.h"
 
 @interface MSIDDPoPTestCacheDataSource : MSIDTestCacheDataSource
 @property (nonatomic) NSUInteger saveCount;
@@ -2230,6 +2231,69 @@ static MSIDDPoPTestController *s_dpopLocalController;
         XCTAssertEqual(completions, 1U);
         XCTAssertNotNil(provider.silentRequest);
         XCTAssertEqual(fallback.acquireCount, requestError == disabledError ? 0U : 1U);
+    }
+}
+
+- (void)testErrorClassification_whenDPoPErrorsAreChecked_shouldPreserveBrokerAndLocalPolicy
+{
+    NSArray<MSIDAuthenticationScheme *> *schemes = @[
+        [self schemeForKey:@"Key-X"],
+        [[MSIDDPoPTestNonBrokerScheme alloc] initWithSchemeParameters:[self parametersForKey:@"Key-X"]]
+    ];
+    NSArray<NSDictionary *> *cases = @[
+        @{@"error": MSIDCreateError(MSIDErrorDomain, MSIDErrorServerInvalidResponse, @"Invalid binding.", nil, nil, nil, nil, nil, NO),
+          @"broker": @YES, @"local": @YES},
+        @{@"error": MSIDCreateError(MSIDErrorDomain, MSIDErrorInvalidInternalParameter, @"Invalid confirmation.", nil, nil, nil, nil, nil, NO),
+          @"broker": @YES, @"local": @YES},
+        @{@"error": MSIDCreateError(MSIDErrorDomain, MSIDErrorUnsupportedFunctionality, @"Captured admission denial.", MSID_DPOP_DISABLED_ERROR, nil, nil, nil, nil, NO),
+          @"broker": @YES, @"local": @YES},
+        @{@"error": MSIDCreateError(MSIDErrorDomain, MSIDErrorUnsupportedFunctionality, @"Proof rejected.", MSID_OAUTH2_ERROR_INVALID_DPOP_PROOF, nil, nil, nil, nil, NO),
+          @"broker": @YES, @"local": @YES},
+        @{@"error": MSIDCreateError(MSIDErrorDomain, MSIDErrorUnsupportedFunctionality, @"Nonce required.", MSID_OAUTH2_ERROR_USE_DPOP_NONCE, nil, nil, nil, nil, NO),
+          @"broker": @YES, @"local": @YES},
+        @{@"error": MSIDCreateError(MSIDErrorDomain, MSIDErrorUnsupportedFunctionality, @"Unrelated unsupported operation.", nil, nil, nil, nil, nil, NO),
+          @"broker": @YES, @"local": @NO},
+        @{@"error": MSIDCreateError(MSIDErrorDomain, MSIDErrorBrokerXpcUnexpectedError, @"Transport unavailable.", nil, nil, nil, nil, nil, NO),
+          @"broker": @NO, @"local": @NO},
+        @{@"error": MSIDCreateError(MSIDOAuthErrorDomain, MSIDErrorServerInvalidGrant, @"Consent required.", @"invalid_grant", nil, nil, nil, nil, NO),
+          @"broker": @NO, @"local": @NO},
+        @{@"error": [NSError errorWithDomain:@"other-domain" code:MSIDErrorServerInvalidResponse userInfo:nil],
+          @"broker": @NO, @"local": @NO}
+    ];
+    for (MSIDAuthenticationScheme *scheme in schemes)
+    {
+        for (NSDictionary *testCase in cases)
+        {
+            NSError *error = testCase[@"error"];
+            NSDictionary *originalUserInfo = [error.userInfo copy];
+            NSNumber *expected = scheme.requiresBroker ? testCase[@"broker"] : testCase[@"local"];
+            XCTAssertEqual([error msidIsTerminalDPoPErrorForAuthScheme:scheme], expected.boolValue);
+            XCTAssertEqualObjects(error.userInfo, originalUserInfo);
+        }
+    }
+}
+
+- (void)testErrorClassification_whenLegacySchemeIsSelected_shouldNotTreatDPoPErrorsAsTerminal
+{
+    NSMutableDictionary *popParameters = [[self parametersForKey:@"Key-X"] mutableCopy];
+    popParameters[MSID_OAUTH2_TOKEN_TYPE] = MSID_OAUTH2_POP;
+    NSArray<MSIDAuthenticationScheme *> *schemes = @[
+        [MSIDAuthenticationScheme new],
+        [[MSIDAuthenticationSchemePop alloc] initWithSchemeParameters:popParameters]
+    ];
+    NSArray<NSError *> *errors = @[
+        MSIDCreateError(MSIDErrorDomain, MSIDErrorServerInvalidResponse, @"Invalid response.", nil, nil, nil, nil, nil, NO),
+        MSIDCreateError(MSIDErrorDomain, MSIDErrorInvalidInternalParameter, @"Invalid parameter.", nil, nil, nil, nil, nil, NO),
+        MSIDCreateError(MSIDErrorDomain, MSIDErrorUnsupportedFunctionality, @"Captured admission denial.", MSID_DPOP_DISABLED_ERROR, nil, nil, nil, nil, NO),
+        MSIDCreateError(MSIDErrorDomain, MSIDErrorUnsupportedFunctionality, @"Proof rejected.", MSID_OAUTH2_ERROR_INVALID_DPOP_PROOF, nil, nil, nil, nil, NO),
+        MSIDCreateError(MSIDErrorDomain, MSIDErrorUnsupportedFunctionality, @"Nonce required.", MSID_OAUTH2_ERROR_USE_DPOP_NONCE, nil, nil, nil, nil, NO)
+    ];
+    for (MSIDAuthenticationScheme *scheme in schemes)
+    {
+        for (NSError *error in errors)
+        {
+            XCTAssertFalse([error msidIsTerminalDPoPErrorForAuthScheme:scheme]);
+        }
     }
 }
 

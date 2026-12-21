@@ -26,6 +26,7 @@
 //------------------------------------------------------------------------------
 
 #import "MSIDBaseWebRequestConfiguration.h"
+#import "NSURL+MSIDExtensions.h"
 
 @implementation MSIDBaseWebRequestConfiguration
 
@@ -44,9 +45,30 @@
         _state = state;
         _ignoreInvalidState = ignoreInvalidState;
         _ssoContext = ssoContext;
+        _initialBrowserCapabilities = [MSIDBaseWebRequestConfiguration browserCapabilitiesFromURL:startURL];
     }
     
     return self;
+}
+
++ (NSDictionary<NSString *, NSString *> *)browserCapabilitiesFromURL:(NSURL *)url
+{
+    NSMutableDictionary<NSString *, NSString *> *capabilities = [NSMutableDictionary new];
+    NSDictionary *queryParams = [url msidQueryParameters];
+
+    NSString *webauthn = queryParams[MSID_OAUTH2_WEBAUTHN_QUERY_PARAM];
+    if ([webauthn isKindOfClass:NSString.class] && webauthn.length > 0)
+    {
+        capabilities[MSID_OAUTH2_WEBAUTHN_QUERY_PARAM] = webauthn;
+    }
+
+    NSString *switchBrowser = queryParams[MSID_BROWSER_RESPONSE_SWITCH_BROWSER];
+    if ([switchBrowser isKindOfClass:NSString.class] && switchBrowser.length > 0)
+    {
+        capabilities[MSID_BROWSER_RESPONSE_SWITCH_BROWSER] = switchBrowser;
+    }
+
+    return [capabilities copy];
 }
 
 - (instancetype)initWithStartURL:(NSURL *)startURL

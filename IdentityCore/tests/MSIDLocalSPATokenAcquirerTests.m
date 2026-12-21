@@ -34,6 +34,7 @@
 #import "MSIDAccessToken.h"
 #import "MSIDAccount.h"
 #import "MSIDError.h"
+#import "NSError+MSIDExtensions.h"
 #import "MSIDAuthenticationSchemeDPoP.h"
 #import "MSIDFlightManager.h"
 #import "MSIDFlightManagerMockProvider.h"
@@ -376,7 +377,7 @@
             XCTAssertNil(response);
             XCTAssertEqual(error, disabledError);
             XCTAssertEqualObjects(error.userInfo[MSIDOAuthErrorKey], MSID_DPOP_DISABLED_ERROR);
-            XCTAssertTrue([request.authScheme isTerminalError:error]);
+            XCTAssertTrue([error msidIsTerminalDPoPErrorForAuthScheme:request.authScheme]);
         }];
         XCTAssertEqual(completions, 1U);
         XCTAssertNotNil(self.silentRequest);

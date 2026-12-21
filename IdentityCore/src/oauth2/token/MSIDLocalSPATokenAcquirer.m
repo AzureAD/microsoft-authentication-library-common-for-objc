@@ -131,7 +131,7 @@ static NSString *const MSID_LOCAL_SPA_ACQUIRER_LOG_PREFIX = @"[MSIDLocalSPAToken
         {
             NSError *underlyingError = error.userInfo[NSUnderlyingErrorKey];
             if ([underlyingError.msidOauthError isEqualToString:MSID_DPOP_DISABLED_ERROR] &&
-                [authScheme isTerminalError:underlyingError])
+                [underlyingError msidIsTerminalDPoPErrorForAuthScheme:authScheme])
             {
                 completionBlock(nil, underlyingError);
                 return;
