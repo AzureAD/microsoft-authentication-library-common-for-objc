@@ -26,11 +26,23 @@ import Foundation
 internal struct MSIDAutomationCatalogDiscovery {
     private let catalogURL: URL
     private static let zeroID = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
+    private static let vaultHost = "vault.azure.net"
 
     init?(_ value: String) {
-        let pattern = #"\Ahttps://[a-z][a-z0-9-]{1,22}[a-z0-9]\.vault\.azure\.net/secrets/[A-Za-z0-9-]{1,127}(?:/[A-Fa-f0-9]{32})?\z"#
-        guard value.range(of: pattern, options: .regularExpression) != nil,
-              let url = Network.secretURL(value), let host = url.host, !host.contains("--") else {
+        // Match MSIDKeyVaultAccountProvider -> Secret.get; don't rebuild the catalog path or query.
+        guard let parsed = NSURL(string: value) as URL?, let url = Network.secretURL(parsed.absoluteString),
+              url.scheme?.lowercased() == "https", (url.port ?? 443) == 443,
+              url.user == nil, url.password == nil, url.fragment == nil, var host = url.host?.lowercased() else {
+            return nil
+        }
+        // Only a public Vault service origin may receive the Vault bearer. Don't rewrite the request URL.
+        if host.hasSuffix(".") {
+            host.removeLast()
+        }
+        let suffix = "." + Self.vaultHost
+        let dnsCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-.")
+        guard host.count > suffix.count, host.hasSuffix(suffix),
+              host.rangeOfCharacter(from: dnsCharacters.inverted) == nil else {
             return nil
         }
         catalogURL = url
@@ -38,7 +50,7 @@ internal struct MSIDAutomationCatalogDiscovery {
 
     private static func tokenEndpoint(_ params: Authentication.AuthParameters) -> URL? {
         let pattern = #"\Ahttps://(?:login\.windows\.net|login\.microsoftonline\.com)/[0-9a-fA-F-]{36}/?\z"#
-        guard params.resource == "https://vault.azure.net",
+        guard params.resource == "https://\(vaultHost)",
               params.authority.range(of: pattern, options: .regularExpression) != nil,
               let url = URL(string: params.authority),
               let tenant = UUID(uuidString: url.lastPathComponent), tenant != zeroID else {

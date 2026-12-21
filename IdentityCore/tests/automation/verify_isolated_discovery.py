@@ -50,7 +50,7 @@ def verify_catalog(work):
     fixtures = b"\n".join(source.read_bytes() for source in [*sources, base / "MSIDCatalogDiscoveryFixtures.swift"])
     result = subprocess.run([*offline, "/usr/bin/swift", *options, "-"], input=fixtures, env=env, cwd=work,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
-    if result.returncode or result.stdout.strip() != b"catalog_fixture_scenarios=28":
+    if result.returncode or result.stdout.strip() != b"catalog_fixture_scenarios=36":
         raise SystemExit("fixture=failed stage=catalog")
     print(result.stdout.decode().strip())
 

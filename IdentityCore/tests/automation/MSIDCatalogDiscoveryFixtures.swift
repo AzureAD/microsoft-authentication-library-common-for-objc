@@ -60,14 +60,14 @@ private final class FixtureProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
-private func challenge(_ issuer: String = authority, audience: String = resource) -> Reply {
-    Reply(url: catalog, status: 401, headers: ["WWW-Authenticate": "Bearer authorization=\"\(issuer)\", resource=\"\(audience)\""])
+private func challenge(_ issuer: String = authority, audience: String = resource, at url: URL = catalog) -> Reply {
+    Reply(url: url, status: 401, headers: ["WWW-Authenticate": "Bearer authorization=\"\(issuer)\", resource=\"\(audience)\""])
 }
 
-private func catalogReply(_ object: [String: Any]) -> Reply {
+private func catalogReply(_ object: [String: Any], at url: URL = catalog) -> Reply {
     let value = String(decoding: try! JSONSerialization.data(withJSONObject: object), as: UTF8.self)
     let envelope: [String: Any] = ["value": value, "attributes": ["created": 1, "updated": 1]]
-    return Reply(url: catalog, status: 200, data: try! JSONSerialization.data(withJSONObject: envelope))
+    return Reply(url: url, status: 200, data: try! JSONSerialization.data(withJSONObject: envelope))
 }
 
 private let token = Reply(url: endpoint, status: 200, data: Data("fixture-response".utf8))
@@ -75,14 +75,14 @@ private let bearer = "fixture-bearer-canary"
 private var scenarios = 0
 
 private func check(_ replies: [Reply], marker: Bool? = nil, error: MSIDAutomationCatalogDiscoveryErrorCode? = nil,
-                   wrongTokenTarget: Bool = false) {
+                   wrongTokenTarget: Bool = false, input: String = catalogID, expectedURL: URL = catalog) {
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [FixtureProtocol.self]
     let session = URLSession(configuration: config)
     FixtureProtocol.replies = replies
     FixtureProtocol.requests = []
     let done = DispatchSemaphore(value: 0)
-    MSIDAutomationCatalogDiscovery(catalogID)!.probe(session: session, makeTokenRequest: { url, audience in
+    MSIDAutomationCatalogDiscovery(input)!.probe(session: session, makeTokenRequest: { url, audience in
         precondition(url == endpoint && audience == resource, "unexpected signing destination")
         var request = URLRequest(url: wrongTokenTarget ? catalog : url)
         request.httpMethod = "POST"
@@ -94,7 +94,8 @@ private func check(_ replies: [Reply], marker: Bool? = nil, error: MSIDAutomatio
     }
     precondition(done.wait(timeout: .now() + 5) == .success && FixtureProtocol.replies.isEmpty, "incomplete probe")
     let requests = FixtureProtocol.requests
-    precondition(requests.map(\.url) == Array([catalog, endpoint, catalog].prefix(replies.count)))
+    precondition(requests.map { $0.url?.absoluteString } ==
+                 [expectedURL, endpoint, expectedURL].prefix(replies.count).map(\.absoluteString))
     precondition(requests.map(\.httpMethod) == Array(["GET", "POST", "GET"].prefix(replies.count)))
     for (index, request) in requests.enumerated() {
         let authorization = request.value(forHTTPHeaderField: "Authorization")
@@ -106,19 +107,27 @@ private func check(_ replies: [Reply], marker: Bool? = nil, error: MSIDAutomatio
     scenarios += 1
 }
 
-for bad in [catalogID + "/", catalogID + "?q=1", catalogID + "#f", catalogID + "/bad",
-            catalogID.replacingOccurrences(of: "fixture-vault.", with: "x@fixture-vault."),
-            catalogID.replacingOccurrences(of: ".net/", with: ".net:443/"),
-            catalogID.replacingOccurrences(of: "-vault.", with: "--vault."),
-            catalogID.replacingOccurrences(of: ".vault.", with: ".extra.vault."),
-            catalogID.replacingOccurrences(of: "fixture-vault.", with: "Fixture-vault."),
-            catalogID.replacingOccurrences(of: "fixture-vault.", with: String(repeating: "a", count: 25) + "."),
-            catalogID.replacingOccurrences(of: "Fixture-catalog", with: String(repeating: "a", count: 128)),
+for bad in ["", "relative/path", "https:///secrets/fixture", "https://[",
+            "https://vault.azure.net/secrets/fixture", "https://notvault.azure.net/secrets/fixture",
+            catalogID + "#fragment", catalogID.replacingOccurrences(of: ".net/", with: ".net.invalid/"),
+            catalogID.replacingOccurrences(of: "fixture-vault.", with: "user:pass@fixture-vault."),
+            catalogID.replacingOccurrences(of: ".net/", with: ".net:8443/"),
             catalogID.replacingOccurrences(of: "https:", with: "http:")] {
     precondition(MSIDAutomationCatalogDiscovery(bad) == nil)
 }
 precondition(MSIDAutomationCatalogDiscovery(catalogID + "/" + String(repeating: "A", count: 32)) != nil)
 Authentication.authCallback = { _, _, _ in preconditionFailure("legacy auth callback invoked") }
+for value in ["HTTPS://Fixture-Vault.VAULT.azure.NET:443/secrets/Fixture-catalog", catalogID + "/",
+              catalogID + "/version-label", catalogID + "?existing=fixture",
+              catalogID + "%2Dencoded", catalogID + " test-\u{00E9}",
+              "https://fixture--vault.vault.azure.net./alternate/catalog"] {
+    // The oracle is the existing iOS provider -> Secret.get -> Network.secretURL path.
+    let parsed = NSURL(string: value)! as URL
+    let expected = Network.secretURL(parsed.absoluteString)!
+    check([challenge(at: expected), token, catalogReply(["cloud": []], at: expected)],
+          marker: false, input: value, expectedURL: expected)
+}
+check([challenge(at: endpoint)], error: .challenge)
 check([challenge("https://example.invalid/\(tenant)")], error: .challenge)
 check([challenge(audience: "https://example.invalid")], error: .challenge)
 check([Reply(url: catalog, status: 302)], error: .challenge)
