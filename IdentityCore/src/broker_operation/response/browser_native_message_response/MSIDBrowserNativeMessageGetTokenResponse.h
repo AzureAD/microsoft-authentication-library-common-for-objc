@@ -45,6 +45,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// Also carries the browser-native-message `state` echo and the fallback account UPN so a caller does
 /// not have to set those properties individually after construction. Keeps response parsing/shaping
 /// owned by this response class, depending on a single response type (`MSIDTokenResult`).
+/// DPoP retains its actual token type and raw access token, including when sanitization is enabled.
+/// Native callers validate binding against their trusted request before constructing this response;
+/// an optional response confirmation is not an independent issuer-binding certificate.
 - (instancetype _Nullable)initWithTokenResult:(nonnull MSIDTokenResult *)result
                                         state:(nullable NSString *)state
                     fallbackRequestAccountUpn:(nullable NSString *)fallbackRequestAccountUpn NS_DESIGNATED_INITIALIZER;

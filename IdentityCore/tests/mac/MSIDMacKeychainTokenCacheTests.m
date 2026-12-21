@@ -1618,6 +1618,46 @@
 }
 #pragma mark - DPoP namespace
 
+- (void)seedMixedClearCredentials
+{
+    NSError *error = nil;
+    MSIDCredentialCacheItem *dpop = [self createTestAccessTokenCacheItem];
+    dpop.credentialType = MSIDAccessTokenDPoPType;
+    dpop.tokenType = @"DPoP";
+    dpop.kid = @"Key-X";
+    MSIDCredentialCacheItem *refreshToken = [self createTestRefreshToken:nil];
+    refreshToken.secret = @"test-refresh-token";
+    XCTAssertTrue([_cache saveAccount:_testAccount context:nil error:&error]);
+    for (MSIDCredentialCacheItem *item in @[[self createTestAccessTokenCacheItem], refreshToken,
+                                           [self createTestIDTokenCacheItem], dpop])
+    {
+        XCTAssertTrue([_cache saveCredential:item context:nil error:&error]);
+        XCTAssertNil(error);
+        XCTAssertNotNil([_dataSource tokenWithKey:[item generateCacheKey] serializer:_serializer context:nil error:&error]);
+        XCTAssertNil(error);
+    }
+    XCTAssertNotNil([_dataSource accountWithKey:_testAccountKey serializer:_serializer context:nil error:&error]);
+    XCTAssertNil(error);
+}
+
+- (void)testDPoPCredentials_whenMixedCacheIsCleared_shouldReopenWithoutAnyCredentialsOrAccounts
+{
+    [self seedMixedClearCredentials];
+    [self.storageState.clearAttempts removeAllObjects];
+    NSError *error = nil;
+    XCTAssertTrue([_cache clearWithContext:nil error:&error]);
+    XCTAssertNil(error);
+    XCTAssertEqual(self.storageState.clearAttempts.count, 2U);
+    XCTAssertEqual(self.memoryStorage.count, 0U);
+    [self.cacheDefaults setBool:NO forKey:@"LoginKeychainEmpty"];
+    MSIDMacKeychainTokenCache *reopened = [self openTestKeychainCache];
+    MSIDDefaultCredentialCacheQuery *query = [MSIDDefaultCredentialCacheQuery new];
+    query.matchAnyCredentialType = YES;
+    XCTAssertEqual([reopened tokensWithKey:query serializer:_serializer context:nil error:&error].count, 0U);
+    XCTAssertEqual([reopened accountsWithKey:_queryAll serializer:_serializer context:nil error:&error].count, 0U);
+    XCTAssertNil(error);
+}
+
 - (void)testDPoPCredentials_whenParentBlobIsRewritten_shouldSurviveReopenAndAccountCleanup
 {
     NSError *error = nil;

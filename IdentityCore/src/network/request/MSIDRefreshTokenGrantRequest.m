@@ -25,6 +25,7 @@
 
 #import "MSIDRefreshTokenGrantRequest.h"
 #import "MSIDThumbprintCalculator.h"
+#import "MSIDAuthenticationScheme.h"
 
 @interface MSIDRefreshTokenGrantRequest ()
 
@@ -57,6 +58,12 @@
         if (extraParameters)
         {
             [parameters addEntriesFromDictionary:extraParameters];
+        }
+
+        NSDictionary *protectedParameters = authScheme.protectedTokenEndpointParameters;
+        if (protectedParameters.count)
+        {
+            [parameters addEntriesFromDictionary:protectedParameters];
         }
         
         _parameters = parameters;
