@@ -63,6 +63,9 @@
 #import "MSIDExecutionFlowConstants.h"
 #import "MSIDTestCacheAccessorHelper.h"
 #import "MSIDTestCacheDataSource.h"
+#import "MSIDIntuneApplicationStateManager.h"
+#import "MSIDIntuneEnrollmentIdsCache.h"
+#import "MSIDIntuneInMemoryCacheDataSource.h"
 
 @interface MSIDSilentTokenRequestTestBase : XCTestCase
 
@@ -377,6 +380,85 @@
         [expectation fulfill];
     }];
 
+    [self waitForExpectationsWithTimeout:1.0 handler:nil];
+}
+
+- (void)testAcquireTokenSilent_whenEnrollmentMatchesBrokerCaller_shouldReuseCachedToken
+{
+    [MSIDTestSwizzle classMethod:@selector(isAppCapableForMAMCA)
+                           class:MSIDIntuneApplicationStateManager.class
+                           block:(id)^BOOL(__unused id obj) { return YES; }];
+    MSIDRequestParameters *parameters = [self silentRequestParameters];
+    parameters.brokerEnrollmentClientId = NSUUID.UUID.UUIDString;
+    parameters.accountIdentifier = [[MSIDAccountIdentifier alloc] initWithDisplayableId:DEFAULT_TEST_ID_TOKEN_USERNAME homeAccountId:DEFAULT_TEST_HOME_ACCOUNT_ID];
+    NSDictionary *map = @{@"enrollment_ids": @[@{@"home_account_id": DEFAULT_TEST_HOME_ACCOUNT_ID, @"enrollment_id": @"caller-enrollment"}]};
+    XCTAssertTrue([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:map forClientId:parameters.brokerEnrollmentClientId context:nil error:nil]);
+    [self addTeardownBlock:^{
+        [MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:nil forClientId:parameters.brokerEnrollmentClientId context:nil error:nil];
+    }];
+
+    MSIDTestCacheDataSource *source = [MSIDTestCacheDataSource new];
+    MSIDDefaultTokenCacheAccessor *cache = [[MSIDDefaultTokenCacheAccessor alloc] initWithDataSource:source otherCacheAccessors:nil];
+    [self saveTokensInCache:cache configuration:parameters.msidConfiguration];
+    [MSIDTestURLSession addResponse:[MSIDTestURLResponse discoveryResponseForAuthority:DEFAULT_TEST_AUTHORITY_GUID]];
+    MSIDDefaultSilentTokenRequest *request = [[MSIDDefaultSilentTokenRequest alloc] initWithRequestParameters:parameters
+                                                                                                 forceRefresh:NO
+                                                                                                 oauthFactory:[MSIDAADV2Oauth2Factory new]
+                                                                                       tokenResponseValidator:[MSIDDefaultTokenResponseValidator new]
+                                                                                                   tokenCache:cache
+                                                                                         accountMetadataCache:[[MSIDAccountMetadataCacheAccessor alloc] initWithDataSource:source]];
+    XCTestExpectation *completion = [self expectationWithDescription:@"reuse caller's cached token"];
+    [request executeRequestWithCompletion:^(MSIDTokenResult *result, NSError *error)
+    {
+        XCTAssertNil(error);
+        XCTAssertEqualObjects(result.accessToken.enrollmentId, @"caller-enrollment");
+        [completion fulfill];
+    }];
+    [self waitForExpectationsWithTimeout:1.0 handler:nil];
+}
+
+- (void)testNativeSilentRequest_whenEnrollmentOwnerReplaced_evictsUnexpiredAccessToken
+{
+    [MSIDTestSwizzle classMethod:@selector(isAppCapableForMAMCA)
+                           class:MSIDIntuneApplicationStateManager.class
+                           block:(id)^BOOL(__unused id obj) { return YES; }];
+    MSIDIntuneEnrollmentIdsCache *original = MSIDIntuneEnrollmentIdsCache.sharedCache;
+    MSIDIntuneEnrollmentIdsCache.sharedCache = [[MSIDIntuneEnrollmentIdsCache alloc] initWithDataSource:[MSIDIntuneInMemoryCacheDataSource new]];
+    [self addTeardownBlock:^{ MSIDIntuneEnrollmentIdsCache.sharedCache = original; }];
+
+    MSIDRequestParameters *parameters = [self silentRequestParameters];
+    XCTAssertNil(parameters.brokerEnrollmentClientId);
+    parameters.accountIdentifier = [[MSIDAccountIdentifier alloc] initWithDisplayableId:DEFAULT_TEST_ID_TOKEN_USERNAME homeAccountId:DEFAULT_TEST_HOME_ACCOUNT_ID];
+    NSDictionary *map = @{@"enrollment_ids": @[@{@"home_account_id": DEFAULT_TEST_HOME_ACCOUNT_ID, @"enrollment_id": @"same-enrollment"}]};
+    XCTAssertTrue([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:map forClientId:parameters.clientId context:nil error:nil]);
+    MSIDTestCacheDataSource *source = [MSIDTestCacheDataSource new];
+    MSIDDefaultTokenCacheAccessor *cache = [[MSIDDefaultTokenCacheAccessor alloc] initWithDataSource:source otherCacheAccessors:nil];
+    [self saveTokensInCache:cache configuration:parameters.msidConfiguration];
+    NSArray<MSIDAccessToken *> *tokens = [MSIDTestCacheAccessorHelper getAllDefaultAccessTokens:cache];
+    XCTAssertEqual(tokens.count, 1);
+    XCTAssertEqualObjects(tokens.firstObject.enrollmentId, @"same-enrollment");
+    XCTAssertFalse([tokens.firstObject isExpiredWithExpiryBuffer:parameters.tokenExpirationBuffer]);
+    MSIDRefreshToken *refreshToken = [MSIDTestCacheAccessorHelper getAllDefaultRefreshTokens:cache].firstObject;
+    XCTAssertNotNil(refreshToken);
+    XCTAssertTrue([cache removeToken:refreshToken context:parameters error:nil]);
+
+    // Keep the account and enrollment identical: only the owner changes before the native read.
+    XCTAssertTrue([MSIDIntuneEnrollmentIdsCache setEnrollmentIdsJsonDictionary:map forClientId:@"other-client" context:nil error:nil]);
+    [MSIDTestURLSession addResponse:[MSIDTestURLResponse discoveryResponseForAuthority:DEFAULT_TEST_AUTHORITY_GUID]];
+    MSIDDefaultSilentTokenRequest *request = [[MSIDDefaultSilentTokenRequest alloc] initWithRequestParameters:parameters
+                                                                                                 forceRefresh:NO
+                                                                                                 oauthFactory:[MSIDAADV2Oauth2Factory new]
+                                                                                       tokenResponseValidator:[MSIDDefaultTokenResponseValidator new]
+                                                                                                   tokenCache:cache
+                                                                                         accountMetadataCache:[[MSIDAccountMetadataCacheAccessor alloc] initWithDataSource:source]];
+    XCTestExpectation *completion = [self expectationWithDescription:@"reject cached token after owner replacement"];
+    [request executeRequestWithCompletion:^(MSIDTokenResult *result, NSError *error)
+    {
+        XCTAssertNil(result);
+        XCTAssertEqual(error.code, MSIDErrorInteractionRequired);
+        XCTAssertEqual([MSIDTestCacheAccessorHelper getAllDefaultAccessTokens:cache].count, 0);
+        [completion fulfill];
+    }];
     [self waitForExpectationsWithTimeout:1.0 handler:nil];
 }
 

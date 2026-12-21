@@ -237,6 +237,12 @@
     [self updateMSIDConfiguration];
 }
 
+- (void)setBrokerEnrollmentClientId:(NSString *)brokerEnrollmentClientId
+{
+    _brokerEnrollmentClientId = [brokerEnrollmentClientId copy];
+    _msidConfiguration.brokerEnrollmentClientId = _brokerEnrollmentClientId;
+}
+
 - (void)setRedirectUri:(NSString *)redirectUri
 {
     _redirectUri = redirectUri;
@@ -293,6 +299,7 @@
     config.applicationIdentifier = [MSIDIntuneApplicationStateManager intuneApplicationIdentifierForAuthority:authority
                                                                                                 appIdentifier:self.intuneApplicationIdentifier];
     config.authScheme = self.authScheme;
+    config.brokerEnrollmentClientId = self.brokerEnrollmentClientId;
     _msidConfiguration = config;
 }
 
@@ -400,6 +407,7 @@
     parameters->_cloudAuthority = [_cloudAuthority copyWithZone:zone];
     parameters->_redirectUri = [_redirectUri copyWithZone:zone];
     parameters->_clientId = [_clientId copyWithZone:zone];
+    parameters->_brokerEnrollmentClientId = [_brokerEnrollmentClientId copyWithZone:zone];
     parameters->_nestedAuthBrokerClientId = [_nestedAuthBrokerClientId copyWithZone:zone];
     parameters->_nestedAuthBrokerRedirectUri = [_nestedAuthBrokerRedirectUri copyWithZone:zone];
     parameters->_target = [_target copyWithZone:zone];

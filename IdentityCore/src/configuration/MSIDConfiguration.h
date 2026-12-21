@@ -39,6 +39,8 @@ extern NSString * const MSID_NESTED_AUTH_BROKER_REDIRECT_URI_JSON_KEY;
 @property (atomic, readwrite) MSIDAuthority *authority;
 @property (atomic, readwrite) NSString *redirectUri;
 @property (atomic, readwrite) NSString *clientId;
+/// Local-only caller identity for enrollment lookups, independent of the OAuth client ID.
+@property (atomic, copy) NSString *brokerEnrollmentClientId;
 @property (atomic, readonly) NSString *target;
 @property (atomic, readwrite) MSIDAuthenticationScheme *authScheme;
 
