@@ -40,7 +40,7 @@ class Network {
             let response = try decoder.decode(SecretResponse.self, from: data)
             return .Success(response.value)
         } catch let err {
-            print("Failed to parse secret list: \(err)")
+            print("Failed to parse Key Vault secret list")
             return .Failure(err)
         }
     }
@@ -52,7 +52,7 @@ class Network {
         print("Getting secret list")
         URLSession.shared.dataTask(with: req) { (data, response, error) in
             if let error = error {
-                print("Failed to get secrets: \(error)")
+                print("Key Vault secret list request failed")
                 completion(.Failure(error))
                 return
             }
@@ -116,7 +116,7 @@ class Network {
         req.addValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         
         if isolatedSession == nil {
-            print("Getting \(url.lastPathComponent) secret from \(url.host!)")
+            print("Getting Key Vault secret")
         }
         (isolatedSession ?? URLSession.shared).dataTask(with: req) { (data, response, error) in
             // Using sync here allows the operation to occur on our current thread without

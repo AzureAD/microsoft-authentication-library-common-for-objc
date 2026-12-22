@@ -160,4 +160,27 @@ for invalid: Any in [NSNull(), 7, "not-a-uuid", "00000000-0000-0000-0000-0000000
     row["homeTenantID"] = invalid
     check([challenge(), token, catalogReply(["cloud": [member, row]])], error: .shape)
 }
+private let privateSecret = Secret(URL(string: "https://private-host.invalid/private-name")!, "private-value", 0, 0)
+precondition(!String(describing: privateSecret).contains("private-"))
+precondition(!String(reflecting: privateSecret).contains("private-"))
+private let privateError = NSError(domain: "private-domain", code: 123,
+                                   userInfo: [NSLocalizedDescriptionKey: "private-detail", NSURLErrorKey: privateSecret.url])
+private let diagnostic = Secret.requestError(privateError)
+precondition(!diagnostic.description.contains("private-") && diagnostic.userInfo[NSUnderlyingErrorKey] == nil)
+
+// Exercise the two logging branches used outside isolated discovery with in-process replies.
+precondition(URLProtocol.registerClass(FixtureProtocol.self))
+FixtureProtocol.replies = [Reply(url: privateSecret.url, status: 401), Reply(url: privateSecret.url, status: 200)]
+private let complete = DispatchSemaphore(value: 0)
+Authentication.getAuthParams(privateSecret.url) { result in
+    guard case .Failure = result else { preconditionFailure("expected missing challenge") }
+    complete.signal()
+}
+precondition(complete.wait(timeout: .now() + 5) == .success)
+Network.getSecret(privateSecret.url, "fixture-bearer") { result in
+    guard case .Failure = result else { preconditionFailure("expected invalid response") }
+    complete.signal()
+}
+precondition(complete.wait(timeout: .now() + 5) == .success && FixtureProtocol.replies.isEmpty)
+URLProtocol.unregisterClass(FixtureProtocol.self)
 print("catalog_fixture_scenarios=\(scenarios)")

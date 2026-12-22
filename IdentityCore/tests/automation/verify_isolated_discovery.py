@@ -50,9 +50,17 @@ def verify_catalog(work):
     fixtures = b"\n".join(source.read_bytes() for source in [*sources, base / "MSIDCatalogDiscoveryFixtures.swift"])
     result = subprocess.run([*offline, "/usr/bin/swift", *options, "-"], input=fixtures, env=env, cwd=work,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
-    if result.returncode or result.stdout.strip() != b"catalog_fixture_scenarios=36":
+    if result.returncode or result.stdout.splitlines() != [
+        b"Getting Key Vault authentication configuration", b"Getting Key Vault secret", b"catalog_fixture_scenarios=36"
+    ]:
         raise SystemExit("fixture=failed stage=catalog")
-    print(result.stdout.decode().strip())
+    for mode in ("MSID_FIXTURE_NATIVE", "MSID_FIXTURE_OLD_MAC_SDK", "MSID_FIXTURE_IOS_POLICY"):
+        binary = work / "import-policy"
+        subprocess.run([*offline, "/usr/bin/clang", "-fobjc-arc", "-framework", "Foundation", "-framework", "Security",
+                        "-mmacosx-version-min=12.0", "-D" + mode, base / "MSIDAutomationCertificateImportFixture.m",
+                        "-o", binary], env=env, cwd=work, check=True, timeout=120)
+        subprocess.run([*offline, binary], env=env, cwd=work, check=True, timeout=30)
+    print("catalog_fixture_scenarios=36 diagnostic_canaries=not_emitted import_policy_fixtures=3")
 
 
 def verify(work, unsigned):

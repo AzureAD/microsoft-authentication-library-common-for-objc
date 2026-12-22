@@ -107,7 +107,7 @@ NSErrorDomain const MSIDAutomationCatalogDiscoveryErrorDomain = @"MSIDAutomation
 
 - (void)fetchAccountsWithCompletionHandler:(void (^)(NSError * _Nullable))completionHandler
 {
-    NSLog(@"[MSIDKeyVaultAccountProvider] Fetching accounts from Key Vault: %@", self.keyVaultURL);
+    NSLog(@"[MSIDKeyVaultAccountProvider] Fetching accounts from Key Vault");
     
     // Get the KeyvaultAuthentication instance
     KeyvaultAuthentication *auth = [self.credentialProvider getKeyvaultAuthentication];
@@ -146,13 +146,12 @@ NSErrorDomain const MSIDAutomationCatalogDiscoveryErrorDomain = @"MSIDAutomation
         // Parse the secret value as JSON
         NSString *secretValue = secret.value;
         NSData *jsonData = [secretValue dataUsingEncoding:NSUTF8StringEncoding];
-        NSError *parseError = nil;
         NSDictionary *accountsJSON = [NSJSONSerialization JSONObjectWithData:jsonData
                                                                      options:0
-                                                                       error:&parseError];
+                                                                       error:nil];
         
-        if (parseError || ![accountsJSON isKindOfClass:[NSDictionary class]]) {
-            NSError *error = parseError ?: [NSError errorWithDomain:@"MSIDKeyVaultAccountProvider"
+        if (![accountsJSON isKindOfClass:[NSDictionary class]]) {
+            NSError *error = [NSError errorWithDomain:@"MSIDKeyVaultAccountProvider"
                                                                code:-1
                                                            userInfo:@{NSLocalizedDescriptionKey: @"Could not parse accounts JSON from Key Vault secret"}];
             completionHandler(error);
@@ -189,19 +188,9 @@ NSErrorDomain const MSIDAutomationCatalogDiscoveryErrorDomain = @"MSIDAutomation
     NSDictionary *accountData = accounts[accountType];
     if (!accountData) {
         if (error) {
-            // Filter out __comment_* keys from the available types list
-            NSMutableArray *accountTypes = [NSMutableArray array];
-            for (NSString *key in [accounts allKeys]) {
-                if (![key hasPrefix:@"__comment"]) {
-                    [accountTypes addObject:key];
-                }
-            }
-            NSString *availableTypes = [accountTypes componentsJoinedByString:@", "];
-            NSString *message = [NSString stringWithFormat:@"Account type '%@' not found in Key Vault JSON. Available types: %@",
-                                 accountType, availableTypes];
             *error = [NSError errorWithDomain:@"MSIDKeyVaultAccountProvider"
                                          code:-1
-                                     userInfo:@{NSLocalizedDescriptionKey: message}];
+                                     userInfo:@{NSLocalizedDescriptionKey: @"Requested account type not found in Key Vault JSON"}];
         }
         return nil;
     }
@@ -223,7 +212,7 @@ NSErrorDomain const MSIDAutomationCatalogDiscoveryErrorDomain = @"MSIDAutomation
     MSIDTestAutomationAccount *account = [[MSIDTestAutomationAccount alloc] initWithJSONDictionary:accountData error:&createError];
     
     if (createError) {
-        NSLog(@"[MSIDKeyVaultAccountProvider] Failed to create account from JSON: %@", createError.localizedDescription);
+        NSLog(@"[MSIDKeyVaultAccountProvider] Failed to create account from JSON");
         if (error) {
             *error = createError;
         }
@@ -252,18 +241,9 @@ NSErrorDomain const MSIDAutomationCatalogDiscoveryErrorDomain = @"MSIDAutomation
     id accountData = accounts[accountType];
     if (!accountData) {
         if (error) {
-            NSMutableArray *accountTypes = [NSMutableArray array];
-            for (NSString *key in [accounts allKeys]) {
-                if (![key hasPrefix:@"__comment"]) {
-                    [accountTypes addObject:key];
-                }
-            }
-            NSString *availableTypes = [accountTypes componentsJoinedByString:@", "];
-            NSString *message = [NSString stringWithFormat:@"Account type '%@' not found in Key Vault JSON. Available types: %@",
-                                 accountType, availableTypes];
             *error = [NSError errorWithDomain:@"MSIDKeyVaultAccountProvider"
                                          code:-1
-                                     userInfo:@{NSLocalizedDescriptionKey: message}];
+                                     userInfo:@{NSLocalizedDescriptionKey: @"Requested account type not found in Key Vault JSON"}];
         }
         return nil;
     }
@@ -285,7 +265,7 @@ NSErrorDomain const MSIDAutomationCatalogDiscoveryErrorDomain = @"MSIDAutomation
         if (error) {
             *error = [NSError errorWithDomain:@"MSIDKeyVaultAccountProvider"
                                          code:-1
-                                     userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"Unexpected type for account key '%@'", accountType]}];
+                                     userInfo:@{NSLocalizedDescriptionKey: @"Unexpected value type for requested account key"}];
         }
         return nil;
     }
@@ -295,7 +275,7 @@ NSErrorDomain const MSIDAutomationCatalogDiscoveryErrorDomain = @"MSIDAutomation
         NSError *createError = nil;
         MSIDTestAutomationAccount *account = [[MSIDTestAutomationAccount alloc] initWithJSONDictionary:dict error:&createError];
         if (createError) {
-            NSLog(@"[MSIDKeyVaultAccountProvider] Failed to create account from JSON: %@", createError.localizedDescription);
+            NSLog(@"[MSIDKeyVaultAccountProvider] Failed to create account from JSON");
             continue;
         }
         [result addObject:account];
@@ -305,7 +285,7 @@ NSErrorDomain const MSIDAutomationCatalogDiscoveryErrorDomain = @"MSIDAutomation
         if (error) {
             *error = [NSError errorWithDomain:@"MSIDKeyVaultAccountProvider"
                                          code:-1
-                                     userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"No valid accounts for key '%@'", accountType]}];
+                                     userInfo:@{NSLocalizedDescriptionKey: @"No valid accounts for requested account key"}];
         }
         return nil;
     }

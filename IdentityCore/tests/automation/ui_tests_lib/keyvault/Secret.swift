@@ -25,7 +25,7 @@ import Foundation
 
 public class Secret : NSObject {
     override public var description: String {
-        return "\(name) : \(value)"
+        return "<Secret: redacted>"
     }
     
     @objc public let name : String
@@ -47,15 +47,24 @@ public class Secret : NSObject {
         self.get(url) { (result) in
             switch result {
             case .Failure(let err) :
-                let userInfo = ["description" : err.localizedDescription,
-                                "value" : String(describing:err)]
-                completion(NSError(domain: String(describing:err.self) + "Domain", code:0, userInfo:userInfo), nil)
+                completion(requestError(err), nil)
             case .Success(let secret) :
                 completion(nil, secret)
             }
         }
     }
-    
+
+    internal static func requestError(_ error: Error) -> NSError {
+        let message: String
+        switch error {
+        case is URLError: message = "Key Vault transport failed"
+        case is DecodingError, is Network.InvalidSecretValue: message = "Invalid Key Vault secret response"
+        case is KeyVaultError: message = "Invalid Key Vault request or challenge"
+        default: message = "Key Vault secret request failed"
+        }
+        return NSError(domain: "MSIDKeyVaultSecret", code: -1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
     public class func get(_ url: URL,_ completion: @escaping (Result<Secret>) -> Void) {
         Network.getSecret(url.absoluteString, completion)
     }

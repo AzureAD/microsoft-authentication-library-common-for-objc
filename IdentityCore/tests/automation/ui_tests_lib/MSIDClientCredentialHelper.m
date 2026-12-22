@@ -22,6 +22,7 @@
 // THE SOFTWARE.
 
 #import "MSIDClientCredentialHelper.h"
+#import "MSIDAutomationPKCS12Import.h"
 #import "NSData+MSIDExtensions.h"
 #import "MSIDJWTHelper.h"
 #import "MSIDLegacyTokenCacheKey.h"
@@ -161,7 +162,7 @@
     
     NSString *tokenEndpoint = [NSString stringWithFormat:@"%@/oauth2/token", authorityString];
     NSDictionary *postParams = [self certificateParametersForAudience:tokenEndpoint resource:resource clientId:clientId
-                                                           certificate:certificateData password:password memoryOnly:NO];
+                                                           certificate:certificateData password:password isolatedDiscovery:NO];
     
     if (!postParams)
     {
@@ -186,10 +187,10 @@
                                           clientId:(NSString *)clientId
                                        certificate:(NSData *)certificate
                                           password:(NSString *)password
-                                        memoryOnly:(BOOL)memoryOnly
+                                 isolatedDiscovery:(BOOL)isolatedDiscovery
 {
     NSString *assertion = [self clientCertificateAssertionForAudience:audience clientId:clientId
-                                                      certificateData:certificate password:password memoryOnly:memoryOnly];
+                                                      certificateData:certificate password:password isolatedDiscovery:isolatedDiscovery];
     if (!assertion)
     {
         return nil;
@@ -241,7 +242,7 @@
                                certificatePassword:(NSString *)password
 {
     NSDictionary *parameters = [self certificateParametersForAudience:endpoint.absoluteString resource:resource clientId:clientId
-                                                         certificate:certificate password:password memoryOnly:YES];
+                                                         certificate:certificate password:password isolatedDiscovery:YES];
     return parameters ? [self tokenRequestForEndpoint:endpoint postParameters:parameters] : nil;
 }
 #endif
@@ -338,13 +339,13 @@
                                            clientId:(NSString *)clientID
                                     certificateData:(NSData *)certificateData
                                            password:(NSString *)password
-                                         memoryOnly:(BOOL)memoryOnly
+                                  isolatedDiscovery:(BOOL)isolatedDiscovery
 {
-    SecIdentityRef identity = [self createIdentityFromData:certificateData password:password memoryOnly:memoryOnly];
+    SecIdentityRef identity = [self createIdentityFromData:certificateData password:password];
     
     if (!identity)
     {
-        if (!memoryOnly)
+        if (!isolatedDiscovery)
         {
             NSLog(@"Couldn't load identity!");
         }
@@ -357,7 +358,7 @@
     if (result != errSecSuccess)
     {
         CFRelease(identity);
-        if (!memoryOnly)
+        if (!isolatedDiscovery)
         {
             NSLog(@"Couldn't copy private key");
         }
@@ -371,7 +372,7 @@
     if (result != errSecSuccess)
     {
         CFRelease(privateKey);
-        if (!memoryOnly)
+        if (!isolatedDiscovery)
         {
             NSLog(@"Couldn't copy certificate");
         }
@@ -384,7 +385,7 @@
     {
         CFRelease(privateKey);
         CFRelease(certificate);
-        if (!memoryOnly)
+        if (!isolatedDiscovery)
         {
             NSLog(@"Couldn't copy certificate data");
         }
@@ -395,13 +396,12 @@
     
     NSString *thumbprint = [self sha1FromData:certData].msidBase64UrlEncodedString;
     CFRelease(certificate);
-    NSError *algError;
-    MSIDJwtAlgorithm alg = [[MSIDKeyOperationUtil sharedInstance] getJwtAlgorithmForKey:privateKey context:nil error:&algError];
+    MSIDJwtAlgorithm alg = [[MSIDKeyOperationUtil sharedInstance] getJwtAlgorithmForKey:privateKey context:nil error:nil];
     if ([NSString msidIsStringNilOrBlank:alg])
     {
-        if (!memoryOnly)
+        if (!isolatedDiscovery)
         {
-            NSLog(@"Signing algorithm not supported by key : %@", algError);
+            NSLog(@"Signing algorithm not supported by key");
         }
         CFRelease(privateKey);
         return nil;
@@ -424,7 +424,7 @@
     
     NSString *assertion = [MSIDJWTHelper createSignedJWTforHeader:header payload:payload signingKey:privateKey];
     CFRelease(privateKey);
-    if (memoryOnly && [assertion rangeOfString:@"\\A[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\z"
+    if (isolatedDiscovery && [assertion rangeOfString:@"\\A[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\z"
                                         options:NSRegularExpressionSearch].location == NSNotFound)
     {
         return nil;
@@ -433,26 +433,15 @@
     return assertion;
 }
 
-+ (SecIdentityRef)createIdentityFromData:(NSData *)data password:(NSString *)password memoryOnly:(BOOL)memoryOnly
++ (SecIdentityRef)createIdentityFromData:(NSData *)data password:(NSString *)password
 {
     CFArrayRef resultArray = nil;
-    // Use empty string for passwordless certs (LabAuth from Key Vault has no password)
-    NSString *effectivePassword = password ?: @"";
-    NSMutableDictionary *options = [@{(id)kSecImportExportPassphrase : effectivePassword} mutableCopy];
-    if (memoryOnly)
+    OSStatus result = MSIDAutomationPKCS12Import(data, password, &resultArray);
+    if (result == errSecUnimplemented)
     {
-#if TARGET_OS_OSX && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
-        if (@available(macOS 15.0, *))
-        {
-            options[(id)kSecImportToMemoryOnly] = @YES;
-        }
-        else
-#endif
-        {
-            return nil;
-        }
+        NSLog(@"Memory-only automation certificate import is unavailable");
+        return nil;
     }
-    OSStatus result = SecPKCS12Import((CFDataRef)data, (CFDictionaryRef)options, &resultArray);
     
     if (result != errSecSuccess)
     {

@@ -49,9 +49,9 @@ static BOOL MSIDUseUnsignedFixture(void)
 
 @implementation MSIDUnsignedFixtureCredentialHelper
 + (NSString *)clientCertificateAssertionForAudience:(NSString *)audience clientId:(NSString *)clientID
-                                    certificateData:(NSData *)certificate password:(NSString *)password memoryOnly:(BOOL)memoryOnly
+                                    certificateData:(NSData *)certificate password:(NSString *)password isolatedDiscovery:(BOOL)isolatedDiscovery
 {
-    return memoryOnly && [certificate isEqual:[@"fixture" dataUsingEncoding:NSUTF8StringEncoding]] ? @"unsigned-fixture" : nil;
+    return isolatedDiscovery && [certificate isEqual:[@"fixture" dataUsingEncoding:NSUTF8StringEncoding]] ? @"unsigned-fixture" : nil;
 }
 @end
 

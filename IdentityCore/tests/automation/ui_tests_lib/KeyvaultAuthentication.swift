@@ -54,8 +54,9 @@ public class KeyvaultAuthentication : NSObject {
             MSIDClientCredentialHelper.getAccessToken(forAuthority: authority, resource: resource, clientId: KeyvaultAuthentication.clientId, certificate: self.certificateData, certificatePassword: self.certificatePassword, completionHandler: { (optionalAccessToken, error) in
 
                 guard let accessToken = optionalAccessToken else {
-                    print("Got an error, can't continue \(String(describing: error))")
-                    callback(.Failure(error!))
+                    print("Key Vault token acquisition failed")
+                    callback(.Failure(error ?? NSError(domain: "MSIDKeyVaultAuthentication", code: -1,
+                                                       userInfo: [NSLocalizedDescriptionKey: "Key Vault token acquisition failed"])))
                     return
                 }
 

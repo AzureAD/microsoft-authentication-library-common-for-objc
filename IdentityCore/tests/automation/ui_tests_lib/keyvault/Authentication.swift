@@ -62,7 +62,7 @@ public class Authentication {
     
     internal class func getAuthParams(_ server:URL, isolatedSession: URLSession? = nil, _ completion: @escaping (Result<AuthParameters>) -> Void) {
         if isolatedSession == nil {
-            print("Getting auth configuration for \(server)")
+            print("Getting Key Vault authentication configuration")
         }
         (isolatedSession ?? URLSession.shared).dataTask(with: server) { (_, response, error) in
             if let error = error {

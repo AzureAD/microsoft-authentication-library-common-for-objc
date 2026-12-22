@@ -77,7 +77,7 @@
 
 - (void)fetchAppConfigsWithCompletionHandler:(void (^)(NSError * _Nullable))completionHandler
 {
-    NSLog(@"[MSIDKeyVaultAppConfigProvider] Fetching app configurations from Key Vault: %@", self.keyVaultURL);
+    NSLog(@"[MSIDKeyVaultAppConfigProvider] Fetching app configurations from Key Vault");
 
     KeyvaultAuthentication *auth = [self.credentialProvider getKeyvaultAuthentication];
 
@@ -115,14 +115,13 @@
 
         NSString *secretValue = secret.value;
         NSData *jsonData = [secretValue dataUsingEncoding:NSUTF8StringEncoding];
-        NSError *parseError = nil;
         NSDictionary *appConfigsJSON = [NSJSONSerialization JSONObjectWithData:jsonData
                                                                        options:0
-                                                                         error:&parseError];
+                                                                         error:nil];
 
-        if (parseError || ![appConfigsJSON isKindOfClass:[NSDictionary class]])
+        if (![appConfigsJSON isKindOfClass:[NSDictionary class]])
         {
-            NSError *error = parseError ?: [NSError errorWithDomain:@"MSIDKeyVaultAppConfigProvider"
+            NSError *error = [NSError errorWithDomain:@"MSIDKeyVaultAppConfigProvider"
                                                                code:-1
                                                            userInfo:@{NSLocalizedDescriptionKey: @"Could not parse app configurations JSON from Key Vault secret"}];
             completionHandler(error);
@@ -162,20 +161,9 @@
     {
         if (error)
         {
-            NSMutableArray *configKeys = [NSMutableArray array];
-            for (NSString *key in [appConfigs allKeys])
-            {
-                if (![key hasPrefix:@"__comment"])
-                {
-                    [configKeys addObject:key];
-                }
-            }
-            NSString *availableKeys = [configKeys componentsJoinedByString:@", "];
-            NSString *message = [NSString stringWithFormat:@"App config key '%@' not found in Key Vault JSON. Available keys: %@",
-                                 appConfigKey, availableKeys];
             *error = [NSError errorWithDomain:@"MSIDKeyVaultAppConfigProvider"
                                          code:-1
-                                     userInfo:@{NSLocalizedDescriptionKey: message}];
+                                     userInfo:@{NSLocalizedDescriptionKey: @"Requested app configuration key not found in Key Vault JSON"}];
         }
         return nil;
     }
@@ -186,7 +174,7 @@
 
     if (createError)
     {
-        NSLog(@"[MSIDKeyVaultAppConfigProvider] Failed to create app config from JSON: %@", createError.localizedDescription);
+        NSLog(@"[MSIDKeyVaultAppConfigProvider] Failed to create app config from JSON");
         if (error)
         {
             *error = createError;
