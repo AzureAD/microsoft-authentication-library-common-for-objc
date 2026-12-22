@@ -1,4 +1,5 @@
 ## [TBD]
+* [patch] [bugfix]: Add partial DUNA resume destination protection (AB#3858456) (#2044)
 * Add typed caller-key DPoP validation, key-isolated access-token caching and broker-only iOS acquisition behind the default-off `enable_dpop` rollout flight, retaining fail-closed browser messaging and deferring macOS transport and persistence support.
 * Forward `webauthn` on embedded Intune enrollment redirects only when present in the initial authorize URL (removing hardcoded `webauthn=1`), preserve initial browser capabilities across DUNA `switch_browser_resume`, and gate `switch_browser` forwarding plus `Sec-MS-AppId` header injection behind `enable_mobile_onboarding_duna` (default OFF).
 * Use the registered `pop` JOSE type for proof-of-possession signed HTTP requests.
