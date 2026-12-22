@@ -30,6 +30,7 @@
 #import "MSIDWebResponseOperationFactory.h"
 #import "MSIDConstants.h"
 #import "MSIDFlightManager.h"
+#import "MSIDAADAuthority.h"
 
 @interface MSIDSwitchBrowserResumeOperation()
 
@@ -105,7 +106,31 @@
         }
     }
     
-    webRequestConfiguration.startURL = [[NSURL alloc] initWithString:self.switchBrowserResumeResponse.actionUri];
+    NSURL *resumeURL = [NSURL URLWithString:self.switchBrowserResumeResponse.actionUri];
+    BOOL allowedResumeURL =
+        [resumeURL.scheme.lowercaseString isEqualToString:@"https"] &&
+        resumeURL.host.length > 0 &&
+        resumeURL.user == nil &&
+        resumeURL.password == nil &&
+        (resumeURL.port == nil || [resumeURL.port isEqualToNumber:@443]) &&
+        [MSIDAADAuthority isRecognizedAADHost:resumeURL.host.lowercaseString];
+
+    if (!allowedResumeURL)
+    {
+        NSError *error = MSIDCreateError(MSIDErrorDomain,
+                                        MSIDErrorServerInvalidResponse,
+                                        @"Resume destination is not trusted.",
+                                        nil, nil, nil,
+                                        requestParameters.correlationId,
+                                        nil, NO);
+        if (webviewResponseCompletionBlock)
+        {
+            webviewResponseCompletionBlock(nil, error);
+        }
+        return;
+    }
+
+    webRequestConfiguration.startURL = resumeURL;
     NSMutableDictionary *customHeaders = [webRequestConfiguration.customHeaders mutableCopy] ?: [NSMutableDictionary new];
     customHeaders[@"Authorization"] = [NSString stringWithFormat:@"Bearer %@", self.switchBrowserResumeResponse.switchBrowserSessionToken];
 

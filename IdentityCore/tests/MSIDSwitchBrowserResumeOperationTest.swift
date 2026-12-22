@@ -25,6 +25,17 @@
 
 import XCTest
 
+private final class MSIDResumeGuardOauth2Factory: MSIDOauth2Factory
+{
+    var webviewFactoryAccessCount = 0
+
+    override var webviewFactory: MSIDWebviewFactory!
+    {
+        webviewFactoryAccessCount += 1
+        return nil
+    }
+}
+
 final class MSIDSwitchBrowserResumeOperationTest: XCTestCase 
 {
     lazy var validSwitchBrowserResumeResponse: MSIDSwitchBrowserResumeResponse? = {
@@ -41,12 +52,14 @@ final class MSIDSwitchBrowserResumeOperationTest: XCTestCase
     
     override func setUpWithError() throws
     {
-        // Put setup code here. This method is called before the invocation of each test method in the class.
+        let flightProvider = MSIDFlightManagerMockProvider()
+        flightProvider.boolForKeyContainer = [MSID_FLIGHT_SUPPORT_STATE_DUNA_CBA: true]
+        MSIDFlightManager.sharedInstance().flightProvider = flightProvider
     }
 
     override func tearDownWithError() throws 
     {
-        // Put teardown code here. This method is called after the invocation of each test method in the class.
+        MSIDFlightManager.sharedInstance().flightProvider = nil
     }
 
     func testInit_withValidResponse_shouldInit() throws
@@ -82,5 +95,98 @@ final class MSIDSwitchBrowserResumeOperationTest: XCTestCase
             XCTAssertEqual((error as NSError).domain, MSIDErrorDomain)
             XCTAssertEqual((error as NSError).userInfo["MSIDErrorDescriptionKey"] as? String, "MSIDSwitchBrowserResumeResponse is required for creating MSIDSwitchBrowserResumeOperation")
         }
+    }
+
+    func testInvoke_whenResumeDestinationIsNotAllowed_shouldRejectBeforeChangingConfiguration() throws
+    {
+        let destinations = [
+            "some_uri",
+            "https://[",
+            "https:///resume",
+            "http://login.microsoftonline.com/resume",
+            "https://untrusted.example/resume",
+            "https://login.microsoftonline.com.untrusted.example/resume",
+            "https://login.microsoftonline.com@untrusted.example/resume",
+            "https://user@login.microsoftonline.com/resume",
+            "https://user:password@login.microsoftonline.com/resume",
+            "https://login.microsoftonline.com:444/resume"
+        ]
+
+        for destination in destinations
+        {
+            try verifyResumeDestination(destination, allowed: false)
+        }
+    }
+
+    func testInvoke_whenResumeDestinationIsRecognizedHttpsHost_shouldContinue() throws
+    {
+        let destinations = [
+            "https://login.microsoftonline.com/resume",
+            "HTTPS://LOGIN.MICROSOFTONLINE.COM:443/resume",
+            "https://login.microsoftonline.us/resume",
+            "https://login.chinacloudapi.cn/resume",
+            "https://login.microsoftonline.de/resume"
+        ]
+
+        for destination in destinations
+        {
+            try verifyResumeDestination(destination, allowed: true)
+        }
+    }
+
+    private func verifyResumeDestination(_ destination: String, allowed: Bool) throws
+    {
+        var components = URLComponents(string: "msauth.com.microsoft.msaltestapp://auth/switch_browser_resume")!
+        components.queryItems = [
+            URLQueryItem(name: "action_uri", value: destination),
+            URLQueryItem(name: "code", value: "synthetic-session-marker")
+        ]
+        let response = try MSIDSwitchBrowserResumeResponse(url: XCTUnwrap(components.url),
+                                                          redirectUri: "msauth.com.microsoft.msaltestapp://auth",
+                                                          requestState: nil,
+                                                          context: nil)
+        response.parent = try XCTUnwrap(validSwitchBrowserResumeResponse?.parent)
+        let operation = try MSIDSwitchBrowserResumeOperation(response: response)
+        let configuration = MSIDAuthorizeWebRequestConfiguration()
+        let originalURL = URL(string: "https://original.example/authorize")!
+        let originalHeaders = ["x-test": "synthetic-custom-marker"]
+        configuration.startURL = originalURL
+        configuration.customHeaders = originalHeaders
+        let factory = MSIDResumeGuardOauth2Factory()
+        var completionCount = 0
+
+        operation.invoke(with: MSIDInteractiveTokenRequestParameters(),
+                         webRequestConfiguration: configuration,
+                         oauthFactory: factory,
+                         decidePolicyForBrowserActionBlock: nil)
+        { result, error in
+            completionCount += 1
+            XCTAssertNil(result, destination)
+            let error = error as NSError?
+            XCTAssertEqual(error?.domain, MSIDErrorDomain, destination)
+            if allowed
+            {
+                // The test factory returns nil to stop before starting a browser session.
+                XCTAssertEqual(error?.code, MSIDErrorCode.internal.rawValue, destination)
+            }
+            else
+            {
+                XCTAssertEqual(error?.code, MSIDErrorCode.serverInvalidResponse.rawValue, destination)
+                XCTAssertEqual(error?.userInfo["MSIDErrorDescriptionKey"] as? String,
+                               "Resume destination is not trusted.", destination)
+            }
+        } authorizationCodeCompletionBlock: { _, _, _ in
+            XCTFail("Unexpected authorization-code completion for \(destination)")
+        }
+
+        XCTAssertEqual(completionCount, 1, destination)
+        XCTAssertEqual(factory.webviewFactoryAccessCount, allowed ? 1 : 0, destination)
+        XCTAssertEqual(configuration.startURL, allowed ? URL(string: destination) : originalURL, destination)
+        var expectedHeaders = originalHeaders
+        if allowed
+        {
+            expectedHeaders["Authorization"] = "Bearer synthetic-session-marker"
+        }
+        XCTAssertEqual(configuration.customHeaders, expectedHeaders, destination)
     }
 }
