@@ -27,6 +27,7 @@
 
 #import "MSIDClientCredentialHelper.h"
 #if TARGET_OS_OSX
+#import "MSIDAutomationNetwork.h"
 #import "MSIDKeyVaultAccountProvider.h"
 #endif
 

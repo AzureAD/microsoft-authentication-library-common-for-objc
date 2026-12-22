@@ -25,6 +25,27 @@ import Foundation
 
 class Network {
     static let apiVersion = "2016-10-01"
+
+#if os(macOS)
+    class func makeSession(_ configuration: URLSessionConfiguration) -> URLSession {
+        return URLSession(configuration: configuration)
+    }
+#endif
+
+    class func send(_ request: URLRequest, session: URLSession? = nil,
+                    completion: @escaping @Sendable (Data?, URLResponse?, Error?) -> Void) {
+#if os(macOS)
+        if let session = session {
+            session.dataTask(with: request, completionHandler: completion).resume()
+        } else {
+            let owned = makeSession(MSIDAutomationEphemeralConfiguration())
+            owned.dataTask(with: request, completionHandler: completion).resume()
+            owned.finishTasksAndInvalidate()
+        }
+#else
+        (session ?? URLSession.shared).dataTask(with: request, completionHandler: completion).resume()
+#endif
+    }
     
     struct SecretInfo : Codable {
         let id: String
@@ -50,7 +71,7 @@ class Network {
         req.addValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         
         print("Getting secret list")
-        URLSession.shared.dataTask(with: req) { (data, response, error) in
+        send(req) { (data, response, error) in
             if let error = error {
                 print("Key Vault secret list request failed")
                 completion(.Failure(error))
@@ -58,7 +79,7 @@ class Network {
             }
             print("Parsing secrets")
             completion(processSecretListJson(data!))
-        }.resume()
+        }
     }
     
     private class func processSecretList(_ result:Result<[SecretInfo]>) -> Result<[URL]> {
@@ -118,7 +139,7 @@ class Network {
         if isolatedSession == nil {
             print("Getting Key Vault secret")
         }
-        (isolatedSession ?? URLSession.shared).dataTask(with: req) { (data, response, error) in
+        send(req, session: isolatedSession) { (data, response, error) in
             // Using sync here allows the operation to occur on our current thread without
             // requiring further thread switching
             if let error = error {
@@ -142,7 +163,7 @@ class Network {
             case .Success(let value) : completion(.Success(Secret(url, value.value, value.attributes.created, value.attributes.updated)))
             case .Failure(let error) : completion(.Failure(isolatedSession == nil ? error : InvalidSecretValue()))
             }
-        }.resume()
+        }
     }
     
     internal class func secretURL(_ id: String) -> URL? {

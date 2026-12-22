@@ -41,26 +41,45 @@ def verify_catalog(work):
     lib = base / "ui_tests_lib"
     sources = [lib / "keyvault" / (name + ".swift") for name in
                ("Result", "AuthHeader", "KeyVaultError", "Authentication", "Secret", "Network")]
-    sources.append(lib / "MSIDAutomationCatalogDiscovery.swift")
+    catalog = lib / "MSIDAutomationCatalogDiscovery.swift"
     env = dict(PATH="/usr/bin:/bin", HOME=str(work), TMPDIR=str(work))
     offline = ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny network*)"]
     options = ["-swift-version", "5", "-import-objc-header", lib / "MSIDAutomation-Bridging-Header.h"]
-    subprocess.run([*offline, "/usr/bin/swiftc", "-typecheck", *options, *sources, lib / "KeyvaultAuthentication.swift"],
+    subprocess.run([*offline, "/usr/bin/swiftc", "-typecheck", *options, *sources, catalog, lib / "KeyvaultAuthentication.swift"],
                    env=env, cwd=work, stdin=subprocess.DEVNULL, check=True, timeout=120)
-    fixtures = b"\n".join(source.read_bytes() for source in [*sources, base / "MSIDCatalogDiscoveryFixtures.swift"])
-    result = subprocess.run([*offline, "/usr/bin/swift", *options, "-"], input=fixtures, env=env, cwd=work,
+    # Compile the fixture so bridged Objective-C inline functions use native selector dispatch.
+    main = work / "main.swift"
+    main.write_bytes((base / "MSIDCatalogDiscoveryFixtures.swift").read_bytes())
+    binary = work / "catalog-fixture"
+    subprocess.run([*offline, "/usr/bin/swiftc", *options, *sources, catalog, main, "-o", binary],
+                   env=env, cwd=work, check=True, timeout=120)
+    result = subprocess.run([*offline, binary], stdin=subprocess.DEVNULL, env=env, cwd=work,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+    expected = [b"Getting Key Vault authentication configuration", b"Getting Key Vault secret"] * 2
+    expected += [b"Getting secret list", b"Parsing secrets"] * 2
     if result.returncode or result.stdout.splitlines() != [
-        b"Getting Key Vault authentication configuration", b"Getting Key Vault secret", b"catalog_fixture_scenarios=36"
+        *expected, b"Failed to parse Key Vault secret list", b"catalog_fixture_scenarios=36"
     ]:
         raise SystemExit("fixture=failed stage=catalog")
+    # Catalyst executes the actual os(iOS) networking branch without booting an iOS simulator.
+    binary = work / "ios-session-fixture"
+    subprocess.run([*offline, "/usr/bin/swiftc", "-target", os.uname().machine + "-apple-ios16.0-macabi",
+                    *options, *sources, main, "-o", binary], env=env, cwd=work, check=True, timeout=120)
+    result = subprocess.run([*offline, binary], stdin=subprocess.DEVNULL, env=env, cwd=work,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+    if result.returncode or result.stdout.splitlines() != [
+        b"Getting Key Vault authentication configuration", b"Getting Key Vault secret",
+        b"Getting secret list", b"Parsing secrets", b"ios_shared_requests=3"
+    ]:
+        raise SystemExit("fixture=failed stage=ios_sessions")
     for mode in ("MSID_FIXTURE_NATIVE", "MSID_FIXTURE_OLD_MAC_SDK", "MSID_FIXTURE_IOS_POLICY"):
         binary = work / "import-policy"
         subprocess.run([*offline, "/usr/bin/clang", "-fobjc-arc", "-framework", "Foundation", "-framework", "Security",
                         "-mmacosx-version-min=12.0", "-D" + mode, base / "MSIDAutomationCertificateImportFixture.m",
                         "-o", binary], env=env, cwd=work, check=True, timeout=120)
         subprocess.run([*offline, binary], env=env, cwd=work, check=True, timeout=30)
-    print("catalog_fixture_scenarios=36 diagnostic_canaries=not_emitted import_policy_fixtures=3")
+    print("catalog_fixture_scenarios=36 diagnostic_canaries=not_emitted import_policy_fixtures=3 "
+          "owned_requests=6 borrowed_requests=3 ios_shared_requests=3")
 
 
 def verify(work, unsigned):
@@ -126,16 +145,16 @@ def verify(work, unsigned):
                  *deps, "-lresolv", "-lsqlite3", "-lc++", "-L", dev / "Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/macosx",
                  "-Wl,-rpath," + str(frameworks), "-o", binary])
     output = run("tests", ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny network*)", dev / "usr/bin/xctest", bundle])
-    if b"Executed 10 tests, with 0 failures" not in output or b"fixture-response-detail" in output:
+    if b"Executed 11 tests, with 0 failures" not in output or b"fixture-response-detail" in output:
         raise SystemExit("fixture=failed stage=evidence")
-    print("isolated_transport_tests=10 diagnostic_canary=not_emitted signer=" + ("unsigned" if unsigned else "fixture_p12"))
+    print("isolated_transport_tests=10 ordinary_token_session_tests=1 diagnostic_canary=not_emitted signer=" + ("unsigned" if unsigned else "fixture_p12"))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--unsigned", action="store_true", help="use a test-only assertion; do not generate or sign with a key")
-    mode.add_argument("--catalog-only", action="store_true", help="type-check and interpret offline Key Vault fixtures; no product build or signing")
+    mode.add_argument("--catalog-only", action="store_true", help="run offline Key Vault fixtures; no Xcode product build or signing identity")
     args = parser.parse_args()
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="msid-discovery.") as private:

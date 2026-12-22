@@ -22,6 +22,7 @@
 // THE SOFTWARE.
 
 #import "MSIDClientCredentialHelper.h"
+#import "MSIDAutomationNetwork.h"
 #import "MSIDAutomationPKCS12Import.h"
 #import "NSData+MSIDExtensions.h"
 #import "MSIDJWTHelper.h"
@@ -201,14 +202,14 @@
 }
 
 #if TARGET_OS_OSX
++ (NSURLSession *)tokenSessionWithConfiguration:(NSURLSessionConfiguration *)configuration
+{
+    return [NSURLSession sessionWithConfiguration:configuration];
+}
+
 + (NSURLSessionConfiguration *)discoverySessionConfiguration
 {
-    NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
-    config.URLCache = nil;
-    config.URLCredentialStorage = nil;
-    config.HTTPCookieStorage = nil;
-    config.HTTPShouldSetCookies = NO;
-    config.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+    NSURLSessionConfiguration *config = MSIDAutomationEphemeralConfiguration();
     config.timeoutIntervalForResource = 35;
     return config;
 }
@@ -267,7 +268,11 @@
     NSString *tokenEndpoint = [NSString stringWithFormat:@"%@/oauth2/token", authorityString];
     NSURLRequest *request = [self tokenRequestForEndpoint:[NSURL URLWithString:tokenEndpoint] postParameters:postParams];
     
+#if TARGET_OS_OSX
+    NSURLSession *session = [self tokenSessionWithConfiguration:MSIDAutomationEphemeralConfiguration()];
+#else
     NSURLSession *session = [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.defaultSessionConfiguration];
+#endif
     
     [[session dataTaskWithRequest:request
                 completionHandler:^(NSData * _Nullable data,
@@ -332,7 +337,9 @@
           }
           
       }] resume];
-    
+#if TARGET_OS_OSX
+    [session finishTasksAndInvalidate];
+#endif
 }
 
 + (NSString *)clientCertificateAssertionForAudience:(NSString *)audience

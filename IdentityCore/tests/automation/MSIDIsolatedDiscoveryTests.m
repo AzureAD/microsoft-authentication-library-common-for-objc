@@ -39,6 +39,20 @@ static NSString * const MSIDFixtureResource = @"api://00000000-0000-0000-0000-00
 static NSString * const MSIDFixtureStarted = @"MSIDFixtureStarted";
 static NSString * const MSIDFixtureStopped = @"MSIDFixtureStopped";
 
+@interface MSIDFixtureInvalidation : NSObject <NSURLSessionDelegate>
+@property (nonatomic) XCTestExpectation *invalidated;
+@end
+
+@implementation MSIDFixtureInvalidation
+- (void)URLSession:(NSURLSession *)session didBecomeInvalidWithError:(NSError *)error
+{
+    XCTAssertNil(error);
+    [self.invalidated fulfill];
+}
+@end
+
+static MSIDFixtureInvalidation *MSIDTokenSessionObserver;
+
 static BOOL MSIDUseUnsignedFixture(void)
 {
     return [NSProcessInfo.processInfo.environment[@"MSID_DISCOVERY_UNSIGNED_FIXTURE"] isEqual:@"1"];
@@ -102,7 +116,12 @@ static NSDictionary *MSIDFixtureClaims(NSString *assertion)
     NSURL *url = self.request.URL;
     NSInteger status = 400;
     NSString *body = @"fixture-response-detail";
-    if ([self.request.HTTPMethod isEqual:@"POST"] && [@[@"authority.example", @"authority.invalid"] containsObject:url.host])
+    if ([url.host isEqual:@"token-session.invalid"] && [self.request.HTTPMethod isEqual:@"POST"])
+    {
+        status = 200;
+        body = @"{\"access_token\":\"noncredential\",\"token_type\":\"Bearer\",\"expires_in\":\"3600\"}";
+    }
+    else if ([self.request.HTTPMethod isEqual:@"POST"] && [@[@"authority.example", @"authority.invalid"] containsObject:url.host])
     {
         NSData *data = self.request.HTTPBody;
         NSInputStream *stream = self.request.HTTPBodyStream;
@@ -198,6 +217,22 @@ static NSDictionary *MSIDFixtureClaims(NSString *assertion)
     [self.client URLProtocol:self didReceiveResponse:reply cacheStoragePolicy:NSURLCacheStorageNotAllowed];
     [self.client URLProtocol:self didLoadData:[body dataUsingEncoding:NSUTF8StringEncoding]];
     [self.client URLProtocolDidFinishLoading:self];
+}
+@end
+
+@interface MSIDFixtureTokenHelper : MSIDClientCredentialHelper
+@end
+
+@implementation MSIDFixtureTokenHelper
++ (NSURLSession *)tokenSessionWithConfiguration:(NSURLSessionConfiguration *)config
+{
+    XCTAssertNil(config.URLCache);
+    XCTAssertNil(config.HTTPCookieStorage);
+    XCTAssertNil(config.URLCredentialStorage);
+    XCTAssertFalse(config.HTTPShouldSetCookies);
+    XCTAssertEqual(config.requestCachePolicy, NSURLRequestReloadIgnoringLocalCacheData);
+    config.protocolClasses = @[MSIDFixtureURLProtocol.class];
+    return [NSURLSession sessionWithConfiguration:config delegate:MSIDTokenSessionObserver delegateQueue:nil];
 }
 @end
 
@@ -376,6 +411,26 @@ static NSDictionary *MSIDFixtureClaims(NSString *assertion)
     XCTAssertNil(config.URLCredentialStorage);
     XCTAssertFalse(config.HTTPShouldSetCookies);
     XCTAssertEqual(config.requestCachePolicy, NSURLRequestReloadIgnoringLocalCacheData);
+}
+
+- (void)testOrdinaryTokenRequest_finishesOwnedSessionOnSuccessAndTransportError
+{
+    for (NSString *scenario in @[@"success", @"timeout"])
+    {
+        BOOL success = [scenario isEqual:@"success"];
+        XCTestExpectation *done = [self expectationWithDescription:@"ordinary token response"];
+        MSIDTokenSessionObserver = [MSIDFixtureInvalidation new];
+        MSIDTokenSessionObserver.invalidated = [self expectationWithDescription:@"owned session invalidated"];
+        NSString *authority = [@"https://token-session.invalid/" stringByAppendingString:scenario];
+        [MSIDFixtureTokenHelper getAccessTokenForAuthority:authority resource:MSIDFixtureResource clientId:MSIDFixtureClient
+                                         clientCredential:@"fixture-only" completionHandler:^(NSString *token, NSError *error)
+        {
+            XCTAssertTrue(success ? [token isEqual:@"noncredential"] && !error : !token && error.code == NSURLErrorTimedOut);
+            [done fulfill];
+        }];
+        [self waitForExpectations:@[done, MSIDTokenSessionObserver.invalidated] timeout:5];
+        MSIDTokenSessionObserver = nil;
+    }
 }
 
 - (void)testQuery_whenOnlyOneOriginIsAFixture_shouldRejectBeforeTokenOrAccountRequest

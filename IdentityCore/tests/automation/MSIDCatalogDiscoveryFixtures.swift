@@ -74,6 +74,7 @@ private let token = Reply(url: endpoint, status: 200, data: Data("fixture-respon
 private let bearer = "fixture-bearer-canary"
 private var scenarios = 0
 
+#if os(macOS)
 private func check(_ replies: [Reply], marker: Bool? = nil, error: MSIDAutomationCatalogDiscoveryErrorCode? = nil,
                    wrongTokenTarget: Bool = false, input: String = catalogID, expectedURL: URL = catalog) {
     let config = URLSessionConfiguration.ephemeral
@@ -168,19 +169,104 @@ private let privateError = NSError(domain: "private-domain", code: 123,
 private let diagnostic = Secret.requestError(privateError)
 precondition(!diagnostic.description.contains("private-") && diagnostic.userInfo[NSUnderlyingErrorKey] == nil)
 
-// Exercise the two logging branches used outside isolated discovery with in-process replies.
-precondition(URLProtocol.registerClass(FixtureProtocol.self))
-FixtureProtocol.replies = [Reply(url: privateSecret.url, status: 401), Reply(url: privateSecret.url, status: 200)]
+private final class FixtureInvalidation: NSObject, URLSessionDelegate {
+    let invalidated = DispatchSemaphore(value: 0)
+
+    func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
+        precondition(error == nil)
+        invalidated.signal()
+    }
+}
+
+private final class FixtureNetwork: Network {
+    static let observer = FixtureInvalidation()
+
+    override class func makeSession(_ configuration: URLSessionConfiguration) -> URLSession {
+        precondition(configuration.urlCache == nil && configuration.urlCredentialStorage == nil &&
+                     configuration.httpCookieStorage == nil && !configuration.httpShouldSetCookies)
+        precondition(configuration.requestCachePolicy == .reloadIgnoringLocalCacheData)
+        configuration.protocolClasses = [FixtureProtocol.self]
+        return URLSession(configuration: configuration, delegate: observer, delegateQueue: nil)
+    }
+}
+
 private let complete = DispatchSemaphore(value: 0)
-Authentication.getAuthParams(privateSecret.url) { result in
+private func checkOwnedRequest(_ reply: Reply, _ run: () -> Void) {
+    FixtureProtocol.replies = [reply]
+    run()
+    precondition(complete.wait(timeout: .now() + 5) == .success && FixtureProtocol.replies.isEmpty)
+    precondition(FixtureNetwork.observer.invalidated.wait(timeout: .now() + 5) == .success, "owned session not invalidated")
+}
+
+for valid in [false, true] {
+    let empty = Reply(url: privateSecret.url, status: 200)
+    checkOwnedRequest(valid ? challenge(at: privateSecret.url) : empty) {
+        Authentication.getAuthParams(privateSecret.url, network: FixtureNetwork.self) { result in
+            if case .Success = result { precondition(valid) } else { precondition(!valid) }
+            complete.signal()
+        }
+    }
+    checkOwnedRequest(valid ? catalogReply([:], at: privateSecret.url) : empty) {
+        FixtureNetwork.getSecret(privateSecret.url, bearer) { result in
+            if case .Success = result { precondition(valid) } else { precondition(!valid) }
+            complete.signal()
+        }
+    }
+}
+
+// Reuse the cached challenge, but service both list requests with fixture data.
+Authentication.authCallback = { _, _, callback in callback(.Success(bearer)) }
+for valid in [true, false] {
+    let list = Reply(url: privateSecret.url, status: 200, data: Data((valid ? "{\"value\":[]}" : "{}").utf8))
+    checkOwnedRequest(list) {
+        FixtureNetwork.getSecretList(privateSecret.url) { result in
+            if case .Success(let urls) = result { precondition(valid && urls.isEmpty) } else { precondition(!valid) }
+            complete.signal()
+        }
+    }
+}
+
+// Both helpers must leave supplied sessions usable, even after a failed request.
+private let borrowedConfig = URLSessionConfiguration.ephemeral
+borrowedConfig.protocolClasses = [FixtureProtocol.self]
+private let borrowedObserver = FixtureInvalidation()
+private let borrowed = URLSession(configuration: borrowedConfig, delegate: borrowedObserver, delegateQueue: nil)
+FixtureProtocol.replies = [Reply(url: catalog, status: 401), catalogReply([:], at: catalog), challenge()]
+Authentication.getAuthParams(catalog, isolatedSession: borrowed) { result in
     guard case .Failure = result else { preconditionFailure("expected missing challenge") }
     complete.signal()
 }
 precondition(complete.wait(timeout: .now() + 5) == .success)
-Network.getSecret(privateSecret.url, "fixture-bearer") { result in
-    guard case .Failure = result else { preconditionFailure("expected invalid response") }
+Network.getSecret(catalog, bearer, isolatedSession: borrowed) { result in
+    guard case .Success = result else { preconditionFailure("borrowed session unavailable") }
+    complete.signal()
+}
+precondition(complete.wait(timeout: .now() + 5) == .success)
+Authentication.getAuthParams(catalog, isolatedSession: borrowed) { result in
+    guard case .Success = result else { preconditionFailure("borrowed session unavailable") }
     complete.signal()
 }
 precondition(complete.wait(timeout: .now() + 5) == .success && FixtureProtocol.replies.isEmpty)
-URLProtocol.unregisterClass(FixtureProtocol.self)
+borrowed.finishTasksAndInvalidate()
+precondition(borrowedObserver.invalidated.wait(timeout: .now() + 5) == .success)
 print("catalog_fixture_scenarios=\(scenarios)")
+#elseif os(iOS)
+// A globally registered URLProtocol intercepts the shared session, not custom ephemeral sessions.
+precondition(URLProtocol.registerClass(FixtureProtocol.self))
+private let done = DispatchSemaphore(value: 0)
+FixtureProtocol.replies = [challenge(), catalogReply([:]), Reply(url: catalog, status: 200, data: Data("{\"value\":[]}".utf8))]
+Authentication.authCallback = { _, _, callback in callback(.Success(bearer)) }
+Secret.get(URL(string: catalogID)!) { result in
+    guard case .Success = result else { preconditionFailure("expected shared challenge and secret requests") }
+    done.signal()
+}
+precondition(done.wait(timeout: .now() + 5) == .success)
+Secret.getList(catalog) { result in
+    guard case .Success(let urls) = result, urls.isEmpty else { preconditionFailure("expected shared list request") }
+    done.signal()
+}
+precondition(done.wait(timeout: .now() + 5) == .success && FixtureProtocol.replies.isEmpty)
+precondition(FixtureProtocol.requests.count == 3)
+URLProtocol.unregisterClass(FixtureProtocol.self)
+print("ios_shared_requests=3")
+#endif

@@ -60,11 +60,12 @@ public class Authentication {
         throw KeyVaultError.BearerChallengeMissingRequiredParameter
     }
     
-    internal class func getAuthParams(_ server:URL, isolatedSession: URLSession? = nil, _ completion: @escaping (Result<AuthParameters>) -> Void) {
+    internal class func getAuthParams(_ server:URL, isolatedSession: URLSession? = nil, network: Network.Type = Network.self,
+                                      _ completion: @escaping (Result<AuthParameters>) -> Void) {
         if isolatedSession == nil {
             print("Getting Key Vault authentication configuration")
         }
-        (isolatedSession ?? URLSession.shared).dataTask(with: server) { (_, response, error) in
+        network.send(URLRequest(url: server), session: isolatedSession) { (_, response, error) in
             if let error = error {
                 completion(.Failure(error))
                 return
@@ -97,7 +98,7 @@ public class Authentication {
                 completion(.Failure(err))
                 return
             }
-        }.resume()
+        }
     }
     
     internal class func getToken(_ server:URL, _ completion: @escaping (Result<String>) -> Void) {
