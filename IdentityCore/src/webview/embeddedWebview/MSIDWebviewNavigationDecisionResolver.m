@@ -208,10 +208,14 @@
 
     // Add enrollment-specific parameters.
     allQueryParams[MSID_IN_APP_KEY] = @"true";
-    if (embeddedWebviewController)
+    if (embeddedWebviewController.enableMobileOnboardingDuna)
     {
         [self appendBrowserCapabilitiesToParameters:allQueryParams
                           embeddedWebviewController:embeddedWebviewController];
+    }
+    else
+    {
+        allQueryParams[MSID_OAUTH2_WEBAUTHN_QUERY_PARAM] = @"1";
     }
     
     // Re-attach intuneDeviceId from keychain if it was captured during a prior
@@ -638,13 +642,10 @@
         params[MSID_OAUTH2_WEBAUTHN_QUERY_PARAM] = webauthn;
     }
 
-    if (embeddedWebviewController.enableMobileOnboardingDuna)
+    NSString *switchBrowser = capabilityParams[MSID_BROWSER_RESPONSE_SWITCH_BROWSER];
+    if ([switchBrowser isKindOfClass:NSString.class] && switchBrowser.length > 0)
     {
-        NSString *switchBrowser = capabilityParams[MSID_BROWSER_RESPONSE_SWITCH_BROWSER];
-        if ([switchBrowser isKindOfClass:NSString.class] && switchBrowser.length > 0)
-        {
-            params[MSID_BROWSER_RESPONSE_SWITCH_BROWSER] = switchBrowser;
-        }
+        params[MSID_BROWSER_RESPONSE_SWITCH_BROWSER] = switchBrowser;
     }
 }
 

@@ -1635,7 +1635,7 @@
     XCTAssertEqualObjects([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:decision.request.URL].firstObject.value, @"1");
 }
 
-- (void)testEnrollURL_whenDunaRolloutDisabled_forwardsOnlyPresentWebAuthnWithoutSwitchBrowser
+- (void)testEnrollURL_whenDunaRolloutDisabled_usesLegacyWebAuthnDespiteAdvertisedZero
 {
     self.flightProvider.boolForKeyContainer = @{
         MSID_FLIGHT_ENABLE_MOBILE_ONBOARDING_DUNA: @YES
@@ -1643,7 +1643,7 @@
 
     MSIDInteractiveRequestParameters *context = [MSIDInteractiveRequestParameters new];
     context.isNewMobileOnboardingFlow = YES;
-    NSURL *startURL = [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?webauthn=1&switch_browser=1"];
+    NSURL *startURL = [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?webauthn=0&switch_browser=1"];
     MSIDOAuth2EmbeddedWebviewController *controller =
         [[MSIDOAuth2EmbeddedWebviewController alloc] initWithStartURL:startURL
                                                                endURL:[NSURL URLWithString:@"endurl://host"]
@@ -1670,7 +1670,7 @@
     XCTAssertEqual([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:decision.request.URL].count, 0);
 }
 
-- (void)testEnrollURL_whenDunaRolloutDisabledAndStartURLLacksWebAuthn_doesNotHardcodeWebAuthn
+- (void)testEnrollURL_whenDunaRolloutDisabledAndStartURLLacksWebAuthn_usesLegacyWebAuthn
 {
     MSIDInteractiveRequestParameters *context = [MSIDInteractiveRequestParameters new];
     context.isNewMobileOnboardingFlow = YES;
@@ -1696,11 +1696,11 @@
                                                                  additionalHeaders:nil];
 
     XCTAssertEqual(decision.type, MSIDWebviewNavigationDecisionLoadRequest);
-    XCTAssertEqual([self queryItemsNamed:MSID_OAUTH2_WEBAUTHN_QUERY_PARAM inURL:decision.request.URL].count, 0);
+    XCTAssertEqualObjects([self queryItemsNamed:MSID_OAUTH2_WEBAUTHN_QUERY_PARAM inURL:decision.request.URL].firstObject.value, @"1");
     XCTAssertEqual([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:decision.request.URL].count, 0);
 }
 
-- (void)testEnrollURL_whenEmbeddedWebviewControllerIsNil_doesNotHardcodeWebAuthn
+- (void)testEnrollURL_whenEmbeddedWebviewControllerIsNil_usesLegacyWebAuthn
 {
     NSURLComponents *outerComponents = [NSURLComponents new];
     outerComponents.scheme = MSID_SCHEME_MSAUTH;
@@ -1714,7 +1714,7 @@
                                                                  additionalHeaders:nil];
 
     XCTAssertEqual(decision.type, MSIDWebviewNavigationDecisionLoadRequest);
-    XCTAssertEqual([self queryItemsNamed:MSID_OAUTH2_WEBAUTHN_QUERY_PARAM inURL:decision.request.URL].count, 0);
+    XCTAssertEqualObjects([self queryItemsNamed:MSID_OAUTH2_WEBAUTHN_QUERY_PARAM inURL:decision.request.URL].firstObject.value, @"1");
     XCTAssertEqual([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:decision.request.URL].count, 0);
 }
 
