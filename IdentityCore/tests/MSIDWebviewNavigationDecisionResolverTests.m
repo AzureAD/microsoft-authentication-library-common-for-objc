@@ -46,6 +46,50 @@
 #import "MSIDTestSwizzle.h"
 #import "MSIDFlightManager.h"
 #import "MSIDFlightManagerMockProvider.h"
+#import "MSIDAuthorizeWebRequestConfiguration.h"
+#import "MSIDInteractiveTokenRequestParameters.h"
+#import "MSIDSwitchBrowserResponse.h"
+#import "MSIDSwitchBrowserResumeResponse.h"
+#import "MSIDSwitchBrowserResumeOperation.h"
+#import "MSIDAADWebviewFactory.h"
+#import "MSIDOauth2Factory.h"
+
+@interface MSIDTestCapturingWebviewFactory : MSIDAADWebviewFactory
+
+@property (nonatomic) MSIDOAuth2EmbeddedWebviewController *capturedController;
+
+@end
+
+@implementation MSIDTestCapturingWebviewFactory
+
+- (NSObject<MSIDWebviewInteracting> *)webViewWithConfiguration:(MSIDBaseWebRequestConfiguration *)configuration
+                                             requestParameters:(__unused MSIDInteractiveRequestParameters *)requestParameters
+                          externalDecidePolicyForBrowserAction:(MSIDExternalDecidePolicyForBrowserActionBlock)externalDecidePolicyForBrowserAction
+                                                       context:(id<MSIDRequestContext>)context
+{
+    self.capturedController = (MSIDOAuth2EmbeddedWebviewController *)[self embeddedWebviewFromConfiguration:configuration
+                                                                                              customWebview:nil
+                                                                       externalDecidePolicyForBrowserAction:externalDecidePolicyForBrowserAction
+                                                                                                    context:context];
+    return nil;
+}
+
+@end
+
+@interface MSIDTestCapturingOauth2Factory : MSIDOauth2Factory
+
+@property (nonatomic) MSIDTestCapturingWebviewFactory *capturingWebviewFactory;
+
+@end
+
+@implementation MSIDTestCapturingOauth2Factory
+
+- (MSIDWebviewFactory *)webviewFactory
+{
+    return self.capturingWebviewFactory;
+}
+
+@end
 
 @interface MSIDWebviewNavigationDecisionResolverTests : XCTestCase
 
@@ -1552,6 +1596,336 @@
     NSArray<NSString *> *steps = [builder msidStampedStepIds];
     XCTAssertTrue([steps containsObject:MSIDOnboardingBlobStepSSOExtensionUnavailable]);
     XCTAssertTrue([steps containsObject:MSIDOnboardingBlobStepMdmEnrollmentCompletionRetryStarted]);
+}
+
+#pragma mark - Mobile onboarding Duna rollout & capabilities
+
+- (void)testEnrollURL_whenDunaRolloutEnabled_forwardsBrowserCapabilitiesFromStartURL
+{
+    // Even if ECS flips mid-flow, the resolver must reuse the controller's snapshotted property.
+    self.flightProvider.boolForKeyContainer = @{
+        MSID_FLIGHT_ENABLE_MOBILE_ONBOARDING_DUNA: @NO
+    };
+
+    MSIDInteractiveRequestParameters *context = [MSIDInteractiveRequestParameters new];
+    context.isNewMobileOnboardingFlow = YES;
+    NSURL *startURL = [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?webauthn=1&switch_browser=1"];
+    MSIDOAuth2EmbeddedWebviewController *controller =
+        [[MSIDOAuth2EmbeddedWebviewController alloc] initWithStartURL:startURL
+                                                               endURL:[NSURL URLWithString:@"endurl://host"]
+                                                              webview:nil
+                                                        customHeaders:nil
+                                                       platfromParams:nil
+                                                              context:context];
+    controller.enableMobileOnboardingDuna = YES;
+
+    NSURLComponents *outerComponents = [NSURLComponents new];
+    outerComponents.scheme = MSID_SCHEME_MSAUTH;
+    outerComponents.host = MSID_MDM_ENROLL_HOST;
+    outerComponents.queryItems = @[
+        [NSURLQueryItem queryItemWithName:MSID_INTUNE_URL_KEY value:@"https://portal.manage.microsoft.com/enroll"]
+    ];
+
+    MSIDWebviewNavigationDecision *decision = [self.resolver resolveDecisionForURL:outerComponents.URL
+                                                         embeddedWebviewController:controller
+                                                                 additionalHeaders:nil];
+
+    XCTAssertEqual(decision.type, MSIDWebviewNavigationDecisionLoadRequest);
+    XCTAssertEqualObjects([self queryItemsNamed:MSID_OAUTH2_WEBAUTHN_QUERY_PARAM inURL:decision.request.URL].firstObject.value, @"1");
+    XCTAssertEqualObjects([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:decision.request.URL].firstObject.value, @"1");
+}
+
+- (void)testEnrollURL_whenDunaRolloutDisabled_forwardsOnlyPresentWebAuthnWithoutSwitchBrowser
+{
+    self.flightProvider.boolForKeyContainer = @{
+        MSID_FLIGHT_ENABLE_MOBILE_ONBOARDING_DUNA: @YES
+    };
+
+    MSIDInteractiveRequestParameters *context = [MSIDInteractiveRequestParameters new];
+    context.isNewMobileOnboardingFlow = YES;
+    NSURL *startURL = [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?webauthn=1&switch_browser=1"];
+    MSIDOAuth2EmbeddedWebviewController *controller =
+        [[MSIDOAuth2EmbeddedWebviewController alloc] initWithStartURL:startURL
+                                                               endURL:[NSURL URLWithString:@"endurl://host"]
+                                                              webview:nil
+                                                        customHeaders:nil
+                                                       platfromParams:nil
+                                                              context:context];
+    // Default enableMobileOnboardingDuna is NO.
+    XCTAssertFalse(controller.enableMobileOnboardingDuna);
+
+    NSURLComponents *outerComponents = [NSURLComponents new];
+    outerComponents.scheme = MSID_SCHEME_MSAUTH;
+    outerComponents.host = MSID_MDM_ENROLL_HOST;
+    outerComponents.queryItems = @[
+        [NSURLQueryItem queryItemWithName:MSID_INTUNE_URL_KEY value:@"https://portal.manage.microsoft.com/enroll"]
+    ];
+
+    MSIDWebviewNavigationDecision *decision = [self.resolver resolveDecisionForURL:outerComponents.URL
+                                                         embeddedWebviewController:controller
+                                                                 additionalHeaders:nil];
+
+    XCTAssertEqual(decision.type, MSIDWebviewNavigationDecisionLoadRequest);
+    XCTAssertEqualObjects([self queryItemsNamed:MSID_OAUTH2_WEBAUTHN_QUERY_PARAM inURL:decision.request.URL].firstObject.value, @"1");
+    XCTAssertEqual([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:decision.request.URL].count, 0);
+}
+
+- (void)testEnrollURL_whenDunaRolloutDisabledAndStartURLLacksWebAuthn_doesNotHardcodeWebAuthn
+{
+    MSIDInteractiveRequestParameters *context = [MSIDInteractiveRequestParameters new];
+    context.isNewMobileOnboardingFlow = YES;
+    NSURL *startURL = [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?switch_browser=1"];
+    MSIDOAuth2EmbeddedWebviewController *controller =
+        [[MSIDOAuth2EmbeddedWebviewController alloc] initWithStartURL:startURL
+                                                               endURL:[NSURL URLWithString:@"endurl://host"]
+                                                              webview:nil
+                                                        customHeaders:nil
+                                                       platfromParams:nil
+                                                              context:context];
+    controller.enableMobileOnboardingDuna = NO;
+
+    NSURLComponents *outerComponents = [NSURLComponents new];
+    outerComponents.scheme = MSID_SCHEME_MSAUTH;
+    outerComponents.host = MSID_MDM_ENROLL_HOST;
+    outerComponents.queryItems = @[
+        [NSURLQueryItem queryItemWithName:MSID_INTUNE_URL_KEY value:@"https://portal.manage.microsoft.com/enroll"]
+    ];
+
+    MSIDWebviewNavigationDecision *decision = [self.resolver resolveDecisionForURL:outerComponents.URL
+                                                         embeddedWebviewController:controller
+                                                                 additionalHeaders:nil];
+
+    XCTAssertEqual(decision.type, MSIDWebviewNavigationDecisionLoadRequest);
+    XCTAssertEqual([self queryItemsNamed:MSID_OAUTH2_WEBAUTHN_QUERY_PARAM inURL:decision.request.URL].count, 0);
+    XCTAssertEqual([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:decision.request.URL].count, 0);
+}
+
+- (void)testEnrollURL_whenEmbeddedWebviewControllerIsNil_doesNotHardcodeWebAuthn
+{
+    NSURLComponents *outerComponents = [NSURLComponents new];
+    outerComponents.scheme = MSID_SCHEME_MSAUTH;
+    outerComponents.host = MSID_MDM_ENROLL_HOST;
+    outerComponents.queryItems = @[
+        [NSURLQueryItem queryItemWithName:MSID_INTUNE_URL_KEY value:@"https://portal.manage.microsoft.com/enroll"]
+    ];
+
+    MSIDWebviewNavigationDecision *decision = [self.resolver resolveDecisionForURL:outerComponents.URL
+                                                         embeddedWebviewController:nil
+                                                                 additionalHeaders:nil];
+
+    XCTAssertEqual(decision.type, MSIDWebviewNavigationDecisionLoadRequest);
+    XCTAssertEqual([self queryItemsNamed:MSID_OAUTH2_WEBAUTHN_QUERY_PARAM inURL:decision.request.URL].count, 0);
+    XCTAssertEqual([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:decision.request.URL].count, 0);
+}
+
+- (void)testEnrollURL_whenPrimaryAppDoesNotAdvertiseWebAuthn_doesNotAddWebAuthn
+{
+    MSIDInteractiveRequestParameters *context = [MSIDInteractiveRequestParameters new];
+    context.isNewMobileOnboardingFlow = YES;
+    NSURL *startURL = [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?switch_browser=1"];
+    MSIDOAuth2EmbeddedWebviewController *controller =
+        [[MSIDOAuth2EmbeddedWebviewController alloc] initWithStartURL:startURL
+                                                               endURL:[NSURL URLWithString:@"endurl://host"]
+                                                              webview:nil
+                                                        customHeaders:nil
+                                                       platfromParams:nil
+                                                              context:context];
+    controller.enableMobileOnboardingDuna = YES;
+
+    NSURLComponents *outerComponents = [NSURLComponents new];
+    outerComponents.scheme = MSID_SCHEME_MSAUTH;
+    outerComponents.host = MSID_MDM_ENROLL_HOST;
+    outerComponents.queryItems = @[
+        [NSURLQueryItem queryItemWithName:MSID_INTUNE_URL_KEY value:@"https://portal.manage.microsoft.com/enroll"]
+    ];
+
+    MSIDWebviewNavigationDecision *decision = [self.resolver resolveDecisionForURL:outerComponents.URL
+                                                         embeddedWebviewController:controller
+                                                                 additionalHeaders:nil];
+
+    XCTAssertEqual(decision.type, MSIDWebviewNavigationDecisionLoadRequest);
+    XCTAssertEqual([self queryItemsNamed:MSID_OAUTH2_WEBAUTHN_QUERY_PARAM inURL:decision.request.URL].count, 0);
+    XCTAssertEqualObjects([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:decision.request.URL].firstObject.value, @"1");
+}
+
+- (void)testEnrollURL_whenPrimaryAppAdvertisesNoCapabilities_doesNotAddBrowserCapabilities
+{
+    MSIDInteractiveRequestParameters *context = [MSIDInteractiveRequestParameters new];
+    context.isNewMobileOnboardingFlow = YES;
+    NSURL *startURL = [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=third-party-app&scope=openid"];
+    MSIDOAuth2EmbeddedWebviewController *controller =
+        [[MSIDOAuth2EmbeddedWebviewController alloc] initWithStartURL:startURL
+                                                               endURL:[NSURL URLWithString:@"endurl://host"]
+                                                              webview:nil
+                                                        customHeaders:nil
+                                                       platfromParams:nil
+                                                              context:context];
+    controller.enableMobileOnboardingDuna = YES;
+
+    NSURLComponents *outerComponents = [NSURLComponents new];
+    outerComponents.scheme = MSID_SCHEME_MSAUTH;
+    outerComponents.host = MSID_MDM_ENROLL_HOST;
+    outerComponents.queryItems = @[
+        [NSURLQueryItem queryItemWithName:MSID_INTUNE_URL_KEY value:@"https://portal.manage.microsoft.com/enroll"]
+    ];
+
+    MSIDWebviewNavigationDecision *decision = [self.resolver resolveDecisionForURL:outerComponents.URL
+                                                         embeddedWebviewController:controller
+                                                                 additionalHeaders:nil];
+
+    XCTAssertEqual(decision.type, MSIDWebviewNavigationDecisionLoadRequest);
+    XCTAssertEqual([self queryItemsNamed:MSID_OAUTH2_WEBAUTHN_QUERY_PARAM inURL:decision.request.URL].count, 0);
+    XCTAssertEqual([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:decision.request.URL].count, 0);
+}
+
+- (void)testEnrollURL_afterSwitchBrowserResumeReplacesStartURL_preservesInitialBrowserCapabilities
+{
+    self.flightProvider.boolForKeyContainer = @{
+        MSID_FLIGHT_ENABLE_MOBILE_ONBOARDING_DUNA: @YES
+    };
+
+    NSString *redirectUri = @"msauth://redirect";
+    NSURL *initialStartURL = [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=test-client&webauthn=1&switch_browser=1"];
+    MSIDAuthorizeWebRequestConfiguration *config = [[MSIDAuthorizeWebRequestConfiguration alloc]
+        initWithStartURL:initialStartURL
+          endRedirectUri:redirectUri
+                    pkce:nil
+                   state:@"state"
+      ignoreInvalidState:NO
+              ssoContext:nil];
+
+    NSError *error = nil;
+    MSIDSwitchBrowserResponse *parentResponse = [[MSIDSwitchBrowserResponse alloc]
+        initWithURL:[NSURL URLWithString:@"msauth://redirect/switch_browser?action_uri=https%3A%2F%2Flogin.microsoftonline.com%2Faction&code=session_token"]
+        redirectUri:redirectUri
+       requestState:nil
+            context:nil
+              error:&error];
+    XCTAssertNotNil(parentResponse);
+    XCTAssertNil(error);
+
+    MSIDSwitchBrowserResumeResponse *resumeResponse = [[MSIDSwitchBrowserResumeResponse alloc]
+        initWithURL:[NSURL URLWithString:@"msauth://redirect/switch_browser_resume?action_uri=https%3A%2F%2Flogin.microsoftonline.com%2Fresume&code=resume_token"]
+        redirectUri:redirectUri
+       requestState:nil
+            context:nil
+              error:&error];
+    XCTAssertNotNil(resumeResponse);
+    XCTAssertNil(error);
+    resumeResponse.parentResponse = parentResponse;
+
+    MSIDSwitchBrowserResumeOperation *resumeOperation = [[MSIDSwitchBrowserResumeOperation alloc] initWithResponse:resumeResponse error:&error];
+    XCTAssertNotNil(resumeOperation);
+    XCTAssertNil(error);
+
+    MSIDTestCapturingWebviewFactory *capturingWebviewFactory = [MSIDTestCapturingWebviewFactory new];
+    MSIDTestCapturingOauth2Factory *oauthFactory = [MSIDTestCapturingOauth2Factory new];
+    oauthFactory.capturingWebviewFactory = capturingWebviewFactory;
+
+    MSIDInteractiveTokenRequestParameters *requestParams = [MSIDInteractiveTokenRequestParameters new];
+    requestParams.isNewMobileOnboardingFlow = YES;
+
+    [resumeOperation invokeWithRequestParameters:requestParams
+                         webRequestConfiguration:config
+                                    oauthFactory:oauthFactory
+               decidePolicyForBrowserActionBlock:nil
+                  webviewResponseCompletionBlock:^(__unused MSIDWebviewResponse *response, __unused NSError *resumeError) {}
+                authorizationCodeCompletionBlock:^(__unused MSIDAuthorizationCodeResult *result, __unused NSError *authError, __unused MSIDWebviewResponse *wpjResponse) {}];
+
+    // Confirm MSIDSwitchBrowserResumeOperation replaced startURL with action_uri (no capability params).
+    XCTAssertEqualObjects(config.startURL.absoluteString, @"https://login.microsoftonline.com/resume");
+    MSIDOAuth2EmbeddedWebviewController *resumedController = capturingWebviewFactory.capturedController;
+    XCTAssertNotNil(resumedController);
+    XCTAssertEqualObjects(resumedController.startURL.absoluteString, @"https://login.microsoftonline.com/resume");
+
+    NSURLComponents *outerComponents = [NSURLComponents new];
+    outerComponents.scheme = MSID_SCHEME_MSAUTH;
+    outerComponents.host = MSID_MDM_ENROLL_HOST;
+    outerComponents.queryItems = @[
+        [NSURLQueryItem queryItemWithName:MSID_INTUNE_URL_KEY value:@"https://portal.manage.microsoft.com/enroll"]
+    ];
+
+    MSIDWebviewNavigationDecision *decision = [self.resolver resolveDecisionForURL:outerComponents.URL
+                                                         embeddedWebviewController:resumedController
+                                                                 additionalHeaders:nil];
+
+    XCTAssertEqual(decision.type, MSIDWebviewNavigationDecisionLoadRequest);
+    XCTAssertEqualObjects([self queryItemsNamed:MSID_OAUTH2_WEBAUTHN_QUERY_PARAM inURL:decision.request.URL].firstObject.value, @"1");
+    XCTAssertEqualObjects([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:decision.request.URL].firstObject.value, @"1");
+}
+
+- (void)testEnrollURL_afterSwitchBrowserResume_doesNotReadCapabilitiesFromResumeActionUri
+{
+    self.flightProvider.boolForKeyContainer = @{
+        MSID_FLIGHT_ENABLE_MOBILE_ONBOARDING_DUNA: @YES
+    };
+
+    NSString *redirectUri = @"msauth://redirect";
+    NSURL *initialStartURL = [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=test-client"];
+    MSIDAuthorizeWebRequestConfiguration *config = [[MSIDAuthorizeWebRequestConfiguration alloc]
+        initWithStartURL:initialStartURL
+          endRedirectUri:redirectUri
+                    pkce:nil
+                   state:@"state"
+      ignoreInvalidState:NO
+              ssoContext:nil];
+
+    // Even if action_uri carried capability query params, empty initialBrowserCapabilities must prevent fallback.
+    config.startURL = [NSURL URLWithString:@"https://login.microsoftonline.com/resume?webauthn=1&switch_browser=1"];
+
+    MSIDAADWebviewFactory *factory = [MSIDAADWebviewFactory new];
+    MSIDOAuth2EmbeddedWebviewController *resumedController = (MSIDOAuth2EmbeddedWebviewController *)[factory embeddedWebviewFromConfiguration:config
+                                                                                                                                customWebview:nil
+                                                                                                         externalDecidePolicyForBrowserAction:nil
+                                                                                                                                      context:nil];
+    XCTAssertNotNil(resumedController.initialBrowserCapabilities);
+    XCTAssertEqual(resumedController.initialBrowserCapabilities.count, 0);
+
+    NSURLComponents *outerComponents = [NSURLComponents new];
+    outerComponents.scheme = MSID_SCHEME_MSAUTH;
+    outerComponents.host = MSID_MDM_ENROLL_HOST;
+    outerComponents.queryItems = @[
+        [NSURLQueryItem queryItemWithName:MSID_INTUNE_URL_KEY value:@"https://portal.manage.microsoft.com/enroll"]
+    ];
+
+    MSIDWebviewNavigationDecision *decision = [self.resolver resolveDecisionForURL:outerComponents.URL
+                                                         embeddedWebviewController:resumedController
+                                                                 additionalHeaders:nil];
+
+    XCTAssertEqual(decision.type, MSIDWebviewNavigationDecisionLoadRequest);
+    XCTAssertEqual([self queryItemsNamed:MSID_OAUTH2_WEBAUTHN_QUERY_PARAM inURL:decision.request.URL].count, 0);
+    XCTAssertEqual([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:decision.request.URL].count, 0);
+}
+
+- (void)testComplianceURL_whenDunaRolloutEnabled_doesNotForwardBrowserCapabilitiesFromStartURL
+{
+    MSIDInteractiveRequestParameters *context = [MSIDInteractiveRequestParameters new];
+    context.isNewMobileOnboardingFlow = YES;
+    NSURL *startURL = [NSURL URLWithString:@"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?webauthn=1&switch_browser=1"];
+    MSIDOAuth2EmbeddedWebviewController *controller =
+        [[MSIDOAuth2EmbeddedWebviewController alloc] initWithStartURL:startURL
+                                                               endURL:[NSURL URLWithString:@"endurl://host"]
+                                                              webview:nil
+                                                        customHeaders:nil
+                                                       platfromParams:nil
+                                                              context:context];
+    controller.enableMobileOnboardingDuna = YES;
+
+    NSURLComponents *outerComponents = [NSURLComponents new];
+    outerComponents.scheme = MSID_SCHEME_MSAUTH;
+    outerComponents.host = MSID_COMPLIANCE_HOST;
+    outerComponents.queryItems = @[
+        [NSURLQueryItem queryItemWithName:MSID_INTUNE_URL_KEY value:@"https://portal.manage.microsoft.com/check"]
+    ];
+
+    MSIDWebviewNavigationDecision *decision = [self.resolver resolveDecisionForURL:outerComponents.URL
+                                                         embeddedWebviewController:controller
+                                                                 additionalHeaders:nil];
+
+    XCTAssertEqual(decision.type, MSIDWebviewNavigationDecisionLoadRequest);
+    XCTAssertEqualObjects([self queryItemsNamed:MSID_IN_APP_KEY inURL:decision.request.URL].firstObject.value, @"true");
+    XCTAssertEqual([self queryItemsNamed:MSID_OAUTH2_WEBAUTHN_QUERY_PARAM inURL:decision.request.URL].count, 0);
+    XCTAssertEqual([self queryItemsNamed:MSID_BROWSER_RESPONSE_SWITCH_BROWSER inURL:decision.request.URL].count, 0);
 }
 
 @end
