@@ -40,6 +40,8 @@
 #import "MSIDWebviewInteracting.h"
 #import "MSIDSystemWebViewControllerFactory.h"
 #import "MSIDInteractiveTokenRequestParameters.h"
+#import "MSIDConstants.h"
+#import "MSIDFlightManager.h"
 
 @implementation MSIDWebviewFactory
 
@@ -130,6 +132,9 @@
 
     embeddedWebviewController.externalDecidePolicyForBrowserAction = externalDecidePolicyForBrowserAction;
     embeddedWebviewController.onboardingBlobBuilder = configuration.onboardingBlobBuilder;
+    embeddedWebviewController.initialBrowserCapabilities = configuration.initialBrowserCapabilities;
+    embeddedWebviewController.enableMobileOnboardingDuna =
+        [MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_ENABLE_MOBILE_ONBOARDING_DUNA];
 
     return embeddedWebviewController;
 }

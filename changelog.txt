@@ -1,3 +1,6 @@
+Version 2.19.3
+* When `enable_mobile_onboarding_duna` is enabled, inject `Sec-MS-AppId` and forward `webauthn` and `switch_browser` from the initial authorize URL to embedded Intune enrollment redirects, including after `switch_browser_resume`. When disabled (default), retain the legacy `webauthn=1` behavior.
+
 Version 2.19.2
 * (iOS) Resume pending broker requests in Authenticator after installation instead of reopening the App Store when the calling app returns to the foreground. (AzureAD/microsoft-authentication-library-for-objc#3160)
 
