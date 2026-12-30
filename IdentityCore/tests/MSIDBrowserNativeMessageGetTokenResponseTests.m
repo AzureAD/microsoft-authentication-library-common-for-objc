@@ -37,6 +37,9 @@
 #import "MSIDConstants.h"
 #import "MSIDFlightManager.h"
 #import "MSIDFlightManagerMockProvider.h"
+#import "MSIDAuthenticationSchemeDPoP.h"
+#import "MSIDAccessTokenDPoP.h"
+#import "MSIDBrowserNativeMessageGetTokenRequest.h"
 
 @interface MSIDTokenResponseMock : MSIDTokenResponse
 
@@ -520,6 +523,350 @@
                                                 fallbackRequestAccountUpn:nil];
 
     XCTAssertEqualObjects([response jsonDictionary], @{});
+}
+
+- (MSIDTokenResult *)dpopResult
+{
+    MSIDAuthenticationSchemeDPoP *scheme = [[MSIDAuthenticationSchemeDPoP alloc]
+        initWithSchemeParameters:@{@"token_type": @"DPoP", @"req_cnf": @"eyJraWQiOiJLZXktWCJ9"}];
+    MSIDTokenResult *result = [MSIDTokenResult new];
+    result.accessToken = scheme.accessToken;
+    result.accessToken.accessToken = @"opaque-access-token.with+unchanged/bytes";
+    return result;
+}
+
+- (MSIDAADV2TokenResponse *)dpopTokenResponse
+{
+    return [[MSIDAADV2TokenResponse alloc]
+        initWithJSONDictionary:@{@"access_token": @"opaque-access-token.with+unchanged/bytes",
+                                 @"token_type": @"dpop",
+                                 @"req_cnf": @"Key-X",
+                                 @"refresh_token": @"must-not-reach-browser"}
+                         error:nil];
+}
+
+- (void)testDPoPResponse_whenFreshCachedOrLegacy_shouldKeepActualTypeAndRawTokenWithEitherSanitizationState
+{
+    for (NSNumber *sanitize in @[@NO, @YES])
+    {
+        MSIDFlightManagerMockProvider *provider = [MSIDFlightManagerMockProvider new];
+        provider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_BROWSER_GETTOKEN_RESPONSE_SANITIZATION: sanitize};
+        MSIDFlightManager.sharedInstance.flightProvider = provider;
+        MSIDTokenResult *fresh = self.dpopResult;
+        fresh.tokenResponse = self.dpopTokenResponse;
+        MSIDTokenResult *cached = self.dpopResult;
+        MSIDBrokerOperationTokenResponse *operation = [[MSIDBrokerOperationTokenResponse alloc] initWithDeviceInfo:nil];
+        operation.tokenResponse = self.dpopTokenResponse;
+        NSArray<MSIDBrowserNativeMessageGetTokenResponse *> *responses = @[
+            [[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResult:fresh state:@"state" fallbackRequestAccountUpn:nil],
+            [[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResult:cached state:@"state" fallbackRequestAccountUpn:nil],
+            [[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResponse:operation]
+        ];
+        for (MSIDBrowserNativeMessageGetTokenResponse *response in responses)
+        {
+            NSDictionary *json = response.jsonDictionary;
+            XCTAssertNotNil(json);
+            XCTAssertEqualObjects([json[@"token_type"] lowercaseString], @"dpop");
+            XCTAssertEqualObjects(json[@"access_token"], @"opaque-access-token.with+unchanged/bytes");
+            XCTAssertNil(json[@"refresh_token"]);
+            XCTAssertNil(json[@"token_binding_key_id"]);
+        }
+        XCTAssertEqualObjects(responses[0].jsonDictionary[@"state"], @"state");
+        XCTAssertEqualObjects(responses[1].jsonDictionary[@"state"], @"state");
+    }
+}
+
+- (void)testDPoPResponse_whenNativeResponseOmitsConfirmation_shouldPreserveSupportedAbsence
+{
+    for (NSNumber *hasTypedToken in @[@NO, @YES])
+    {
+        MSIDTokenResult *result = hasTypedToken.boolValue ? self.dpopResult : [MSIDTokenResult new];
+        MSIDAADV2TokenResponse *tokenResponse = self.dpopTokenResponse;
+        tokenResponse.requestConf = nil;
+        result.tokenResponse = tokenResponse;
+        MSIDBrowserNativeMessageGetTokenResponse *response =
+        [[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResult:result state:nil fallbackRequestAccountUpn:nil];
+        XCTAssertEqualObjects(response.jsonDictionary[@"access_token"], tokenResponse.accessToken);
+        XCTAssertEqualObjects(response.jsonDictionary[@"token_type"], @"dpop");
+        XCTAssertNil(response.jsonDictionary[@"req_cnf"]);
+    }
+}
+
+- (void)testDPoPResponse_whenActualTypeKeyOrRawTokenConflicts_shouldReject
+{
+    NSArray<NSDictionary *> *invalidResponses = @[
+        @{@"token_type": @"Bearer", @"req_cnf": @"Key-X"},
+        @{@"token_type": @"Pop", @"req_cnf": @"Key-X"},
+        @{@"req_cnf": @"Key-X"},
+        @{@"token_type": @"DPoP", @"req_cnf": @"key-x"},
+        @{@"token_type": @"DPoP", @"req_cnf": @""},
+        @{@"token_type": @"DPoP", @"access_token": @"different-raw-token"}
+    ];
+    for (NSDictionary *invalid in invalidResponses)
+    {
+        NSMutableDictionary *json = [@{@"access_token": @"opaque-access-token.with+unchanged/bytes",
+                                       @"token_binding_key_id": @"Key-X"} mutableCopy];
+        [json addEntriesFromDictionary:invalid];
+        MSIDTokenResult *result = self.dpopResult;
+        result.tokenResponse = [[MSIDAADV2TokenResponse alloc] initWithJSONDictionary:json error:nil];
+        MSIDBrowserNativeMessageGetTokenResponse *response =
+        [[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResult:result state:nil fallbackRequestAccountUpn:nil];
+        XCTAssertNil(response.jsonDictionary, @"%@", invalid);
+    }
+    for (NSString *key in @[@"", @" \t"])
+    {
+        MSIDTokenResult *result = self.dpopResult;
+        result.accessToken.kid = key;
+        MSIDBrowserNativeMessageGetTokenResponse *response =
+        [[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResult:result state:nil fallbackRequestAccountUpn:nil];
+        XCTAssertNil(response.jsonDictionary);
+    }
+    for (NSString *rawToken in @[@"", @" \t"])
+    {
+        MSIDTokenResult *result = self.dpopResult;
+        result.accessToken.accessToken = rawToken;
+        MSIDBrowserNativeMessageGetTokenResponse *response =
+        [[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResult:result state:nil fallbackRequestAccountUpn:nil];
+        XCTAssertNil(response.jsonDictionary);
+    }
+}
+
+- (MSIDBrowserNativeMessageGetTokenRequest *)l1RequestWithAttestedPreference:(BOOL)attested
+{
+    NSMutableDictionary *request = [@{@"clientId": @"browser-client", @"scope": @"user.read openid profile",
+                                      @"redirectUri": @"https://contoso.com/auth", @"state": @"opaque-state",
+                                      @"nonce": @"browser-nonce", @"reqCnf": @"eyJraWQiOiJLZXktWCJ9",
+                                      @"tokenType": attested ? @"dpop+proof" : @"DPoP"} mutableCopy];
+    if (attested)
+    {
+        request[@"preferBinding"] = @"attested";
+    }
+    NSError *error = nil;
+    MSIDBrowserNativeMessageGetTokenRequest *result =
+    [[MSIDBrowserNativeMessageGetTokenRequest alloc] initWithJSONDictionary:@{@"method": @"GetToken",
+        @"sender": @"https://contoso.com", @"request": request} error:&error];
+    XCTAssertNotNil(result);
+    XCTAssertNil(error);
+    return result;
+}
+
+- (void)testDPoPL1Response_whenPublishedSDKRequestIsFreshOrCached_shouldReturnCanonicalCallerBindingWithoutProofOrRT
+{
+    for (NSNumber *sanitize in @[@NO, @YES])
+    {
+        MSIDFlightManagerMockProvider *flights = [MSIDFlightManagerMockProvider new];
+        flights.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES,
+            MSID_FLIGHT_ENABLE_BROWSER_GETTOKEN_RESPONSE_SANITIZATION: sanitize};
+        MSIDFlightManager.sharedInstance.flightProvider = flights;
+        MSIDBrowserNativeMessageGetTokenRequest *request = [self l1RequestWithAttestedPreference:YES];
+        for (NSNumber *fresh in @[@NO, @YES])
+        {
+            MSIDTokenResult *result = self.dpopResult;
+            if (fresh.boolValue)
+            {
+                result.tokenResponse = [[MSIDAADV2TokenResponse alloc] initWithJSONDictionary:@{
+                    @"access_token": result.accessToken.accessToken, @"token_type": @"DPoP",
+                    @"refresh_token": @"must-not-reach-browser", @"DPoP": @"not-a-broker-proof",
+                    @"shr": @"not-an-SHR", @"binding_attested": @"True",
+                    @"properties": @{@"token_type": @"dpop+proof", @"binding_attested": @"True"}}
+                    error:nil];
+            }
+            request.authScheme = [MSIDAuthenticationScheme new];
+            MSIDBrowserNativeMessageGetTokenResponse *response =
+            [[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResult:result request:request fallbackRequestAccountUpn:nil error:nil];
+            NSDictionary *json = response.jsonDictionary;
+            XCTAssertNotNil(json);
+            XCTAssertEqualObjects(json[@"access_token"], @"opaque-access-token.with+unchanged/bytes");
+            XCTAssertEqualObjects(json[@"state"], @"opaque-state");
+            XCTAssertEqualObjects(json[@"properties"][@"token_type"], @"DPoP");
+            XCTAssertEqualObjects(json[@"properties"][@"binding_attested"], @"False");
+            XCTAssertTrue([json[@"properties"][@"binding_attested"] isKindOfClass:NSString.class]);
+            for (NSString *key in @[@"token_type", @"refresh_token", @"DPoP", @"shr", @"binding_attested"])
+            {
+                XCTAssertNil(json[key]);
+            }
+            XCTAssertNil(json[@"properties"][@"DPoP"]);
+            XCTAssertNil(json[@"properties"][@"token_binding_key_id"]);
+        }
+    }
+}
+
+- (void)testDPoPL1Response_whenActualTypeKeyOrTokenConflicts_shouldRejectDespiteUntrustedBindingMetadata
+{
+    MSIDFlightManagerMockProvider *flights = [MSIDFlightManagerMockProvider new];
+    flights.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES};
+    MSIDFlightManager.sharedInstance.flightProvider = flights;
+    MSIDBrowserNativeMessageGetTokenRequest *request = [self l1RequestWithAttestedPreference:YES];
+    for (NSDictionary *invalid in @[
+        @{@"type": @"Bearer", @"key": @"Key-X", @"raw": @"opaque-access-token.with+unchanged/bytes"},
+        @{@"type": @"Pop", @"key": @"Key-X", @"raw": @"opaque-access-token.with+unchanged/bytes"},
+        @{@"type": @"DPoP", @"key": @"key-x", @"raw": @"opaque-access-token.with+unchanged/bytes"},
+        @{@"type": @"DPoP", @"key": @"", @"raw": @"opaque-access-token.with+unchanged/bytes"},
+        @{@"type": @"DPoP", @"key": @"Key-X", @"raw": @"different-raw-token"}
+    ])
+    {
+        MSIDTokenResult *result = self.dpopResult;
+        result.accessToken.tokenType = invalid[@"type"];
+        result.accessToken.kid = invalid[@"key"];
+        result.tokenResponse = [[MSIDAADV2TokenResponse alloc] initWithJSONDictionary:@{
+            @"access_token": invalid[@"raw"], @"token_type": @"DPoP",
+            @"token_binding_key_id": @"Key-X",
+            @"properties": @{@"token_type": @"DPoP", @"binding_attested": @"False"}} error:nil];
+        NSError *error = nil;
+        MSIDBrowserNativeMessageGetTokenResponse *response =
+        [[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResult:result request:request fallbackRequestAccountUpn:nil error:&error];
+        XCTAssertNil(response, @"%@", invalid);
+        XCTAssertEqual(error.code, MSIDErrorServerInvalidResponse);
+    }
+    MSIDTokenResult *unassociated = [MSIDTokenResult new];
+    unassociated.tokenResponse = self.dpopTokenResponse;
+    MSIDBrowserNativeMessageGetTokenResponse *response =
+    [[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResult:unassociated request:request fallbackRequestAccountUpn:nil error:nil];
+    XCTAssertNil(response);
+}
+
+- (void)testDPoPL1Response_whenPlainOrLegacyRequestIsUsed_shouldPreserveTypeWithoutInventingAttestation
+{
+    MSIDFlightManagerMockProvider *flights = [MSIDFlightManagerMockProvider new];
+    flights.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES};
+    MSIDFlightManager.sharedInstance.flightProvider = flights;
+    MSIDBrowserNativeMessageGetTokenRequest *request = [self l1RequestWithAttestedPreference:NO];
+    MSIDTokenResult *result = self.dpopResult;
+    MSIDBrowserNativeMessageGetTokenResponse *response =
+    [[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResult:result request:request fallbackRequestAccountUpn:nil error:nil];
+    XCTAssertEqualObjects(response.jsonDictionary[@"token_type"], @"DPoP");
+    XCTAssertEqualObjects(response.jsonDictionary[@"properties"][@"token_type"], @"DPoP");
+    XCTAssertNil(response.jsonDictionary[@"properties"][@"binding_attested"]);
+    MSIDBrowserNativeMessageGetTokenResponse *legacy =
+    [[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResult:result state:nil fallbackRequestAccountUpn:nil];
+    XCTAssertEqualObjects(legacy.jsonDictionary[@"token_type"], @"DPoP");
+    XCTAssertNil(legacy.jsonDictionary[@"properties"][@"binding_attested"]);
+}
+
+- (void)testDPoPL1OperationResponse_whenTrustedNativeResultCarriesActualBinding_shouldPreserveRawTokenAndCanonicalProperties
+{
+    for (NSNumber *sanitize in @[@NO, @YES])
+    {
+        MSIDFlightManagerMockProvider *flights = [MSIDFlightManagerMockProvider new];
+        flights.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES,
+            MSID_FLIGHT_ENABLE_BROWSER_GETTOKEN_RESPONSE_SANITIZATION: sanitize};
+        MSIDFlightManager.sharedInstance.flightProvider = flights;
+        for (NSNumber *attested in @[@NO, @YES])
+        {
+            MSIDBrowserNativeMessageGetTokenRequest *request = [self l1RequestWithAttestedPreference:attested.boolValue];
+            request.loginHint = @"unused-login-hint@contoso.com";
+            request.accountId = [[MSIDAccountIdentifier alloc] initWithDisplayableId:@"fallback@contoso.com"
+                                                                      homeAccountId:@"uid.utid"];
+            request.authScheme = [MSIDAuthenticationScheme new];
+            MSIDBrokerOperationTokenResponse *operation = [[MSIDBrokerOperationTokenResponse alloc] initWithDeviceInfo:nil];
+            operation.tokenResponse = self.dpopTokenResponse;
+            NSError *error = nil;
+            MSIDBrowserNativeMessageGetTokenResponse *response =
+            [[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResponse:operation request:request error:&error];
+            XCTAssertNotNil(response);
+            XCTAssertNil(error);
+            NSDictionary *json = response.jsonDictionary;
+            XCTAssertEqualObjects(json[@"access_token"], @"opaque-access-token.with+unchanged/bytes");
+            XCTAssertEqualObjects(json[@"properties"][@"token_type"], @"DPoP");
+            XCTAssertEqualObjects(json[@"properties"][@"binding_attested"], attested.boolValue ? @"False" : nil);
+            XCTAssertEqualObjects(json[@"token_type"], attested.boolValue ? nil : @"dpop");
+            XCTAssertEqualObjects(json[@"state"], @"opaque-state");
+            XCTAssertEqualObjects(json[@"account"][@"userName"], @"fallback@contoso.com");
+            XCTAssertNil(json[@"refresh_token"]);
+            XCTAssertNil(json[@"DPoP"]);
+            XCTAssertNil(json[@"shr"]);
+            XCTAssertNil(json[@"properties"][@"DPoP"]);
+        }
+    }
+}
+
+- (void)testDPoPL1OperationResponse_whenReturnedTypeKeyOrTokenIsMissingOrWrong_shouldRejectWithoutUsingCallerEcho
+{
+    MSIDFlightManagerMockProvider *flights = [MSIDFlightManagerMockProvider new];
+    flights.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES};
+    MSIDFlightManager.sharedInstance.flightProvider = flights;
+    MSIDBrowserNativeMessageGetTokenRequest *request = [self l1RequestWithAttestedPreference:YES];
+    for (NSDictionary *invalid in @[
+        @{@"token_type": @"Bearer"},
+        @{@"token_type": @"Pop"},
+        @{@"token_type": @"dpop+proof"},
+        @{@"token_type": NSNull.null},
+        @{@"req_cnf": NSNull.null},
+        @{@"req_cnf": @1},
+        @{@"req_cnf": @""},
+        @{@"req_cnf": @"key-x"},
+        @{@"req_cnf": @"eyJraWQiOiJLZXktWCJ9"},
+        @{@"access_token": @""}
+    ])
+    {
+        NSMutableDictionary *json = [@{@"token_type": @"DPoP", @"req_cnf": @"Key-X",
+                                       @"access_token": @"raw-token", @"token_binding_key_id": @"Key-X",
+                                       @"properties": @{@"binding_attested": @"False", @"token_type": @"DPoP"}} mutableCopy];
+        [json addEntriesFromDictionary:invalid];
+        MSIDBrokerOperationTokenResponse *operation = [[MSIDBrokerOperationTokenResponse alloc] initWithDeviceInfo:nil];
+        operation.tokenResponse = [[MSIDAADV2TokenResponse alloc] initWithJSONDictionary:json error:nil];
+        NSError *error = nil;
+        XCTAssertNil([[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResponse:operation request:request error:&error]);
+        XCTAssertEqual(error.code, MSIDErrorServerInvalidResponse);
+    }
+    NSError *error = nil;
+    MSIDBrokerOperationTokenResponse *empty = [[MSIDBrokerOperationTokenResponse alloc] initWithDeviceInfo:nil];
+    XCTAssertNil([[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResponse:empty request:request error:&error]);
+    XCTAssertEqual(error.code, MSIDErrorInternal);
+}
+
+- (void)testRequestAwareOperationResponse_whenBearerOrPoP_shouldKeepLegacyShapeWithoutL1Metadata
+{
+    for (NSString *type in @[@"Bearer", @"Pop"])
+    {
+        MSIDBrowserNativeMessageGetTokenRequest *request = [MSIDBrowserNativeMessageGetTokenRequest new];
+        request.state = @"legacy-state";
+        request.loginHint = @"legacy@contoso.com";
+        MSIDBrokerOperationTokenResponse *operation = [[MSIDBrokerOperationTokenResponse alloc] initWithDeviceInfo:nil];
+        operation.tokenResponse = [[MSIDAADV2TokenResponse alloc] initWithJSONDictionary:@{
+            @"token_type": type, @"access_token": @"legacy-raw-token"} error:nil];
+        NSError *error = nil;
+        MSIDBrowserNativeMessageGetTokenResponse *aware =
+        [[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResponse:operation request:request error:&error];
+        MSIDBrowserNativeMessageGetTokenResponse *legacy =
+        [[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResponse:operation];
+        legacy.state = request.state;
+        legacy.requestAccountUpn = request.loginHint;
+        XCTAssertNotNil(aware);
+        XCTAssertNil(error);
+        XCTAssertEqualObjects(aware.jsonDictionary, legacy.jsonDictionary);
+        XCTAssertNil(aware.jsonDictionary[@"properties"][@"binding_attested"]);
+        XCTAssertNil(aware.jsonDictionary[@"properties"][@"token_type"]);
+    }
+}
+
+- (void)testDPoPL1Response_whenPayloadCannotSerialize_shouldFailBothConstructorsBeforeReturningSuccess
+{
+    MSIDFlightManagerMockProvider *flights = [MSIDFlightManagerMockProvider new];
+    flights.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES,
+        MSID_FLIGHT_ENABLE_BROWSER_GETTOKEN_RESPONSE_SANITIZATION: @NO};
+    MSIDFlightManager.sharedInstance.flightProvider = flights;
+    MSIDBrowserNativeMessageGetTokenRequest *request = [self l1RequestWithAttestedPreference:YES];
+    for (NSNumber *missingPayload in @[@YES, @NO])
+    {
+        MSIDTokenResponseMock *tokenResponse = [[MSIDTokenResponseMock alloc] initWithJSONDictionary:@{
+            @"access_token": @"opaque-access-token.with+unchanged/bytes",
+            @"token_type": @"DPoP", @"req_cnf": @"Key-X"} error:nil];
+        tokenResponse.responseJson = missingPayload.boolValue ? nil : @{
+            @"access_token": tokenResponse.accessToken, @"token_type": @"DPoP", @"invalid_payload": [NSDate date]};
+        MSIDTokenResult *result = self.dpopResult;
+        result.tokenResponse = tokenResponse;
+        MSIDBrokerOperationTokenResponse *operation = [[MSIDBrokerOperationTokenResponse alloc] initWithDeviceInfo:nil];
+        operation.tokenResponse = tokenResponse;
+        NSError *canonicalError = nil;
+        XCTAssertNil([[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResult:result request:request
+                                                              fallbackRequestAccountUpn:nil error:&canonicalError]);
+        XCTAssertEqual(canonicalError.code, MSIDErrorServerInvalidResponse);
+        NSError *operationError = nil;
+        XCTAssertNil([[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResponse:operation
+                                                                                    request:request error:&operationError]);
+        XCTAssertEqual(operationError.code, MSIDErrorServerInvalidResponse);
+    }
 }
 
 @end

@@ -78,7 +78,17 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic) BOOL canShowUI;
 
 /// Authentication scheme to be used for the token request.
+/// DPoP accepts tokenType and reqCnf in the request or extraParameters; duplicates must agree.
+/// dpop+proof requires preferBinding=attested and a valid caller confirmation to select L1.
+/// Requests requiring a broker key or broker-generated proof are unsupported.
+/// Admission requires enable_browser_dpop and an enabled browser PoP path. Native receiver trust checks still apply.
 @property (nonatomic) MSIDAuthenticationScheme *authScheme;
+
+/// Validated caller-key selection, retained independently of mutable acquisition parameters.
+@property (nonatomic, readonly, nullable) MSIDAuthenticationScheme *dpopL1AuthScheme;
+
+/// The validated attested preference permits this receiver's caller-key L1 selection, not an attestation claim.
+@property (nonatomic, readonly) BOOL prefersAttestedDPoPBinding;
 
 /// Optional claims to be included in the token request.
 @property (nonatomic, nullable) MSIDClaimsRequest *claimsRequest;

@@ -79,9 +79,10 @@
 #import "MSIDIntuneInMemoryCacheDataSource.h"
 #import "MSIDIntuneEnrollmentIdsCache.h"
 #import "MSIDIntuneMAMResourcesCache.h"
+#import "MSIDFlightManager.h"
+#import "MSIDFlightManagerMockProvider.h"
 #import "MSIDAccountIdentifier.h"
 #import "MSIDConfiguration.h"
-#import "MSIDFlightManagerMockProvider.h"
 
 @interface MSIDBrokerInteractiveController ()
 + (void)setCurrentBrokerController:(MSIDBrokerInteractiveController *)currentBrokerController;
@@ -638,6 +639,10 @@ static NSString * const MSIDDPoPURLTestBrokerKey = @"BU-bLN3zTfHmyhJ325A8dJJ1tzr
         @"success": @YES
     } mutableCopy];
     [response addEntriesFromDictionary:overrides];
+    if (overrides[@"broker_nonce"] == NSNull.null)
+    {
+        [response removeObjectForKey:@"broker_nonce"];
+    }
     return response;
 }
 
@@ -1042,6 +1047,46 @@ static NSString * const MSIDDPoPURLTestBrokerKey = @"BU-bLN3zTfHmyhJ325A8dJJ1tzr
     XCTAssertEqual(self.error.code, MSIDErrorBrokerMismatchedResumeState);
     [self assertTokenCacheEmpty];
     [self assertRequestFinishedWithCompletionCount:1];
+}
+
+- (void)testCompleteAcquireToken_whenDPoPNonceIsWrongOrMissing_shouldPreserveSourcePresentNonceFlightPolicy
+{
+    MSIDFlightManagerMockProvider *flights = [MSIDFlightManagerMockProvider new];
+    MSIDFlightManager.sharedInstance.flightProvider = flights;
+    for (NSNumber *enforce in @[@NO, @YES])
+    {
+        flights.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @YES,
+                                       MSID_FLIGHT_ENFORCE_BROKER_NONCE: enforce};
+        for (NSNumber *hasSource in @[@NO, @YES])
+        {
+            for (id nonce in @[@"wrong-request-nonce", NSNull.null])
+            {
+                XCTAssertTrue([self.tokenCache clearWithContext:nil error:nil]);
+                [self startURLRequest];
+                NSURL *response = [self responseWithOverrides:@{@"broker_nonce": nonce}];
+                NSUInteger expectedCompletions = self.completionCount + 1;
+                NSString *source = hasSource.boolValue ? MSID_BROKER_APP_BUNDLE_ID : nil;
+                XCTAssertTrue([MSIDBrokerInteractiveController completeAcquireToken:response sourceApplication:source
+                                                               brokerResponseHandler:[self responseHandler]]);
+                XCTAssertFalse([MSIDBrokerInteractiveController completeAcquireToken:response sourceApplication:source
+                                                                brokerResponseHandler:[self responseHandler]]);
+                if (enforce.boolValue || !hasSource.boolValue)
+                {
+                    XCTAssertNil(self.result);
+                    XCTAssertEqual(self.error.code, MSIDErrorBrokerMismatchedResumeState);
+                    [self assertTokenCacheEmpty];
+                }
+                else
+                {
+                    XCTAssertNotNil(self.result);
+                    XCTAssertNil(self.error);
+                    XCTAssertEqualObjects(self.result.accessToken.accessToken, @"opaque-synthetic-url-access-token");
+                    XCTAssertEqualObjects(self.result.accessToken.kid, MSIDDPoPURLTestCallerKeyID);
+                }
+                [self assertRequestFinishedWithCompletionCount:expectedCompletions];
+            }
+        }
+    }
 }
 
 - (void)testCompleteAcquireToken_whenBrokerCancelsDPoPThenCallerRetries_shouldCompleteEachRequestExactlyOnce

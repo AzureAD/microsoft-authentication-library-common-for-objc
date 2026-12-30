@@ -28,6 +28,7 @@
 @class MSIDBrokerOperationBrowserNativeMessageMATSReport;
 @class MSIDBrokerOperationTokenResponse;
 @class MSIDTokenResult;
+@class MSIDBrowserNativeMessageGetTokenRequest;
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -45,9 +46,27 @@ NS_ASSUME_NONNULL_BEGIN
 /// Also carries the browser-native-message `state` echo and the fallback account UPN so a caller does
 /// not have to set those properties individually after construction. Keeps response parsing/shaping
 /// owned by this response class, depending on a single response type (`MSIDTokenResult`).
+/// DPoP retains its actual token type and raw access token, including when sanitization is enabled.
+/// Native callers validate binding against their trusted request before constructing this response;
+/// an optional response confirmation is not an independent issuer-binding certificate.
 - (instancetype _Nullable)initWithTokenResult:(nonnull MSIDTokenResult *)result
                                         state:(nullable NSString *)state
                     fallbackRequestAccountUpn:(nullable NSString *)fallbackRequestAccountUpn NS_DESIGNATED_INITIALIZER;
+
+/// Uses the parsed request's saved caller-key selection and actual typed access token to report L1.
+/// Canonical properties contain token_type=DPoP and binding_attested="False" only when requested.
+- (instancetype _Nullable)initWithTokenResult:(nonnull MSIDTokenResult *)result
+                                      request:(nonnull MSIDBrowserNativeMessageGetTokenRequest *)request
+                    fallbackRequestAccountUpn:(nullable NSString *)fallbackRequestAccountUpn
+                                        error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
+/// Requires the trusted inner operation's actual token type and key association in tokenResponse.requestConf.
+/// A request confirmation or diagnostic key ID cannot supply missing returned-key evidence.
+/// Unlike the typed-token initializer, an operation-only L1 result must carry that actual returned key.
+/// Copies request state and account UPN fallback; rejects an absent or non-JSON response payload before success.
+- (instancetype _Nullable)initWithTokenResponse:(nonnull MSIDBrokerOperationTokenResponse *)tokenResponse
+                                        request:(nonnull MSIDBrowserNativeMessageGetTokenRequest *)request
+                                          error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 
 @property (nonatomic, nullable) NSString *state;
 @property (nonatomic, nullable) NSString *requestAccountUpn;

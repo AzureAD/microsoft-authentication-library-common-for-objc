@@ -276,6 +276,9 @@ extern NSString * _Nonnull const MSID_FLIGHT_USE_AUTOLAYOUT_FOR_LOADING_INDICATO
 /// Owner: sedemche
 extern NSString * _Nonnull const MSID_FLIGHT_BROWSER_CORE_DISABLE_POP;
 
+/// Enables caller-key DPoP browser GetToken requests. Default: OFF; the browser PoP kill switch still applies.
+extern NSString * _Nonnull const MSID_FLIGHT_ENABLE_BROWSER_DPOP;
+
 /// Owner: sedemche
 extern NSString * _Nonnull const MSID_FLIGHT_BROWSER_CORE_DISABLE_CLAIMS;
 
@@ -294,6 +297,9 @@ extern NSString * _Nonnull const MSID_DOMAIN_HINT_KEY;
 extern NSString * _Nonnull const MSID_FLIGHT_ENABLE_THREAD_STARVATION;
 
 extern NSString * _Nonnull const MSID_FLIGHT_ENABLE_SKIP_BROKER_CACHE;
+
+/// Enables caller-key DPoP local acquisition and normal controller fallback. Default: OFF.
+extern NSString * _Nonnull const MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY;
 
 /// Flight to enable caching and reuse of the Broker XPC instance endpoint returned by the dispatcher.
 /// When enabled, MSIDXpcSingleSignOnProvider caches the NSXPCListenerEndpoint from the dispatcher and
