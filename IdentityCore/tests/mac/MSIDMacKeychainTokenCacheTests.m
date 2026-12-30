@@ -61,6 +61,9 @@
 #import "MSIDDIContainer.h"
 #import "MSIDLoginKeychainUtil.h"
 #import "NSDate+MSIDExtensions.h"
+#import "MSIDFlightManagerMockProvider.h"
+#import "MSIDFlightManager.h"
+#import "MSIDConstants.h"
 
 @interface MSIDMacCacheTestDefaults : NSObject
 @property (nonatomic, strong) NSMutableDictionary<NSString *, id> *values;
@@ -745,7 +748,10 @@
         MSIDMacKeychainTokenCache *cache = [[MSIDMacKeychainTokenCache alloc] initWithGroup:self.testKeychainGroup
                                                                   trustedApplications:nil
                                                                                 error:&error];
-        XCTAssertNil(cache);
+        XCTAssertNotNil(cache);
+        XCTAssertNil(error);
+        MSIDCredentialCacheItem *item = [self createDPoPAccessTokenForKey:@"Key-X"];
+        XCTAssertNil([cache tokenWithKey:[item generateCacheKey] serializer:_serializer context:nil error:&error]);
         XCTAssertEqualObjects(error, expectedError);
         XCTAssertEqual(self.memoryStorage.count, 0U);
         XCTAssertTrue([self.cacheDefaults boolForKey:@"LoginKeychainEmpty"]);
@@ -776,7 +782,10 @@
     NSDictionary *persisted = [self.memoryStorage copy];
     for (NSArray<NSString *> *storageKey in persisted)
     {
+        error = nil;
         MSIDMacKeychainTokenCache *reopened = [self openTestKeychainCache];
+        XCTAssertNotNil([reopened tokenWithKey:[dpop generateCacheKey] serializer:_serializer context:nil error:&error]);
+        XCTAssertNil(error);
         NSError *expectedError = [NSError errorWithDomain:MSIDKeychainErrorDomain code:errSecInteractionNotAllowed userInfo:nil];
         self.storageState.readErrorsByAccount = @{storageKey.firstObject: expectedError};
         error = nil;
@@ -1618,6 +1627,195 @@
 }
 #pragma mark - DPoP namespace
 
+- (void)testDPoPCredentials_whenWriteFails_shouldKeepOnlyPersistedTokensInMemory
+{
+    NSString *namespaceAccount = [NSString stringWithFormat:@"%@.caller-key-dpop-identitycore.cache.tests", _dataSource.keychainGroup];
+    NSError *expectedError = [NSError errorWithDomain:MSIDKeychainErrorDomain code:errSecAuthFailed userInfo:nil];
+
+    for (NSNumber *replaceExisting in @[@NO, @YES])
+    {
+        self.storageState.mutationErrorsByAccount = nil;
+        NSError *error = nil;
+        XCTAssertTrue([_dataSource clearWithContext:nil error:&error]);
+        MSIDCredentialCacheItem *persisted = [self createDPoPAccessTokenForKey:@"Key-X"];
+        persisted.secret = @"persisted-token";
+        XCTAssertTrue([_cache saveCredential:persisted context:nil error:&error]);
+        NSDictionary *beforeWrite = [self.memoryStorage copy];
+
+        MSIDCredentialCacheItem *candidate = [self createDPoPAccessTokenForKey:replaceExisting.boolValue ? @"Key-X" : @"Key-Y"];
+        candidate.secret = @"unsaved-token";
+        self.storageState.mutationErrorsByAccount = @{namespaceAccount: expectedError};
+        XCTAssertFalse([_cache saveCredential:candidate context:nil error:&error]);
+        XCTAssertEqualObjects(error, expectedError);
+        XCTAssertEqualObjects(self.memoryStorage, beforeWrite);
+
+        error = nil;
+        MSIDCredentialCacheItem *sameInstance = [_dataSource tokenWithKey:[candidate generateCacheKey]
+                                                               serializer:_serializer
+                                                                  context:nil
+                                                                    error:&error];
+        XCTAssertNil(error);
+        XCTAssertEqualObjects(sameInstance.secret, replaceExisting.boolValue ? persisted.secret : nil);
+        MSIDMacKeychainTokenCache *reopened = [self openTestKeychainCache];
+        MSIDCredentialCacheItem *reloaded = [reopened tokenWithKey:[candidate generateCacheKey]
+                                                      serializer:_serializer
+                                                         context:nil
+                                                           error:&error];
+        XCTAssertNil(error);
+        XCTAssertEqualObjects(reloaded.secret, sameInstance.secret);
+    }
+    self.storageState.mutationErrorsByAccount = nil;
+}
+
+- (void)testDPoPCredentials_whenAnotherCacheDeletesBinding_shouldNotResurrectItOnWrite
+{
+    for (NSNumber *keepSibling in @[@NO, @YES])
+    {
+        NSError *error = nil;
+        XCTAssertTrue([_dataSource clearWithContext:nil error:&error]);
+        MSIDCredentialCacheItem *removed = [self createDPoPAccessTokenForKey:@"Key-X"];
+        MSIDCredentialCacheItem *sibling = [self createDPoPAccessTokenForKey:@"Key-Z"];
+        XCTAssertTrue([_cache saveCredential:removed context:nil error:&error]);
+        if (keepSibling.boolValue)
+        {
+            XCTAssertTrue([_cache saveCredential:sibling context:nil error:&error]);
+        }
+        MSIDMacKeychainTokenCache *warmed = [self openTestKeychainCache];
+        XCTAssertNotNil([warmed tokenWithKey:[removed generateCacheKey] serializer:_serializer context:nil error:&error]);
+
+        MSIDMacKeychainTokenCache *other = [self openTestKeychainCache];
+        XCTAssertTrue([other removeTokensWithKey:[removed generateCacheKey] context:nil error:&error]);
+        XCTAssertEqual(self.memoryStorage.count, keepSibling.boolValue ? 1U : 0U);
+
+        MSIDCredentialCacheItem *added = [self createDPoPAccessTokenForKey:@"Key-Y"];
+        XCTAssertTrue([warmed saveToken:added key:[added generateCacheKey] serializer:_serializer context:nil error:&error]);
+        XCTAssertNil(error);
+        MSIDMacKeychainTokenCache *reopened = [self openTestKeychainCache];
+        XCTAssertNil([reopened tokenWithKey:[removed generateCacheKey] serializer:_serializer context:nil error:&error]);
+        XCTAssertEqualObjects([reopened tokenWithKey:[added generateCacheKey] serializer:_serializer context:nil error:&error].kid, added.kid);
+        if (keepSibling.boolValue)
+        {
+            XCTAssertEqualObjects([reopened tokenWithKey:[sibling generateCacheKey] serializer:_serializer context:nil error:&error].kid, sibling.kid);
+        }
+        XCTAssertNil(error);
+    }
+}
+
+- (void)testDPoPCredentials_whenFlightTurnsOff_shouldStillCleanPersistedNamespace
+{
+    id<MSIDFlightManagerInterface> previousProvider = MSIDFlightManager.sharedInstance.flightProvider;
+    MSIDFlightManagerMockProvider *provider = [MSIDFlightManagerMockProvider new];
+    MSIDFlightManager.sharedInstance.flightProvider = provider;
+    @try
+    {
+        for (NSNumber *allAccounts in @[@NO, @YES])
+        {
+            provider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @YES};
+            NSError *error = nil;
+            MSIDCredentialCacheItem *item = [self createDPoPAccessTokenForKey:@"Key-X"];
+            XCTAssertTrue([_cache saveCredential:item context:nil error:&error]);
+            XCTAssertNil(error);
+
+            provider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @NO};
+            [self.cacheDefaults setBool:YES forKey:@"LoginKeychainEmpty"];
+            MSIDMacKeychainTokenCache *reopened = [self openTestKeychainCache];
+            if (allAccounts.boolValue)
+            {
+                MSIDDefaultTokenCacheAccessor *accessor = [[MSIDDefaultTokenCacheAccessor alloc] initWithDataSource:reopened otherCacheAccessors:nil];
+                XCTAssertTrue([accessor clearCacheForAllAccountsWithContext:nil error:&error]);
+            }
+            else
+            {
+                MSIDDefaultCredentialCacheQuery *query = [MSIDDefaultCredentialCacheQuery new];
+                query.homeAccountId = item.homeAccountId;
+                query.environment = item.environment;
+                query.matchAnyCredentialType = YES;
+                XCTAssertTrue([reopened removeTokensWithKey:query context:nil error:&error]);
+            }
+            XCTAssertNil(error);
+            MSIDMacKeychainTokenCache *verified = [self openTestKeychainCache];
+            XCTAssertNil([verified tokenWithKey:[item generateCacheKey] serializer:_serializer context:nil error:&error]);
+            XCTAssertNil(error);
+            XCTAssertEqual(self.memoryStorage.count, 0U);
+        }
+    }
+    @finally
+    {
+        MSIDFlightManager.sharedInstance.flightProvider = previousProvider;
+    }
+}
+
+- (void)testDPoPCredentials_whenAdmittedRequestFlightTurnsOff_shouldFinishCacheAccess
+{
+    id<MSIDFlightManagerInterface> previousProvider = MSIDFlightManager.sharedInstance.flightProvider;
+    MSIDFlightManagerMockProvider *provider = [MSIDFlightManagerMockProvider new];
+    MSIDFlightManager.sharedInstance.flightProvider = provider;
+    @try
+    {
+        provider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @YES};
+        NSError *error = nil;
+        XCTAssertTrue([MSIDAuthenticationSchemeDPoP validateEnabledWithCorrelationID:[NSUUID UUID] error:&error]);
+        XCTAssertNil(error);
+        provider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @NO};
+
+        MSIDMacKeychainTokenCache *cache = [self openTestKeychainCache];
+        MSIDCredentialCacheItem *item = [self createDPoPAccessTokenForKey:@"Key-X"];
+        XCTAssertTrue([cache saveToken:item key:[item generateCacheKey] serializer:_serializer context:nil error:&error]);
+        XCTAssertEqualObjects([cache tokenWithKey:[item generateCacheKey] serializer:_serializer context:nil error:&error].secret, item.secret);
+        XCTAssertNil(error);
+    }
+    @finally
+    {
+        MSIDFlightManager.sharedInstance.flightProvider = previousProvider;
+    }
+}
+
+- (void)testInitialization_whenDPoPIsUnused_shouldDeferNamespaceErrorsUntilDPoPAccess
+{
+    [self.cacheDefaults setBool:YES forKey:@"LoginKeychainEmpty"];
+    NSUInteger initializations = self.storageState.initializationAttempts;
+    NSError *expectedError = [NSError errorWithDomain:MSIDKeychainErrorDomain code:errSecAuthFailed userInfo:nil];
+    self.storageState.initializationError = expectedError;
+    self.storageState.failingInitializationAttempt = initializations + 2;
+    NSError *error = nil;
+    MSIDMacKeychainTokenCache *cache = [[MSIDMacKeychainTokenCache alloc] initWithGroup:self.testKeychainGroup
+                                                                trustedApplications:nil
+                                                                              error:&error];
+    XCTAssertNotNil(cache);
+    XCTAssertNil(error);
+    XCTAssertEqual(self.storageState.initializationAttempts, initializations + 1);
+    MSIDDefaultCredentialCacheQuery *query = [MSIDDefaultCredentialCacheQuery new];
+    query.matchAnyCredentialType = YES;
+    XCTAssertEqual([cache tokensWithKey:query serializer:_serializer context:nil error:&error].count, 0U);
+    XCTAssertNil(error);
+    XCTAssertEqual(self.storageState.initializationAttempts, initializations + 1);
+
+    MSIDCredentialCacheItem *item = [self createDPoPAccessTokenForKey:@"Key-X"];
+    error = nil;
+    XCTAssertNil([cache tokenWithKey:[item generateCacheKey] serializer:_serializer context:nil error:&error]);
+    XCTAssertEqualObjects(error, expectedError);
+    self.storageState.initializationError = nil;
+}
+
+- (void)testEnumeration_whenDPoPIsUnused_shouldNotDependOnNamespaceReads
+{
+    NSError *error = nil;
+    MSIDCredentialCacheItem *bearer = [self createTestAccessTokenCacheItem];
+    XCTAssertTrue([_cache saveCredential:bearer context:nil error:&error]);
+    NSString *namespaceAccount = [NSString stringWithFormat:@"%@.caller-key-dpop-identitycore.cache.tests", _dataSource.keychainGroup];
+    self.storageState.readErrorsByAccount = @{
+        namespaceAccount: [NSError errorWithDomain:MSIDKeychainErrorDomain code:errSecAuthFailed userInfo:nil]
+    };
+    MSIDMacKeychainTokenCache *reopened = [self openTestKeychainCache];
+    MSIDDefaultCredentialCacheQuery *query = [MSIDDefaultCredentialCacheQuery new];
+    query.matchAnyCredentialType = YES;
+    NSArray<MSIDCredentialCacheItem *> *items = [reopened tokensWithKey:query serializer:_serializer context:nil error:&error];
+    XCTAssertNil(error);
+    XCTAssertEqual(items.count, 1U);
+    XCTAssertEqualObjects(items.firstObject.secret, bearer.secret);
+    self.storageState.readErrorsByAccount = nil;
+}
+
 - (void)testDPoPCredentials_whenParentBlobIsRewritten_shouldSurviveReopenAndAccountCleanup
 {
     NSError *error = nil;
@@ -1636,6 +1834,9 @@
     XCTAssertNil(error);
     [self.cacheDefaults setBool:NO forKey:@"LoginKeychainEmpty"];
     MSIDMacKeychainTokenCache *reopened = [self openTestKeychainCache];
+    MSIDCacheKey *dpopKey = [[self createDPoPAccessTokenForKey:@"Key-X"] generateCacheKey];
+    XCTAssertNotNil([reopened tokenWithKey:dpopKey serializer:_serializer context:nil error:&error]);
+    XCTAssertNil(error);
     MSIDDefaultCredentialCacheQuery *query = [MSIDDefaultCredentialCacheQuery new];
     query.homeAccountId = DEFAULT_TEST_HOME_ACCOUNT_ID;
     query.environment = @"login.microsoftonline.com";
@@ -1847,6 +2048,15 @@
 }
 
 #pragma mark - Helpers
+
+- (MSIDCredentialCacheItem *)createDPoPAccessTokenForKey:(NSString *)kid
+{
+    MSIDCredentialCacheItem *item = [self createTestAccessTokenCacheItem];
+    item.credentialType = MSIDAccessTokenDPoPType;
+    item.tokenType = @"DPoP";
+    item.kid = kid;
+    return item;
+}
 
 - (MSIDCredentialCacheItem *)createTestAccessTokenCacheItem
 {
