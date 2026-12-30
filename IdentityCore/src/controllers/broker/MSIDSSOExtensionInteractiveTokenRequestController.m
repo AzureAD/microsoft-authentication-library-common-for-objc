@@ -69,7 +69,7 @@
         }
         else if ([self shouldFallback:error])
         {
-            MSID_LOG_WITH_CTX(MSIDLogLevelInfo, self.requestParameters, @"Falling back to local controller.");
+            MSID_LOG_WITH_CTX(MSIDLogLevelInfo, self.requestParameters, @"Falling back to configured controller.");
             
             [self.fallbackController acquireToken:completionBlock];
             return;

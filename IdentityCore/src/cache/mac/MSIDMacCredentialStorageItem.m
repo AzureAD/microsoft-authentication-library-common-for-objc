@@ -355,7 +355,8 @@ static NSString *keyDelimiter = @"-";
     {
         return [[MSIDAccountMetadataCacheItem alloc] initWithJSONDictionary:itemDict error:error];
     }
-    else if([typeKey isEqualToString:MSID_ACCESS_TOKEN_WITH_AUTH_SCHEME_CACHE_TYPE])
+    else if([typeKey isEqualToString:MSID_ACCESS_TOKEN_WITH_AUTH_SCHEME_CACHE_TYPE] ||
+            [typeKey isEqualToString:MSID_DPOP_ACCESS_TOKEN_CACHE_TYPE])
     {
         return [[MSIDCredentialCacheItem alloc] initWithJSONDictionary:itemDict error:error];
     }
@@ -384,6 +385,10 @@ static NSString *keyDelimiter = @"-";
         else if (key.credentialType == MSIDAccessTokenWithAuthSchemeType)
         {
             return MSID_ACCESS_TOKEN_WITH_AUTH_SCHEME_CACHE_TYPE;
+        }
+        else if (key.credentialType == MSIDAccessTokenDPoPType)
+        {
+            return MSID_DPOP_ACCESS_TOKEN_CACHE_TYPE;
         }
     }
     else if ([itemKey isKindOfClass:[MSIDDefaultAccountCacheKey class]])

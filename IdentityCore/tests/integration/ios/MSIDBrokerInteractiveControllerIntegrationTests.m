@@ -72,6 +72,8 @@
 #import "MSIDBrokerTokenRequest.h"
 #import "MSIDBrokerResponseHandler+Internal.h"
 #import "MSIDAuthenticationSchemeDPoP.h"
+#import "MSIDAuthenticationSchemePop.h"
+#import "MSIDDefaultCredentialCacheQuery.h"
 #import "MSIDSilentController.h"
 #import "MSIDCache.h"
 #import "MSIDIntuneInMemoryCacheDataSource.h"
@@ -741,6 +743,126 @@ static NSString * const MSIDDPoPURLTestBrokerKey = @"BU-bLN3zTfHmyhJ325A8dJJ1tzr
     XCTAssertEqualObjects(cachedToken.realm, DEFAULT_TEST_UTID);
     XCTAssertEqualObjects(cachedToken.kid, MSIDDPoPURLTestCallerKeyID);
     [self assertRequestFinishedWithCompletionCount:1];
+}
+
+- (void)assertURLAuxiliaryPolicyForCases:(NSArray<NSDictionary *> *)cases
+{
+    for (NSDictionary *testCase in cases)
+    {
+        NSString *primaryType = testCase[@"primary"];
+        NSString *auxiliaryType = testCase[@"auxiliary"];
+        BOOL isDPoP = [primaryType isEqualToString:@"DPoP"];
+        BOOL cacheAuxiliary = [testCase[@"cacheAuxiliary"] boolValue];
+        XCTAssertTrue([self.tokenCache clearWithContext:nil error:nil]);
+        NSMutableDictionary *schemeParameters = [[self schemeWithKey:MSIDDPoPURLTestCallerKeyID].schemeParameters mutableCopy];
+        schemeParameters[MSID_OAUTH2_TOKEN_TYPE] = primaryType;
+        self.parameters.authScheme = isDPoP
+            ? [[MSIDAuthenticationSchemeDPoP alloc] initWithSchemeParameters:schemeParameters]
+            : [[MSIDAuthenticationSchemePop alloc] initWithSchemeParameters:schemeParameters];
+        XCTAssertNotNil(self.parameters.authScheme);
+        [self startURLRequest];
+
+        NSMutableDictionary *auxiliary = [[self responseDictionaryWithOverrides:@{
+            @"scope": @"scope.additional",
+            @"access_token": @"opaque-synthetic-url-auxiliary-token",
+            @"token_type": auxiliaryType,
+            @"req_cnf": testCase[@"key"]
+        }] mutableCopy];
+        if ([auxiliaryType isEqualToString:@"Bearer"])
+        {
+            [auxiliary removeObjectForKey:MSID_OAUTH2_REQUEST_CONFIRMATION];
+        }
+        NSString *additionalTokens = [auxiliary msidJSONSerializeWithContext:nil];
+        XCTAssertNotNil(additionalTokens);
+        NSURL *response = [self responseWithOverrides:@{
+            @"token_type": primaryType,
+            MSID_BROKER_ADDITIONAL_TOKENS_KEY: additionalTokens
+        }];
+        NSUInteger expectedCompletions = self.completionCount + 1;
+        XCTAssertTrue([MSIDBrokerInteractiveController completeAcquireToken:response
+                                                            sourceApplication:MSID_BROKER_APP_BUNDLE_ID
+                                                        brokerResponseHandler:[self responseHandler]]);
+        XCTAssertFalse([MSIDBrokerInteractiveController completeAcquireToken:response
+                                                             sourceApplication:MSID_BROKER_APP_BUNDLE_ID
+                                                         brokerResponseHandler:[self responseHandler]]);
+        XCTAssertNil(self.error, @"%@", testCase);
+        XCTAssertEqualObjects(self.result.accessToken.accessToken, @"opaque-synthetic-url-access-token");
+        XCTAssertEqualObjects(self.result.accessToken.tokenType, primaryType);
+        XCTAssertEqualObjects(self.result.accessToken.kid, MSIDDPoPURLTestCallerKeyID);
+
+        MSIDDefaultCredentialCacheQuery *query = [MSIDDefaultCredentialCacheQuery new];
+        query.matchAnyCredentialType = YES;
+        NSError *cacheError = nil;
+        NSArray<MSIDCredentialCacheItem *> *credentials =
+        [self.tokenCache.accountCredentialCache getCredentialsWithQuery:query context:nil error:&cacheError];
+        XCTAssertNotNil(credentials);
+        XCTAssertNil(cacheError);
+        NSUInteger primaryCount = 0;
+        NSUInteger auxiliaryCount = 0;
+        for (MSIDCredentialCacheItem *item in credentials)
+        {
+            BOOL isAccessToken = item.credentialType == MSIDAccessTokenType ||
+                item.credentialType == MSIDAccessTokenWithAuthSchemeType ||
+                item.credentialType == MSIDAccessTokenDPoPType;
+            if (!isAccessToken)
+            {
+                continue;
+            }
+            if ([item.secret isEqualToString:@"opaque-synthetic-url-access-token"])
+            {
+                primaryCount++;
+                XCTAssertEqual(item.credentialType, isDPoP ? MSIDAccessTokenDPoPType : MSIDAccessTokenWithAuthSchemeType);
+                XCTAssertEqualObjects(item.kid, MSIDDPoPURLTestCallerKeyID);
+            }
+            else
+            {
+                auxiliaryCount++;
+                XCTAssertTrue(cacheAuxiliary, @"A mismatching optional credential must not hide in another cache category: %@", testCase);
+                XCTAssertEqualObjects(item.secret, @"opaque-synthetic-url-auxiliary-token");
+                if ([auxiliaryType isEqualToString:@"DPoP"])
+                {
+                    XCTAssertEqual(item.credentialType, MSIDAccessTokenDPoPType);
+                    XCTAssertEqualObjects(item.kid, MSIDDPoPURLTestCallerKeyID);
+                }
+                else
+                {
+                    XCTAssertEqual(item.credentialType, MSIDAccessTokenType);
+                    XCTAssertNil(item.kid);
+                }
+            }
+        }
+        XCTAssertEqual(primaryCount, 1U);
+        XCTAssertEqual(auxiliaryCount, cacheAuxiliary ? 1U : 0U, @"%@", testCase);
+        [self assertRequestFinishedWithCompletionCount:expectedCompletions];
+    }
+}
+
+- (void)testCompleteAcquireToken_whenDPoPHasBearerURLAuxiliary_shouldContinuePrimaryWithoutCachingAuxiliary
+{
+    [self assertURLAuxiliaryPolicyForCases:@[
+        @{@"primary": @"DPoP", @"auxiliary": @"Bearer", @"key": MSIDDPoPURLTestCallerKeyID, @"cacheAuxiliary": @NO}
+    ]];
+}
+
+- (void)testCompleteAcquireToken_whenDPoPURLAuxiliaryUsesSameKey_shouldCacheBothBoundTokens
+{
+    [self assertURLAuxiliaryPolicyForCases:@[
+        @{@"primary": @"DPoP", @"auxiliary": @"DPoP", @"key": MSIDDPoPURLTestCallerKeyID, @"cacheAuxiliary": @YES}
+    ]];
+}
+
+- (void)testCompleteAcquireToken_whenPoPHasBearerURLAuxiliary_shouldPreserveLegacyOptionalPolicy
+{
+    [self assertURLAuxiliaryPolicyForCases:@[
+        @{@"primary": @"Pop", @"auxiliary": @"Bearer", @"key": MSIDDPoPURLTestCallerKeyID, @"cacheAuxiliary": @YES}
+    ]];
+}
+
+- (void)testCompleteAcquireToken_whenDPoPURLAuxiliaryKeyDiffers_shouldContinuePrimaryWithoutCachingAuxiliary
+{
+    [self assertURLAuxiliaryPolicyForCases:@[
+        @{@"primary": @"DPoP", @"auxiliary": @"DPoP", @"key": MSIDDPoPURLTestCallerKeyID.lowercaseString, @"cacheAuxiliary": @NO}
+    ]];
 }
 
 - (void)testCompleteAcquireToken_whenFlightTurnsOffAfterDispatch_shouldFinishAdmittedResponseAndCleanUpExactlyOnce

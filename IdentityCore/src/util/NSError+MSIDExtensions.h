@@ -23,6 +23,8 @@
 
 #import <Foundation/Foundation.h>
 
+@class MSIDAuthenticationScheme;
+
 typedef NS_OPTIONS(NSUInteger, MSIDErrorFilteringOptions)
 {
     MSIDErrorFilteringOptionNone                  = 0,
@@ -43,5 +45,7 @@ typedef NS_OPTIONS(NSUInteger, MSIDErrorFilteringOptions)
 - (nullable NSString *)msidSubError;
 
 - (nullable NSDictionary *)msidGetStatusCodeUserInfoFromUnderlyingErrorCode;
+
+- (BOOL)msidIsTerminalDPoPErrorForAuthScheme:(nullable MSIDAuthenticationScheme *)authScheme;
 
 @end

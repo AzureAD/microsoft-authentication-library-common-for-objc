@@ -67,6 +67,14 @@
  NOTE: init: initializes keychainGroup with defaultKeychainGroup and trustedApplications as nil.
 
  See Apple's keychain services documentation for details.
+
+ The ACL/storage implementation, defaults, and keychain utilities are resolved
+ through MSIDDIContainer before cache access. Unregistered dependencies retain
+ their native implementations; tests can inject in-memory collaborators before
+ construction, including for the DPoP namespace cache.
+ DPoP storage is opened lazily by DPoP token access or cleanup. Untyped token
+ enumeration includes that namespace only after it has been opened; legacy-only
+ cache initialization and enumeration do not probe it.
  */
 - (nullable instancetype)initWithGroup:(nullable NSString *)keychainGroup
                    trustedApplications:(nullable NSArray *)trustedApplications
