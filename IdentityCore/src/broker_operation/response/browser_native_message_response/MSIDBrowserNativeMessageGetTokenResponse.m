@@ -37,11 +37,15 @@
 #import "MSIDConstants.h"
 #import "MSIDFlightManager.h"
 #import "MSIDAuthScheme.h"
+#import "MSIDAuthenticationScheme.h"
+#import "MSIDBrowserNativeMessageGetTokenRequest.h"
 
 @interface MSIDBrowserNativeMessageGetTokenResponse()
 
 @property (nonatomic) MSIDBrokerOperationTokenResponse *operationTokenResponse;
 @property (nonatomic) MSIDTokenResult *tokenResult;
+@property (nonatomic) MSIDAuthenticationScheme *dpopL1AuthScheme;
+@property (nonatomic) BOOL prefersAttestedDPoPBinding;
 
 @end
 
@@ -84,6 +88,48 @@
     }
 
     return self;
+}
+
+- (instancetype)initWithTokenResult:(MSIDTokenResult *)result
+                            request:(MSIDBrowserNativeMessageGetTokenRequest *)request
+          fallbackRequestAccountUpn:(NSString *)fallbackRequestAccountUpn
+                              error:(NSError *__autoreleasing *)error
+{
+    if (!result.accessToken && !result.tokenResponse)
+    {
+        MSIDFillAndLogError(error, MSIDErrorInternal, @"Browser GetToken result has no token data.", request.correlationId);
+        return nil;
+    }
+    self = [self initWithTokenResult:result state:request.state fallbackRequestAccountUpn:fallbackRequestAccountUpn];
+    return [self configureL1ForRequest:request error:error] ? self : nil;
+}
+
+- (instancetype)initWithTokenResponse:(MSIDBrokerOperationTokenResponse *)tokenResponse
+                              request:(MSIDBrowserNativeMessageGetTokenRequest *)request
+                                error:(NSError *__autoreleasing *)error
+{
+    if (!tokenResponse.tokenResponse)
+    {
+        MSIDFillAndLogError(error, MSIDErrorInternal, @"Browser GetToken result has no token data.", request.correlationId);
+        return nil;
+    }
+    self = [self initWithTokenResponse:tokenResponse];
+    self.state = request.state;
+    self.requestAccountUpn = request.accountId.displayableId ?: request.loginHint;
+    return [self configureL1ForRequest:request error:error] ? self : nil;
+}
+
+- (BOOL)configureL1ForRequest:(MSIDBrowserNativeMessageGetTokenRequest *)request error:(NSError *__autoreleasing *)error
+{
+    self.dpopL1AuthScheme = [request.dpopL1AuthScheme copy];
+    self.prefersAttestedDPoPBinding = request.prefersAttestedDPoPBinding;
+    NSDictionary *payload = [self validateDPoPResponse] ? self.jsonDictionary : nil;
+    if (!payload || ![NSJSONSerialization isValidJSONObject:payload])
+    {
+        MSIDFillAndLogError(error, MSIDErrorServerInvalidResponse, @"Browser GetToken result has an invalid binding or response payload.", request.correlationId);
+        return NO;
+    }
+    return YES;
 }
 
 #pragma mark - MSIDJsonSerializable
@@ -137,6 +183,16 @@
 {
     MSIDTokenResponse *response = self.operationTokenResponse.tokenResponse ?: self.tokenResult.tokenResponse;
     MSIDAccessToken *token = self.tokenResult.accessToken;
+    BOOL matchesSelection = token
+        ? [self.dpopL1AuthScheme matchAccessTokenKeyThumbprint:token]
+        : self.operationTokenResponse &&
+          MSIDAuthSchemeTypeFromString(response.tokenType) == MSIDAuthSchemeDPoP &&
+          [response.requestConf isEqualToString:self.dpopL1AuthScheme.accessToken.kid];
+    if (self.dpopL1AuthScheme && !matchesSelection)
+    {
+        MSID_LOG_WITH_CTX(MSIDLogLevelError, nil, @"Browser DPoP result does not match the selected caller-key binding.");
+        return NO;
+    }
     BOOL isDPoP = MSIDAuthSchemeTypeFromString(response.tokenType) == MSIDAuthSchemeDPoP ||
         MSIDAuthSchemeTypeFromString(token.tokenType) == MSIDAuthSchemeDPoP ||
         token.credentialType == MSIDAccessTokenDPoPType;
@@ -167,6 +223,21 @@
         MSID_LOG_WITH_CTX(MSIDLogLevelError, nil, @"Invalid browser DPoP token result.");
     }
     return valid;
+}
+
+- (void)addDPoPBindingToResponse:(NSMutableDictionary *)response properties:(NSMutableDictionary *)properties
+{
+    if (!self.dpopL1AuthScheme)
+    {
+        return;
+    }
+    properties[MSID_OAUTH2_TOKEN_TYPE] = self.dpopL1AuthScheme.tokenType;
+    [response removeObjectsForKeys:@[@"DPoP", @"shr", @"binding_attested", MSID_OAUTH2_REFRESH_TOKEN]];
+    if (self.prefersAttestedDPoPBinding)
+    {
+        properties[@"binding_attested"] = @"False";
+        [response removeObjectForKey:MSID_OAUTH2_TOKEN_TYPE];
+    }
 }
 
 // Shapes the GetToken payload from a single canonical token result. Base OAuth fields come from the
@@ -212,6 +283,7 @@
         NSMutableDictionary *propertiesJson = [NSMutableDictionary new];
         propertiesJson[@"UPN"] = accountJson[@"userName"];
         propertiesJson[@"MATS"] = [self.matsReport jsonString];
+        [self addDPoPBindingToResponse:response properties:propertiesJson];
         response[@"properties"] = propertiesJson;
 
         return response;
@@ -321,6 +393,7 @@
     {
         propertiesJson[@"MATS"] = matsReportJson;
     }
+    [self addDPoPBindingToResponse:response properties:propertiesJson];
 
     if (tokenResponse || propertiesJson.count)
     {

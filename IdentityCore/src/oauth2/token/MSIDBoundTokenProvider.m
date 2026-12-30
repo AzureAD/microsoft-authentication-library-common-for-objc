@@ -83,7 +83,7 @@ static NSString *const MSID_BOUND_TOKEN_PROVIDER_LOG_PREFIX = @"[MSIDBoundTokenP
     if (!parameters)
     {
         MSID_LOG_WITH_CTX(MSIDLogLevelError, context, @"%@ Failed to build request parameters: %@", MSID_BOUND_TOKEN_PROVIDER_LOG_PREFIX, MSID_PII_LOG_MASKABLE(parametersError));
-        if (request.authScheme.authScheme == MSIDAuthSchemeDPoP && parametersError)
+        if ((request.dpopL1AuthScheme || request.authScheme.authScheme == MSIDAuthSchemeDPoP) && parametersError)
         {
             completionBlock(nil, parametersError);
             return;
@@ -148,7 +148,8 @@ static NSString *const MSID_BOUND_TOKEN_PROVIDER_LOG_PREFIX = @"[MSIDBoundTokenP
         completionBlock(nil, error);
         return NO;
     }
-    if (request.authScheme.authScheme == MSIDAuthSchemeDPoP)
+    MSIDAuthenticationScheme *authScheme = request.dpopL1AuthScheme ?: request.authScheme;
+    if (authScheme.authScheme == MSIDAuthSchemeDPoP)
     {
         NSError *error = nil;
         if (![MSIDAuthenticationSchemeDPoP validateEnabledWithCorrelationID:context.correlationId ?: request.correlationId error:&error])
@@ -157,7 +158,7 @@ static NSString *const MSID_BOUND_TOKEN_PROVIDER_LOG_PREFIX = @"[MSIDBoundTokenP
             return NO;
         }
     }
-    if (request.authScheme.authScheme == MSIDAuthSchemeDPoP &&
+    if (authScheme.authScheme == MSIDAuthSchemeDPoP &&
         (![MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_ENABLE_BROWSER_DPOP] ||
          [MSIDFlightManager.sharedInstance boolForKey:MSID_FLIGHT_BROWSER_CORE_DISABLE_POP]))
     {
@@ -288,10 +289,12 @@ static NSString *const MSID_BOUND_TOKEN_PROVIDER_LOG_PREFIX = @"[MSIDBoundTokenP
     {
         fallbackUpn = request.loginHint;
     }
+    NSError *initializationError = nil;
     MSIDBrowserNativeMessageGetTokenResponse *response =
     [[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResult:outcome.tokenResult
-                                                                    state:request.state
-                                                fallbackRequestAccountUpn:fallbackUpn];
+                                                                  request:request
+                                                fallbackRequestAccountUpn:fallbackUpn
+                                                                    error:&initializationError];
     NSDictionary *responseDictionary = response ? [response jsonDictionary] : nil;
     NSError *serializationError = nil;
     NSData *data = responseDictionary ? [NSJSONSerialization dataWithJSONObject:responseDictionary options:0 error:&serializationError] : nil;
@@ -311,7 +314,7 @@ static NSString *const MSID_BOUND_TOKEN_PROVIDER_LOG_PREFIX = @"[MSIDBoundTokenP
         {
             description = @"Failed to serialize bound token response.";
         }
-        NSError *responseError = MSIDCreateError(MSIDErrorDomain, MSIDErrorInternal, description,
+        NSError *responseError = initializationError ?: MSIDCreateError(MSIDErrorDomain, MSIDErrorInternal, description,
                                                  nil, nil, serializationError,
                                                  context.correlationId, nil, YES);
         completionBlock(nil, responseError);

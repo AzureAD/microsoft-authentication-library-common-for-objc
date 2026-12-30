@@ -506,21 +506,6 @@ static NSString *kLoginKeychainEmptyKey = @"LoginKeychainEmpty";
                                    (id)kSecAttrLabel: s_defaultKeychainLabel
                                    
                                    };
-        if (![self shouldUseLoginKeychain])
-        {
-            MSIDMacKeychainTokenCache *cache = [self dpopCacheWithError:error];
-            if (!cache)
-            {
-                return nil;
-            }
-            MSIDMacCredentialStorageItem *storageItem = [cache syncStorageItem:NO serializer:self.serializer context:nil error:error];
-            if (!storageItem)
-            {
-                return nil;
-            }
-            self.requiresLegacySupportingData = storageItem.count > 0;
-        }
-
         MSID_LOG_WITH_CTX(MSIDLogLevelInfo, nil, @"Init MSIDMacKeychainTokenCache with keychainGroup: %@.", [self keychainGroupLoggingName]);
     }
 
@@ -833,20 +818,23 @@ static NSString *kLoginKeychainEmptyKey = @"LoginKeychainEmpty";
     }
     [allTokens addObjectsFromArray:[sharedItem storedItemsForKey:key]];
 
-    MSIDMacKeychainTokenCache *dpopCache = [self dpopCacheWithError:error];
-    if (!dpopCache)
+    MSIDMacKeychainTokenCache *dpopCache = nil;
+    @synchronized(self)
     {
-        return nil;
+        dpopCache = self.dpopNamespaceCache;
     }
-    NSArray *dpopItems = [dpopCache getAllItemsWithKey:key context:context serializer:serializer error:error];
-    if (!dpopItems)
+    if (dpopCache)
     {
-        return nil;
-    }
-    [allTokens addObjectsFromArray:dpopItems];
-    if (dpopItems.count)
-    {
-        self.requiresLegacySupportingData = YES;
+        NSArray *dpopItems = [dpopCache getAllItemsWithKey:key context:context serializer:serializer error:error];
+        if (!dpopItems)
+        {
+            return nil;
+        }
+        [allTokens addObjectsFromArray:dpopItems];
+        if (dpopItems.count)
+        {
+            self.requiresLegacySupportingData = YES;
+        }
     }
     
     return allTokens;
@@ -859,10 +847,20 @@ static NSString *kLoginKeychainEmptyKey = @"LoginKeychainEmpty";
                         context:(id<MSIDRequestContext>)context
                      serializer:(__unused id<MSIDCacheItemSerializing>)serializer
                        isShared:(BOOL)isShared
+                      forceRead:(BOOL)forceRead
                           error:(NSError * _Nullable __autoreleasing * _Nullable)error
 {
     BOOL result = YES;
-    MSIDMacCredentialStorageItem *storageItem = [self storageItemForMutation:isShared serializer:self.serializer context:context error:error];
+    MSIDMacCredentialStorageItem *storageItem = nil;
+    if (forceRead)
+    {
+        // Broad cleanup must inspect persistence even when legacy reads were marked empty.
+        storageItem = [self syncStorageItem:isShared serializer:self.serializer context:context forMutation:YES error:error];
+    }
+    else
+    {
+        storageItem = [self storageItemForMutation:isShared serializer:self.serializer context:context error:error];
+    }
     if (!storageItem)
     {
         return NO;
@@ -911,7 +909,7 @@ static NSString *kLoginKeychainEmptyKey = @"LoginKeychainEmpty";
         if (!self.usesDPoPNamespace)
         {
             NSError *sharedError = nil;
-            if (![self removeAllMatchingTokens:key context:context serializer:self.serializer isShared:YES error:&sharedError])
+            if (![self removeAllMatchingTokens:key context:context serializer:self.serializer isShared:YES forceRead:YES error:&sharedError])
             {
                 result = NO;
                 firstError = sharedError;
@@ -928,7 +926,7 @@ static NSString *kLoginKeychainEmptyKey = @"LoginKeychainEmpty";
             }
         }
         NSError *appError = nil;
-        if (![self removeAllMatchingTokens:key context:context serializer:self.serializer isShared:NO error:&appError])
+        if (![self removeAllMatchingTokens:key context:context serializer:self.serializer isShared:NO forceRead:YES error:&appError])
         {
             result = NO;
             if (!firstError)
@@ -943,7 +941,7 @@ static NSString *kLoginKeychainEmptyKey = @"LoginKeychainEmpty";
         return result;
     }
     
-    return [self removeAllMatchingTokens:key context:context serializer:self.serializer isShared:key.isShared error:error];
+    return [self removeAllMatchingTokens:key context:context serializer:self.serializer isShared:key.isShared forceRead:NO error:error];
 }
 
 - (BOOL)requiresDPoPNamespaceForKey:(MSIDCacheKey *)key
@@ -1022,6 +1020,16 @@ static NSString *kLoginKeychainEmptyKey = @"LoginKeychainEmpty";
         }
         return nil;
     }
+    if (self.usesDPoPNamespace)
+    {
+        // Keep mutations detached from the published in-memory snapshot until saved.
+        MSIDMacCredentialStorageItem *snapshot = savedStorageItem ?: [MSIDMacCredentialStorageItem new];
+        if (!forMutation)
+        {
+            [self setStorageItem:snapshot isShared:isShared];
+        }
+        return snapshot;
+    }
     MSIDMacCredentialStorageItem *storageItem = isShared ? self.sharedStorageItem : self.appStorageItem;
     
     if (savedStorageItem)
@@ -1030,6 +1038,18 @@ static NSString *kLoginKeychainEmptyKey = @"LoginKeychainEmpty";
     }
     
     return storageItem;
+}
+
+- (void)setStorageItem:(MSIDMacCredentialStorageItem *)storageItem isShared:(BOOL)isShared
+{
+    if (isShared)
+    {
+        self.sharedStorageItem = storageItem;
+    }
+    else
+    {
+        self.appStorageItem = storageItem;
+    }
 }
 
 - (BOOL)saveStorageItem:(MSIDMacCredentialStorageItem *)storageItem
@@ -1062,6 +1082,10 @@ static NSString *kLoginKeychainEmptyKey = @"LoginKeychainEmpty";
                     attributes:query
                        context:context
                          error:error];
+    if (saved && self.usesDPoPNamespace)
+    {
+        [self setStorageItem:storageItem isShared:isShared];
+    }
     if (saved && !self.usesDPoPNamespace && storageItem.count)
     {
         [self.userDefaults setBool:NO forKey:kLoginKeychainEmptyKey];
@@ -1077,7 +1101,12 @@ static NSString *kLoginKeychainEmptyKey = @"LoginKeychainEmpty";
     [query addEntriesFromDictionary:[self primaryAttributesForItem:isShared context:context error:error]];
     query[(id)kSecAttrService] = s_defaultKeychainLabel;
     
-    return [self removeItemWithAttributes:query context:context error:error];
+    BOOL removed = [self removeItemWithAttributes:query context:context error:error];
+    if (removed && self.usesDPoPNamespace)
+    {
+        [self setStorageItem:[MSIDMacCredentialStorageItem new] isShared:isShared];
+    }
+    return removed;
 }
 
 - (MSIDMacCredentialStorageItem *)queryStorageItem:(BOOL)isShared
@@ -1096,7 +1125,8 @@ static NSString *kLoginKeychainEmptyKey = @"LoginKeychainEmpty";
 {
     MSID_TRACE;
 
-    if (![self shouldUseLoginKeychain] && !(forMutation && self.hasReadLegacyStorage))
+    // Ordinary writes are guarded by storageItemForMutation; cleanup forces a read.
+    if (![self shouldUseLoginKeychain] && !forMutation)
     {
         MSID_LOG_WITH_CTX(MSIDLogLevelWarning, context, @"Skipping login keychain read because it has been previously marked as empty on 10.15");
         return nil;

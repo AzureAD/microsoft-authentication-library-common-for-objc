@@ -69,6 +69,11 @@ static NSString * const MSIDBrowserNativeMessageChildRedirectUriKey = @"child_re
     NSString *clientId = request.clientId;
     NSString *redirectUri = request.redirectUri;
     NSMutableDictionary *extraParameters = [request.extraParameters mutableCopy];
+    if (request.dpopL1AuthScheme)
+    {
+        [extraParameters removeObjectsForKeys:@[@"tokenType", @"reqCnf", @"preferBinding",
+                                                MSID_OAUTH2_TOKEN_TYPE, MSID_OAUTH2_REQUEST_CONFIRMATION]];
+    }
     NSString *childClientId = extraParameters[MSIDBrowserNativeMessageChildClientIdKey];
     NSString *childRedirectUri = extraParameters[MSIDBrowserNativeMessageChildRedirectUriKey];
     NSString *nestedAuthBrokerClientId = nil;
@@ -93,7 +98,8 @@ static NSString * const MSIDBrowserNativeMessageChildRedirectUriKey = @"child_re
     }
 
     NSError *localError = nil;
-    MSIDAuthenticationScheme *authScheme = request.authScheme ?: [MSIDAuthenticationScheme new];
+    MSIDAuthenticationScheme *authScheme = request.dpopL1AuthScheme ?: request.authScheme;
+    authScheme = authScheme ?: [MSIDAuthenticationScheme new];
 
     // Initialize the validated core token request state, including authority, client,
     // redirect URI, scopes, authentication scheme, correlation ID, and request type.

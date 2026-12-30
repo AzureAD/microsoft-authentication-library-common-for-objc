@@ -413,4 +413,51 @@
     }
 }
 
+- (void)testNegotiatedL1_whenRawAcquirerParametersChangeTypeOrKey_shouldRejectBeforeSilentRequestOrUI
+{
+    self.flightProvider.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @YES,
+        MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES, MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES};
+    NSError *parseError = nil;
+    MSIDBrowserNativeMessageGetTokenRequest *request =
+    [[MSIDBrowserNativeMessageGetTokenRequest alloc] initWithJSONDictionary:@{
+        @"method": @"GetToken", @"sender": @"https://contoso.com",
+        @"request": @{@"clientId": @"browser-client", @"redirectUri": @"https://contoso.com/auth",
+                       @"scope": @"user.read", @"accountId": @"uid.utid", @"tokenType": @"dpop+proof",
+                       @"preferBinding": @"attested", @"reqCnf": @"eyJraWQiOiJLZXktWCJ9"}} error:&parseError];
+    XCTAssertNotNil(request);
+    XCTAssertNil(parseError);
+    request.authScheme = [MSIDAuthenticationScheme new];
+    for (MSIDAuthenticationScheme *scheme in @[
+        [MSIDAuthenticationScheme new],
+        [[MSIDAuthenticationScheme alloc] initWithSchemeParameters:request.dpopL1AuthScheme.schemeParameters],
+        [[MSIDAuthenticationSchemeDPoP alloc] initWithSchemeParameters:@{@"token_type": @"DPoP",
+                                                                        @"req_cnf": @"eyJraWQiOiJrZXkteCJ9"}]
+    ])
+    {
+        MSIDInteractiveTokenRequestParameters *parameters = [MSIDInteractiveTokenRequestParameters new];
+        parameters.authScheme = scheme;
+        for (NSNumber *interactive in @[@NO, @YES])
+        {
+            MSIDLocalSPATokenAcquirer *acquirer = [self acquirerWithResult:[MSIDTokenResult new] error:nil];
+            __block NSUInteger completions = 0;
+            MSIDSPATokenAcquirerCompletionBlock completion = ^(MSIDSPATokenAcquisitionResult *result, NSError *error)
+            {
+                completions++;
+                XCTAssertNil(result);
+                XCTAssertEqual(error.code, MSIDErrorInvalidInternalParameter);
+            };
+            if (interactive.boolValue)
+            {
+                [acquirer acquireInteractiveWithParameters:parameters request:request context:nil completionBlock:completion];
+            }
+            else
+            {
+                [acquirer acquireSilentWithParameters:parameters request:request context:nil completionBlock:completion];
+            }
+            XCTAssertEqual(completions, 1U);
+            XCTAssertNil(self.silentRequest);
+        }
+    }
+}
+
 @end

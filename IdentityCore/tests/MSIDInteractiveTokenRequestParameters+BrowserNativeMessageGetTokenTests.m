@@ -412,6 +412,160 @@ clientBrokerKeyCapabilityNotSupported:(__unused BOOL)clientBrokerKeyCapabilityNo
     XCTAssertNotNil(error);
 }
 
+- (MSIDBrowserNativeMessageGetTokenRequest *)negotiatedL1BrowserRequest
+{
+    NSString *confirmation = [@"{\"kid\":\"Key-X\",\"xms_ksl\":\"sw\"}" msidBase64UrlEncode];
+    NSDictionary *payload = @{@"method": @"GetToken", @"sender": @"https://contoso.com",
+        @"request": @{@"clientId": @"browser-client", @"redirectUri": @"https://contoso.com/auth",
+                       @"scope": @"user.read openid profile offline_access", @"accountId": @"uid.utid",
+                       @"correlationId": @"9BBCA391-33A9-4EC9-A00E-A0FBFA71013D",
+                       @"nonce": @"browser-nonce", @"state": @"opaque-browser-state",
+                       @"tokenType": @"dpop+proof", @"preferBinding": @"attested", @"reqCnf": confirmation,
+                       @"extraParameters": @{@"token_type": @"dpop+proof", @"req_cnf": confirmation,
+                                              @"tokenType": @"dpop+proof", @"reqCnf": confirmation,
+                                              @"preferBinding": @"attested", @"custom": @"value"}}};
+    NSDictionary *envelope = @{@"broker_key": @"existing-in-memory-native-transport-key",
+                                @"msg_protocol_ver": @"4", @"payload": [payload msidJSONSerializeWithContext:nil]};
+    NSError *error = nil;
+    MSIDBrokerOperationBrowserNativeMessageRequest *native =
+    [[MSIDBrokerOperationBrowserNativeMessageRequest alloc] initWithJSONDictionary:envelope error:&error];
+    XCTAssertNotNil(native);
+    XCTAssertNil(error);
+    MSIDBrowserNativeMessageGetTokenRequest *request =
+    [MSIDJsonSerializableFactory createFromJSONDictionary:native.payloadJson classType:native.method
+                                      assertKindOfClass:MSIDBrowserNativeMessageGetTokenRequest.class error:&error];
+    XCTAssertNotNil(request);
+    XCTAssertNil(error);
+    return request;
+}
+
+- (void)testBrowserDPoPL1_whenPublishedSDKRequestMapsAndSerializes_shouldUseOnlyCallerDPoPGrantAndCanonicalResponse
+{
+    MSIDBrowserNativeMessageGetTokenRequest *request = self.negotiatedL1BrowserRequest;
+    NSDictionary *originalExtras = [request.extraParameters copy];
+    NSString *confirmation = request.dpopL1AuthScheme.tokenEndpointParameters[@"req_cnf"];
+    request.authScheme = [MSIDAuthenticationScheme new];
+    MSIDInteractiveTokenRequestParameters *parameters = [self parametersForRequest:request];
+    XCTAssertEqualObjects(parameters.extraURLQueryParameters, (@{@"custom": @"value"}));
+    XCTAssertEqualObjects(request.extraParameters, originalExtras);
+    XCTAssertEqual(parameters.authScheme.class, MSIDAuthenticationSchemeDPoP.class);
+    XCTAssertEqualObjects(parameters.authScheme.tokenEndpointParameters,
+                          (@{@"token_type": @"DPoP", @"req_cnf": confirmation}));
+    NSArray<MSIDBrokerOperationTokenRequest *> *nativeRequests = @[
+        [MSIDBrowserDPoPInteractiveRequest tokenRequestWithParameters:parameters providerType:MSIDProviderTypeAADV2
+                                                       enrollmentIds:nil mamResources:nil requestSentDate:[NSDate date]],
+        [MSIDBrowserDPoPSilentRequest tokenRequestWithParameters:parameters providerType:MSIDProviderTypeAADV2
+                                                  enrollmentIds:nil mamResources:nil requestSentDate:[NSDate date]]
+    ];
+    for (MSIDBrokerOperationTokenRequest *native in nativeRequests)
+    {
+        XCTAssertEqualObjects(native.jsonDictionary[@"token_type"], @"DPoP");
+        XCTAssertEqualObjects(native.jsonDictionary[@"req_cnf"], confirmation);
+        XCTAssertEqualObjects(native.extraQueryParameters, (@{@"custom": @"value"}));
+        XCTAssertEqualObjects(native.nonce, @"browser-nonce");
+        XCTAssertEqualObjects(native.webPageUri, @"https://contoso.com");
+        XCTAssertEqualObjects(native.correlationId, request.correlationId);
+        XCTAssertNil(native.jsonDictionary[@"preferBinding"]);
+        XCTAssertNil(native.jsonDictionary[@"DPoP"]);
+    }
+
+    MSIDAADV2TokenResponse *wire = [self responseForType:@"DPoP" key:nil rawToken:@"raw-l1-fresh-and-cached"];
+    NSError *error = nil;
+    MSIDTokenResult *fresh = [[MSIDTokenResponseValidator new] validateAndSaveTokenResponse:wire
+        oauthFactory:[MSIDAADV2Oauth2Factory new] tokenCache:self.cache accountMetadataCache:nil
+        requestParameters:parameters saveSSOStateOnly:NO error:&error];
+    XCTAssertNotNil(fresh);
+    XCTAssertNil(error);
+    MSIDTokenResult *cached = [MSIDTokenResult new];
+    cached.accessToken = [self.cache getAccessTokenForAccount:request.accountId configuration:parameters.msidConfiguration
+                                                     context:parameters error:&error];
+    XCTAssertNotNil(cached.accessToken);
+    XCTAssertNil(error);
+    for (MSIDTokenResult *result in @[fresh, cached])
+    {
+        MSIDBrowserNativeMessageGetTokenResponse *response =
+        [[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResult:result request:request
+                                                  fallbackRequestAccountUpn:nil error:&error];
+        XCTAssertNotNil(response);
+        XCTAssertNil(error);
+        MSIDBrokerOperationBrowserNativeMessageResponse *native =
+        [[MSIDBrokerOperationBrowserNativeMessageResponse alloc] initWithDeviceInfo:nil];
+        native.success = YES;
+        native.operation = MSIDBrokerOperationBrowserNativeMessageRequest.operation;
+        native.payload = [response.jsonDictionary msidJSONSerializeWithContext:nil];
+        MSIDBrokerOperationBrowserNativeMessageResponse *restored =
+        [[MSIDBrokerOperationBrowserNativeMessageResponse alloc] initWithJSONDictionary:native.jsonDictionary error:&error];
+        XCTAssertNotNil(restored);
+        XCTAssertNil(error);
+        NSDictionary *json = [NSDictionary msidDictionaryFromJSONString:restored.payload];
+        XCTAssertEqualObjects(json[@"access_token"], @"raw-l1-fresh-and-cached");
+        XCTAssertEqualObjects(json[@"properties"][@"token_type"], @"DPoP");
+        XCTAssertEqualObjects(json[@"properties"][@"binding_attested"], @"False");
+        XCTAssertEqualObjects(json[@"state"], @"opaque-browser-state");
+        XCTAssertNil(json[@"token_type"]);
+        XCTAssertNil(json[@"refresh_token"]);
+        XCTAssertNil(json[@"properties"][@"DPoP"]);
+        XCTAssertEqualObjects(result.accessToken.kid, @"Key-X");
+    }
+}
+
+- (void)testBrowserDPoPL1_whenIssuerReturnsAnotherTypeOrExactKey_shouldRejectBeforeCachingWithoutDowngrade
+{
+    MSIDBrowserNativeMessageGetTokenRequest *request = self.negotiatedL1BrowserRequest;
+    MSIDInteractiveTokenRequestParameters *parameters = [self parametersForRequest:request];
+    for (NSDictionary *binding in @[@{@"type": @"Bearer", @"key": @"Key-X"},
+                                    @{@"type": @"Pop", @"key": @"Key-X"},
+                                    @{@"type": @"DPoP", @"key": @"key-x"}])
+    {
+        MSIDAADV2TokenResponse *wire = [self responseForType:binding[@"type"] key:binding[@"key"] rawToken:@"must-not-cache"];
+        NSError *error = nil;
+        XCTAssertNil([[MSIDTokenResponseValidator new] validateAndSaveTokenResponse:wire oauthFactory:[MSIDAADV2Oauth2Factory new]
+            tokenCache:self.cache accountMetadataCache:nil requestParameters:parameters saveSSOStateOnly:NO error:&error]);
+        XCTAssertEqual(error.code, MSIDErrorServerInvalidResponse);
+        XCTAssertNil([self.cache getAccessTokenForAccount:request.accountId configuration:parameters.msidConfiguration context:parameters error:nil]);
+        XCTAssertEqualObjects(parameters.authScheme.tokenEndpointParameters[@"token_type"], @"DPoP");
+    }
+}
+
+- (void)testBrowserDPoPL1_whenVerifiedInnerOperationRoundTripsFactory_shouldKeepNegotiationAndActualReturnedKey
+{
+    MSIDBrowserNativeMessageGetTokenRequest *request = self.negotiatedL1BrowserRequest;
+    MSIDInteractiveTokenRequestParameters *parameters = [self parametersForRequest:request];
+    NSError *error = nil;
+    MSIDTokenResult *verified = [[MSIDTokenResponseValidator new] validateAndSaveTokenResponse:
+        [self responseForType:@"DPoP" key:nil rawToken:@"raw-verified-native-l1"]
+        oauthFactory:[MSIDAADV2Oauth2Factory new] tokenCache:self.cache accountMetadataCache:nil
+        requestParameters:parameters saveSSOStateOnly:NO error:&error];
+    XCTAssertNotNil(verified);
+    XCTAssertNil(error);
+    MSIDBrokerOperationTokenResponse *operation = [[MSIDBrokerOperationTokenResponse alloc] initWithDeviceInfo:nil];
+    operation.success = YES;
+    operation.operation = @"login";
+    operation.authority = request.authority;
+    operation.tokenResponse = [self responseForType:verified.accessToken.tokenType key:verified.accessToken.kid
+                                           rawToken:verified.accessToken.accessToken];
+    MSIDBrokerOperationTokenResponse *restored =
+    [MSIDJsonSerializableFactory createFromJSONDictionary:operation.jsonDictionary
+                                               classType:MSIDBrokerOperationTokenResponse.responseType
+                                       assertKindOfClass:MSIDBrokerOperationTokenResponse.class error:&error];
+    XCTAssertNotNil(restored);
+    XCTAssertNil(error);
+    XCTAssertEqualObjects(restored.tokenResponse.requestConf, verified.accessToken.kid);
+    request.authScheme = [MSIDAuthenticationScheme new];
+    MSIDBrowserNativeMessageGetTokenResponse *browser =
+    [[MSIDBrowserNativeMessageGetTokenResponse alloc] initWithTokenResponse:restored request:request error:&error];
+    XCTAssertNotNil(browser);
+    XCTAssertNil(error);
+    NSDictionary *json = browser.jsonDictionary;
+    XCTAssertEqualObjects(json[@"access_token"], @"raw-verified-native-l1");
+    XCTAssertEqualObjects(json[@"properties"][@"token_type"], @"DPoP");
+    XCTAssertEqualObjects(json[@"properties"][@"binding_attested"], @"False");
+    XCTAssertEqualObjects(json[@"state"], @"opaque-browser-state");
+    XCTAssertNil(json[@"token_type"]);
+    XCTAssertNil(json[@"refresh_token"]);
+    XCTAssertNil(json[@"properties"][@"DPoP"]);
+}
+
 @end
 
 @implementation MSIDInteractiveTokenRequestParametersBrowserNativeMessageGetTokenTests

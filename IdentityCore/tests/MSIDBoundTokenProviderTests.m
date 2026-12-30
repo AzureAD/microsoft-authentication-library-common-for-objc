@@ -649,4 +649,86 @@
     }
 }
 
+- (MSIDBrowserNativeMessageGetTokenRequest *)publishedSDKL1Request
+{
+    NSError *error = nil;
+    MSIDBrowserNativeMessageGetTokenRequest *request =
+    [[MSIDBrowserNativeMessageGetTokenRequest alloc] initWithJSONDictionary:@{
+        @"method": @"GetToken", @"sender": @"https://contoso.com",
+        @"request": @{@"clientId": @"browser-client", @"redirectUri": @"https://contoso.com/auth",
+                       @"scope": @"user.read openid profile", @"accountId": @"uid.utid",
+                       @"tokenType": @"dpop+proof", @"preferBinding": @"attested",
+                       @"reqCnf": @"eyJraWQiOiJLZXktWCJ9", @"state": @"l1-state", @"nonce": @"l1-nonce"}}
+        error:&error];
+    XCTAssertNotNil(request);
+    XCTAssertNil(error);
+    return request;
+}
+
+- (void)testAcquireBoundToken_whenNegotiatedL1CompletesAfterMutationAndMasterOff_shouldPreserveBindingAndCompleteOnce
+{
+    [self enableBrowserDPoP];
+    MSIDBrowserNativeMessageGetTokenRequest *request = self.publishedSDKL1Request;
+    MSIDSPATokenAcquirerMock *acquirer = [MSIDSPATokenAcquirerMock new];
+    acquirer.deferSilentCompletion = YES;
+    MSIDBoundTokenProvider *provider = [[MSIDBoundTokenProvider alloc] initWithAcquirer:acquirer];
+    __block NSUInteger completions = 0;
+    [provider acquireBoundTokenWithRequest:request context:nil completionBlock:^(NSString *response, NSError *error)
+    {
+        completions++;
+        XCTAssertNil(error);
+        NSDictionary *json = [self payloadFromResponse:response];
+        XCTAssertEqualObjects(json[@"access_token"], @"raw-l1-token");
+        XCTAssertEqualObjects(json[@"properties"][@"token_type"], @"DPoP");
+        XCTAssertEqualObjects(json[@"properties"][@"binding_attested"], @"False");
+        XCTAssertNil(json[@"token_type"]);
+        XCTAssertNil(json[@"refresh_token"]);
+        XCTAssertNil(json[@"properties"][@"DPoP"]);
+    }];
+    XCTAssertEqual(completions, 0U);
+    XCTAssertEqual(acquirer.silentCallCount, 1U);
+    MSIDSPATokenAcquisitionResult *outcome = self.successfulOutcome;
+    outcome.tokenResult.accessToken = request.dpopL1AuthScheme.accessToken;
+    outcome.tokenResult.accessToken.accessToken = @"raw-l1-token";
+    request.authScheme = [MSIDAuthenticationScheme new];
+    MSIDFlightManagerMockProvider *flights = [MSIDFlightManagerMockProvider new];
+    flights.boolForKeyContainer = @{MSID_FLIGHT_ENABLE_DPOP: @NO, MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES};
+    MSIDFlightManager.sharedInstance.flightProvider = flights;
+    acquirer.pendingCompletion(outcome, nil);
+    XCTAssertEqual(completions, 1U);
+    XCTAssertEqual(acquirer.interactiveCallCount, 0U);
+}
+
+- (void)testAcquireBoundToken_whenNegotiatedL1AdmissionIsDisabled_shouldNotMapAcquireOrDowngrade
+{
+    [self enableBrowserDPoP];
+    MSIDBrowserNativeMessageGetTokenRequest *request = self.publishedSDKL1Request;
+    request.authScheme = [MSIDAuthenticationScheme new];
+    for (NSDictionary *values in @[
+        @{MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES, MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES},
+        @{MSID_FLIGHT_ENABLE_DPOP: @NO, MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES, MSID_FLIGHT_ENABLE_DPOP_ACQUISITION_PARITY: @YES},
+        @{MSID_FLIGHT_ENABLE_DPOP: @YES},
+        @{MSID_FLIGHT_ENABLE_DPOP: @YES, MSID_FLIGHT_ENABLE_BROWSER_DPOP: @NO},
+        @{MSID_FLIGHT_ENABLE_DPOP: @YES, MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES, MSID_FLIGHT_BROWSER_CORE_DISABLE_POP: @YES}
+    ])
+    {
+        MSIDFlightManagerMockProvider *flights = [MSIDFlightManagerMockProvider new];
+        flights.boolForKeyContainer = values;
+        MSIDFlightManager.sharedInstance.flightProvider = flights;
+        MSIDSPATokenAcquirerMock *acquirer = [MSIDSPATokenAcquirerMock new];
+        MSIDBoundTokenProvider *provider = [[MSIDBoundTokenProvider alloc] initWithAcquirer:acquirer];
+        __block NSUInteger completions = 0;
+        [provider acquireBoundTokenWithRequest:request context:nil completionBlock:^(NSString *response, NSError *error)
+        {
+            completions++;
+            XCTAssertNil(response);
+            XCTAssertEqual(error.code, MSIDErrorUnsupportedFunctionality);
+        }];
+        XCTAssertEqual(completions, 1U);
+        XCTAssertEqual(acquirer.parameterCallCount, 0U);
+        XCTAssertEqual(acquirer.silentCallCount, 0U);
+        XCTAssertEqual(acquirer.interactiveCallCount, 0U);
+    }
+}
+
 @end

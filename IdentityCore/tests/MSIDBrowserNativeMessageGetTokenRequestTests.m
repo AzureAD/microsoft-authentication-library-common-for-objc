@@ -1554,4 +1554,106 @@
     XCTAssertEqual(request.requestType, 0);
 }
 
+- (void)testDPoPL1Request_whenPublishedSDKAndPlainRequestsAreValid_shouldRetainSelectedCallerBinding
+{
+    [self enableBrowserDPoP];
+    NSString *confirmation = self.dpopConfirmation;
+    NSArray<NSDictionary *> *placements = @[
+        @{@"tokenType": @"dpop+proof", @"preferBinding": @"attested", @"reqCnf": confirmation},
+        @{@"extraParameters": @{@"tokenType": @"DPOP+PROOF", @"preferBinding": @"attested", @"reqCnf": confirmation}},
+        @{@"tokenType": @"dpop+proof", @"preferBinding": @"attested", @"reqCnf": confirmation,
+          @"extraParameters": @{@"token_type": @"DPOP+PROOF", @"preferBinding": @"attested",
+                                 @"req_cnf": confirmation, @"custom": @"visible-diagnostic"}},
+        @{@"tokenType": @"DPoP", @"preferBinding": @"attested", @"reqCnf": confirmation},
+        @{@"tokenType": @"DPoP", @"reqCnf": confirmation}
+    ];
+    for (NSDictionary *fields in placements)
+    {
+        NSError *error = nil;
+        MSIDBrowserNativeMessageGetTokenRequest *request = [self dpopRequestWithFields:fields error:&error];
+        XCTAssertNotNil(request);
+        XCTAssertNil(error);
+        XCTAssertEqual(request.dpopL1AuthScheme.class, MSIDAuthenticationSchemeDPoP.class);
+        XCTAssertEqualObjects(request.dpopL1AuthScheme.tokenEndpointParameters,
+                              (@{@"token_type": @"DPoP", @"req_cnf": confirmation}));
+        XCTAssertEqualObjects(request.authScheme.schemeParameters, request.dpopL1AuthScheme.schemeParameters);
+        XCTAssertEqual(request.prefersAttestedDPoPBinding, fields[@"preferBinding"] != nil || fields[@"extraParameters"][@"preferBinding"] != nil);
+        XCTAssertEqualObjects(request.extraParameters, fields[@"extraParameters"]);
+        XCTAssertFalse([request.description containsString:confirmation]);
+        XCTAssertFalse([request.description containsString:@"reqCnf"]);
+        XCTAssertFalse([request.description containsString:@"req_cnf"]);
+        request.authScheme = [MSIDAuthenticationScheme new];
+        XCTAssertEqualObjects(request.dpopL1AuthScheme.accessToken.kid, @"Key-X");
+        XCTAssertEqualObjects(request.dpopL1AuthScheme.tokenEndpointParameters[@"req_cnf"], confirmation);
+        XCTAssertFalse([request.description containsString:confirmation]);
+    }
+}
+
+- (void)testDPoPL1Request_whenBindingNegotiationIsUnsupportedMalformedOrConflicting_shouldNeverBecomeBearer
+{
+    [self enableBrowserDPoP];
+    NSString *confirmation = self.dpopConfirmation;
+    NSArray<NSDictionary *> *invalidFields = @[
+        @{@"reqCnf": NSNull.null},
+        @{@"reqCnf": @1},
+        @{@"reqCnf": @""},
+        @{@"reqCnf": @"not-json"},
+        @{@"reqCnf": [@"{\"kid\":\" \"}" msidBase64UrlEncode]},
+        @{@"preferBinding": NSNull.null},
+        @{@"preferBinding": @1},
+        @{@"preferBinding": @""},
+        @{@"preferBinding": @"caller-key"},
+        @{@"tokenType": @"Bearer"},
+        @{@"tokenType": @"Pop"},
+        @{@"tokenType": @1},
+        @{@"token_type": @"DPoP"},
+        @{@"req_cnf": [@"{\"kid\":\"key-x\"}" msidBase64UrlEncode]},
+        @{@"extraParameters": @{@"tokenType": @"DPoP"}},
+        @{@"extraParameters": @{@"token_type": @"Bearer"}},
+        @{@"extraParameters": @{@"tokenType": NSNull.null}},
+        @{@"extraParameters": @{@"preferBinding": @"none"}},
+        @{@"extraParameters": @{@"preferBinding": NSNull.null}},
+        @{@"extraParameters": @{@"reqCnf": [@"{\"kid\":\"key-x\"}" msidBase64UrlEncode]}},
+        @{@"extraParameters": @{@"req_cnf": NSNull.null}},
+        @{@"extraParameters": @1}
+    ];
+    for (NSDictionary *invalid in invalidFields)
+    {
+        NSMutableDictionary *fields = [@{@"tokenType": @"dpop+proof", @"preferBinding": @"attested",
+                                         @"reqCnf": confirmation} mutableCopy];
+        [fields addEntriesFromDictionary:invalid];
+        NSError *error = nil;
+        XCTAssertNil([self dpopRequestWithFields:fields error:&error], @"%@", invalid);
+        XCTAssertNotNil(error);
+    }
+    for (NSDictionary *fields in @[
+        @{@"tokenType": @"dpop+proof", @"reqCnf": confirmation},
+        @{@"tokenType": @" dpop+proof ", @"reqCnf": confirmation},
+        @{@"tokenType": @"dpop+proof", @"preferBinding": @"attested"},
+        @{@"tokenType": @"DPoP", @"preferBinding": @"attested"},
+        @{@"preferBinding": @"attested", @"reqCnf": confirmation},
+        @{@"extraParameters": @{@"token_type": @"dpop+proof", @"preferBinding": @"attested", @"req_cnf": confirmation}}
+    ])
+    {
+        NSError *error = nil;
+        XCTAssertNil([self dpopRequestWithFields:fields error:&error]);
+        XCTAssertNotNil(error);
+    }
+}
+
+- (void)testDPoPL1Request_whenBrowserFlightIsAbsentOffOrPoPDisabled_shouldFailClosed
+{
+    for (NSDictionary *values in @[@{}, @{MSID_FLIGHT_ENABLE_BROWSER_DPOP: @NO},
+                                   @{MSID_FLIGHT_ENABLE_BROWSER_DPOP: @YES, MSID_FLIGHT_BROWSER_CORE_DISABLE_POP: @YES}])
+    {
+        MSIDFlightManagerMockProvider *flights = [MSIDFlightManagerMockProvider new];
+        flights.boolForKeyContainer = values;
+        MSIDFlightManager.sharedInstance.flightProvider = flights;
+        NSError *error = nil;
+        XCTAssertNil(([self dpopRequestWithFields:@{@"tokenType": @"dpop+proof", @"preferBinding": @"attested",
+                                                    @"reqCnf": self.dpopConfirmation} error:&error]));
+        XCTAssertEqual(error.code, MSIDErrorUnsupportedFunctionality);
+    }
+}
+
 @end

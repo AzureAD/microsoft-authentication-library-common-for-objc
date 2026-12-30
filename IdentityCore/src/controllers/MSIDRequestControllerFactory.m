@@ -242,11 +242,8 @@
             MSIDExecutionFlowInsertTag(MSIDStringFromRequestControllerFactoryTag(MSIDSilentControllerCanPerformSsoExtTag),
                                            nil,
                                            parameters.correlationId);
-            MSIDSilentController *ssoFallbackController = nil;
-            if (!requiresBroker)
-            {
-                ssoFallbackController = xpcController ?: fallbackController;
-            }
+            // Broker-only requests may still recover through another broker transport.
+            MSIDSilentController *ssoFallbackController = xpcController ?: fallbackController;
             fallbackController = [[ssoControllerClass alloc] initWithRequestParameters:parameters
                                                                                                     forceRefresh:forceRefresh
                                                                                             tokenRequestProvider:tokenRequestProvider
@@ -507,10 +504,10 @@
         if (parameters.xpcMode == MSIDXpcModeSSOExtCompanion || parameters.xpcMode == MSIDXpcModeSSOExtBackup)
         {
             NSError *ssoExtensionError = nil;
-            id<MSIDRequestControlling> ssoFallbackController = nil;
-            if (!requiresBroker)
+            id<MSIDRequestControlling> ssoFallbackController = xpcController;
+            if (!ssoFallbackController && !requiresBroker)
             {
-                ssoFallbackController = xpcController ?: fallbackController;
+                ssoFallbackController = fallbackController;
             }
             id<MSIDRequestControlling> ssoExtensionController = [self ssoExtensionInteractiveController:parameters
                                                                                    tokenRequestProvider:tokenRequestProvider

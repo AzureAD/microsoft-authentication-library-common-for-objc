@@ -28,6 +28,7 @@
 @class MSIDBrokerOperationBrowserNativeMessageMATSReport;
 @class MSIDBrokerOperationTokenResponse;
 @class MSIDTokenResult;
+@class MSIDBrowserNativeMessageGetTokenRequest;
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -51,6 +52,21 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype _Nullable)initWithTokenResult:(nonnull MSIDTokenResult *)result
                                         state:(nullable NSString *)state
                     fallbackRequestAccountUpn:(nullable NSString *)fallbackRequestAccountUpn NS_DESIGNATED_INITIALIZER;
+
+/// Uses the parsed request's saved caller-key selection and actual typed access token to report L1.
+/// Canonical properties contain token_type=DPoP and binding_attested="False" only when requested.
+- (instancetype _Nullable)initWithTokenResult:(nonnull MSIDTokenResult *)result
+                                      request:(nonnull MSIDBrowserNativeMessageGetTokenRequest *)request
+                    fallbackRequestAccountUpn:(nullable NSString *)fallbackRequestAccountUpn
+                                        error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
+/// Requires the trusted inner operation's actual token type and key association in tokenResponse.requestConf.
+/// A request confirmation or diagnostic key ID cannot supply missing returned-key evidence.
+/// Unlike the typed-token initializer, an operation-only L1 result must carry that actual returned key.
+/// Copies request state and account UPN fallback; rejects an absent or non-JSON response payload before success.
+- (instancetype _Nullable)initWithTokenResponse:(nonnull MSIDBrokerOperationTokenResponse *)tokenResponse
+                                        request:(nonnull MSIDBrowserNativeMessageGetTokenRequest *)request
+                                          error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 
 @property (nonatomic, nullable) NSString *state;
 @property (nonatomic, nullable) NSString *requestAccountUpn;
